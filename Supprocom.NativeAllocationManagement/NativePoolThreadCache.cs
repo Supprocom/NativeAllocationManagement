@@ -433,21 +433,6 @@ internal static class NativePoolThreadCaches
         t_recent = cache;
     }
 
-    internal static void Forget(NativePoolThreadCache cache)
-    {
-        if (ReferenceEquals(t_recent, cache))
-        {
-            t_recent = null;
-        }
-
-        NativePoolThreadCache?[]? caches = t_bySlot;
-        int slot = cache.Slot;
-        if (caches is not null && (uint)slot < (uint)caches.Length && ReferenceEquals(caches[slot], cache))
-        {
-            caches[slot] = null;
-        }
-    }
-
     // A pool takes a slot when created and gives it back when disposed or
     // finalized; slots are reused, so the tables stay as long as the most
     // pools alive at once.
