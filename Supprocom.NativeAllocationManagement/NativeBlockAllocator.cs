@@ -349,17 +349,6 @@ internal struct NativeBlockSlot
         if (block.Budget is not null || _budget is not null) _budget = block.Budget;
     }
 
-    // An unbudgeted block: no reference store at all when the slot already has none.
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    internal void SetUnbudgeted(IntPtr pointer, nuint byteLength, long metricsEpoch, long ownerId)
-    {
-        _pointer = pointer;
-        _byteLength = byteLength;
-        _metricsEpoch = metricsEpoch;
-        _ownerId = ownerId;
-        if (_budget is not null) _budget = null;
-    }
-
     internal void SetPointer(IntPtr pointer) => _pointer = pointer;
 
     // Keeps numeric identity and extent, drops the pointer and the budget.

@@ -99,13 +99,4 @@ internal sealed class NativeSharingBindingBank
         }
     }
 
-    internal void ExpireAll()
-    {
-        foreach (ref Slot slot in _slots.AsSpan())
-        {
-            slot.Live = false;
-        }
-        Occupied = 0;
-        _firstAvailable = -1;
-    }
 }

@@ -752,12 +752,6 @@ internal static class NativeMemoryTestHooks
         RefreshOperationHooksEnabled();
     }
 
-    internal static void SetBeforeOperationEntryWithKernel(Action<string, NativeOwnerKernel>? callback)
-    {
-        Volatile.Write(ref _beforeOperationEntryWithKernel, callback);
-        RefreshOperationHooksEnabled();
-    }
-
     internal static void SetOperationEnteredWithAllocation(Action<string, NativeOwnerKernel, long, long>? callback)
     {
         Volatile.Write(ref _operationEnteredWithAllocation, callback);
@@ -1537,14 +1531,6 @@ internal sealed class NativeAllocation
         set => Volatile.Write(ref _lifecycle, (int)value);
     }
 
-    internal bool TryTransitionLifecycle(
-        NativeAllocationLifecycle expected,
-        NativeAllocationLifecycle next) =>
-        Interlocked.CompareExchange(
-            ref _lifecycle,
-            (int)next,
-            (int)expected) == (int)expected;
-
     private int _operationAdmission;
 
     internal int ActiveOperations =>
@@ -1686,31 +1672,6 @@ internal sealed class NativeAllocation
         {
             ref T first = ref Unsafe.AsRef<T>((void*)((byte*)segment.Pointer + checked((nint)OffsetBytes)));
             return MemoryMarshal.CreateSpan(ref first, Length);
-        }
-    }
-
-    internal Span<T> AsCapacitySpan<T>()
-    {
-        if (NativeTypeLayout.ContainsReferences<T>())
-        {
-            throw new NotSupportedException(
-                "A direct capacity span requires value storage without managed references.");
-        }
-
-        if (Capacity == 0)
-        {
-            return Span<T>.Empty;
-        }
-
-        NativeSegment segment = Segment
-            ?? throw new InvalidOperationException(
-                "The allocation has no native segment.");
-        unsafe
-        {
-            ref T first = ref Unsafe.AsRef<T>(
-                (void*)((byte*)segment.Pointer
-                    + checked((nint)OffsetBytes)));
-            return MemoryMarshal.CreateSpan(ref first, Capacity);
         }
     }
 
@@ -1976,8 +1937,6 @@ internal sealed class NativeArenaTransferBatchState
             return count;
         }
     }
-
-    internal bool HasOperation => OperationCount != 0;
 
     internal int CountActiveRecords()
     {
@@ -2264,16 +2223,6 @@ internal sealed class NativeArenaTransferBatchState
 
         return ref _slots[slotIndex];
     }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool IsSlotActive(
-        ref NativeArenaTransferBatchSlot slot,
-        long authority) =>
-        IsValid
-        && ClearOperationCount(Volatile.Read(ref slot.State))
-            == AddLifecycle(
-                authority,
-                NativeAllocationLifecycle.Active);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static NativeAllocationLifecycle ReadLifecycle(
@@ -7754,27 +7703,6 @@ internal sealed partial class NativeOwnerKernel
             operation,
             notifyHooks: true);
 
-    internal NativeHandleMetadata ValidateArenaFastHandle(
-        NativeArenaAllocation allocation,
-        string operation)
-    {
-        NativeArenaOperationToken token =
-            EnterArenaFastOperationCore(
-                allocation,
-                operation,
-                notifyHooks: false);
-        try
-        {
-            return new NativeHandleMetadata(
-                allocation.Length,
-                allocation.Capacity);
-        }
-        finally
-        {
-            token.Dispose();
-        }
-    }
-
     internal NativeArenaOperationToken EnterArenaFastOperation(
         NativeArenaAllocation allocation,
         string operation) =>
@@ -10472,11 +10400,6 @@ internal sealed partial class NativeOwnerKernel
         && (!allocation.IsScoped
             || allocation.ScopeEpoch == generation.ScopeEpoch);
 
-    private static void ClearAllocationStorage(NativeAllocation allocation)
-    {
-        ClearReferenceStorage(allocation);
-    }
-
     private static void ClearReferenceStorage(NativeAllocation allocation)
     {
         if (allocation.ReferenceRoots is not null)
@@ -11064,32 +10987,6 @@ internal sealed partial class NativeOwnerKernel
         }
 
         return released;
-    }
-
-    private static nuint GetBusySegmentBytes(NativeGeneration generation)
-    {
-        nuint total = 0;
-#pragma warning disable HLQ012 // Retain the enumerator's mutation checks during ownership cleanup; a span removes them.
-        foreach (NativeSlab slab in generation.Slabs)
-        {
-            if (IsSegmentBusy(generation, slab))
-            {
-                total = checked(total + slab.Segment.AllocationByteLength);
-            }
-        }
-#pragma warning restore HLQ012
-
-#pragma warning disable HLQ012 // Retain the enumerator's mutation checks during ownership cleanup; a span removes them.
-        foreach (NativeBumpSegment bump in generation.BumpSegments)
-        {
-            if (IsSegmentBusy(generation, bump))
-            {
-                total = checked(total + bump.Segment.AllocationByteLength);
-            }
-        }
-#pragma warning restore HLQ012
-
-        return total;
     }
 
     private static nuint GetGenerationSegmentBytes(
