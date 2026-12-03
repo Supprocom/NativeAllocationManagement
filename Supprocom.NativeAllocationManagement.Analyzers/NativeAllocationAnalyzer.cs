@@ -2399,7 +2399,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             IOperation? input = Unwrap(PatternInput(pattern));
             if (input is null)
             {
-                Report(NativeAllocationDiagnosticDescriptors.HandleAlias, pattern.Syntax, local.Type.Name, local.Name);
+                IOperation top = pattern;
+                while (top.Parent is IPatternOperation or IPropertySubpatternOperation)
+                {
+                    top = top.Parent;
+                }
+
+                Report(NativeAllocationDiagnosticDescriptors.HandleAlias, pattern.Syntax, PatternInput((IPatternOperation)top)?.Syntax.ToString() ?? local.Type.Name, local.Name);
             }
             else if (GetHandle(input) is HandleState handle)
             {

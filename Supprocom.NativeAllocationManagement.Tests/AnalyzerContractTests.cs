@@ -183,15 +183,21 @@ public sealed class AnalyzerContractTests
 
     [Fact]
     public async Task PositionalPatternVariableOfLeaseReportsTheCopy() =>
-        Assert.Contains("NAM1002", await SiteIdsAsync(
-            "Holder holder = new() { Lease = lease };\nif (holder is (var alias, _)) // site\n{\n_ = alias.Length;\n}",
-            Holder).ConfigureAwait(false), StringComparer.Ordinal);
+        Assert.Contains(
+            "Owner-derived value 'holder' cannot be copied to 'alias'.",
+            await SiteMessagesAsync(
+                "Holder holder = new() { Lease = lease };\nif (holder is (var alias, _)) // site\n{\n_ = alias.Length;\n}",
+                Holder).ConfigureAwait(false),
+            StringComparison.Ordinal);
 
     [Fact]
     public async Task ListPatternVariableOfLeaseReportsTheCopy() =>
-        Assert.Contains("NAM1002", await SiteIdsAsync(
-            "if (new Bag() is [var alias]) // site\n{\n_ = alias.Length;\n}",
-            "ref struct Bag { public int Length => 1; public ConcurrentPooled<int> this[int index] => default; }").ConfigureAwait(false), StringComparer.Ordinal);
+        Assert.Contains(
+            "Owner-derived value 'bag' cannot be copied to 'alias'.",
+            await SiteMessagesAsync(
+                "Bag bag = new();\nif (bag is [var alias]) // site\n{\n_ = alias.Length;\n}",
+                "ref struct Bag { public int Length => 1; public ConcurrentPooled<int> this[int index] => default; }").ConfigureAwait(false),
+            StringComparison.Ordinal);
 
     [Fact]
     public async Task SwitchStatementCaseVariableOverLeaseReportsTheCopy() =>
@@ -216,7 +222,14 @@ public sealed class AnalyzerContractTests
         "ref struct Holder { public ConcurrentPooled<int> Lease; public void Deconstruct(out ConcurrentPooled<int> lease, out int tag) { lease = Lease; tag = 0; } }";
 
     // NAM ids reported on the "// site" lines (on every line when allLines) of a method that rents one lease.
-    private static async Task<string[]> SiteIdsAsync(string body, string members = "", bool allLines = false)
+    private static async Task<string[]> SiteIdsAsync(string body, string members = "", bool allLines = false) =>
+        (await SiteDiagnosticsAsync(body, members, allLines).ConfigureAwait(false)).Select(item => item.Id).ToArray();
+
+    // The rendered messages of those diagnostics, one per line.
+    private static async Task<string> SiteMessagesAsync(string body, string members = "") =>
+        string.Join('\n', (await SiteDiagnosticsAsync(body, members, allLines: false).ConfigureAwait(false)).Select(item => item.GetMessage()));
+
+    private static async Task<Diagnostic[]> SiteDiagnosticsAsync(string body, string members, bool allLines)
     {
         string source = string.Concat(
             "using System;\nusing Supprocom.NativeAllocationManagement;\nstatic class Sample\n{\n",
@@ -230,7 +243,6 @@ public sealed class AnalyzerContractTests
         return diagnostics
             .Where(item => item.Id.StartsWith("NAM", StringComparison.Ordinal)
                 && (allLines || lines[item.Location.GetLineSpan().StartLinePosition.Line].Contains("// site", StringComparison.Ordinal)))
-            .Select(item => item.Id)
             .ToArray();
     }
 
