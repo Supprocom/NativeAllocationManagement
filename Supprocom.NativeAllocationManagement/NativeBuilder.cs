@@ -72,7 +72,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -100,7 +99,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -174,7 +172,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -197,7 +194,6 @@ public sealed class NativeBuilder<T> : IDisposable
         {
             ((T*)_block.Pointer)[count] = value;
             _count = count + 1;
-            GC.KeepAlive(this);
             return;
         }
 
@@ -224,7 +220,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -244,7 +239,6 @@ public sealed class NativeBuilder<T> : IDisposable
             source.CopyTo(destination);
             NativeMemoryAccounting.RecordCopiedRange(source, destination);
             _count = count + source.Length;
-            GC.KeepAlive(this);
             return;
         }
 
@@ -275,7 +269,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -307,7 +300,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -365,7 +357,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -420,7 +411,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -466,7 +456,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -516,7 +505,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -547,7 +535,6 @@ public sealed class NativeBuilder<T> : IDisposable
         {
             ExitOperation();
             GC.KeepAlive(second);
-            GC.KeepAlive(this);
             throw;
         }
 
@@ -596,7 +583,6 @@ public sealed class NativeBuilder<T> : IDisposable
             second.ExitOperation();
             ExitOperation();
             GC.KeepAlive(second);
-            GC.KeepAlive(this);
         }
     }
 
@@ -645,7 +631,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             Volatile.Write(ref _writerGate, 0);
-            GC.KeepAlive(this);
         }
     }
 
@@ -674,7 +659,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             Volatile.Write(ref _writerGate, 0);
-            GC.KeepAlive(this);
         }
     }
 
