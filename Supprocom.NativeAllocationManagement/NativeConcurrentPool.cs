@@ -233,7 +233,17 @@ public sealed class NativeConcurrentPool<T> : IDisposable
         where TProcessor : struct, INativeSpanProcessor<T, TState, TResult>
     {
         using ConcurrentPooled<T> lease = Rent(length, value);
-        return lease.Process<TState, TResult, TProcessor>(length, in state);
+        NativeAllocation record = lease.AllocationStateForComposite;
+        record.OneShot = true;
+        try
+        {
+            return lease.Process<TState, TResult, TProcessor>(length, in state);
+        }
+        finally
+        {
+            // Cleared before the dispose returns the record to a cache, so a reuse starts without it.
+            record.OneShot = false;
+        }
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

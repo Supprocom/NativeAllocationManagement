@@ -19,6 +19,46 @@ public sealed class NativeConcurrentScopeTests
     }
 
     [Fact]
+    public void AScopeWhoseThreadEndedIsRecycledByAPoolWideCallAndByBeginScope()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        Thread first = new(() => _ = pool.BeginScope());
+        first.Start();
+        Assert.True(first.Join(TimeSpan.FromSeconds(10)));
+        pool.ReleaseLeasesToNativeMemory();
+
+        Thread second = new(() => _ = pool.BeginScope());
+        second.Start();
+        Assert.True(second.Join(TimeSpan.FromSeconds(10)));
+        using NativeConcurrentScope<int> scope = pool.BeginScope();
+        Assert.Equal(7, scope.Lease(2, static writer => writer.Fill(7)).Read(static view => view[0]));
+    }
+
+    [Fact]
+    public void AScopeOpenOnALiveThreadStillRefusesPoolWideCalls()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        using ManualResetEventSlim opened = new(false);
+        using ManualResetEventSlim exit = new(false);
+        Thread owner = new(() =>
+        {
+            _ = pool.BeginScope();
+            opened.Set();
+            Assert.True(exit.Wait(TimeSpan.FromSeconds(10)));
+        });
+        owner.Start();
+        Assert.True(opened.Wait(TimeSpan.FromSeconds(10)));
+
+        NativeAllocationInUseException refused = Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
+        Assert.Contains("A scope of this pool is still open; dispose it first. No lease generation was invalidated or reset.", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("Another scope of this pool is still open; dispose it first. No scope was started.", Assert.Throws<NativeAllocationInUseException>(() => _ = pool.BeginScope()).Message, StringComparison.Ordinal);
+        exit.Set();
+        Assert.True(owner.Join(TimeSpan.FromSeconds(10)));
+
+        pool.ReleaseLeasesToNativeMemory();
+    }
+
+    [Fact]
     public void DisposingTheScopeEndsItsLeasesAndReopensThePoolForANewScope()
     {
         using NativeConcurrentPool<int> pool = new();

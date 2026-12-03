@@ -329,6 +329,54 @@ public sealed class NativePoolThreadCacheTests
     }
 
     [Fact]
+    public void AnUncachedOneShotProcessCallbackIsNotALeaseOutForTheTolerantRelease()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        using ManualResetEventSlim entered = new(false);
+        using ManualResetEventSlim release = new(false);
+        int result = 0;
+        Thread owner = new(() =>
+        {
+            // A fresh thread has no free record, so Process rents an internal lease.
+            result = pool.Process(4, 3, 0, (span, _) =>
+            {
+                entered.Set();
+                Assert.True(release.Wait(Timeout));
+                return span[0];
+            });
+        });
+        owner.Start();
+        Assert.True(entered.Wait(Timeout));
+
+        pool.ReleaseLeasesToGarbageCollector();
+        release.Set();
+        Assert.True(owner.Join(Timeout));
+        Assert.Equal(3, result);
+    }
+
+    [Fact]
+    public void AnUncachedOneShotProcessCallbackStillRefusesTheStrictRelease()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        using ManualResetEventSlim entered = new(false);
+        using ManualResetEventSlim release = new(false);
+        Thread owner = new(() => pool.Process(4, 3, 0, (span, _) =>
+        {
+            entered.Set();
+            Assert.True(release.Wait(Timeout));
+            return span[0];
+        }));
+        owner.Start();
+        Assert.True(entered.Wait(Timeout));
+
+        Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
+        release.Set();
+        Assert.True(owner.Join(Timeout));
+
+        pool.ReleaseLeasesToNativeMemory();
+    }
+
+    [Fact]
     public void AThreadUsingManyPoolsKeepsEveryPoolExact()
     {
         NativeConcurrentPool<int>[] pools = new NativeConcurrentPool<int>[12];

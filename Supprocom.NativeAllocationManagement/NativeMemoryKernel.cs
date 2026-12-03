@@ -1561,6 +1561,11 @@ internal sealed class NativeAllocation
     // unreachable, so refusing for it would refuse forever.
     internal WeakReference<Thread>? OwnerThread;
 
+    // True while a pool.Process rental that went through a real lease runs its callback.
+    // Like the cached one-shot it is no lease out: a pool-wide call does not count it.
+    // Written by the renting thread, read under the owner gate by another: volatile.
+    internal volatile bool OneShot;
+
     // The record's index in its cache's leased set or transfer list.
     internal int CacheSlot;
 
@@ -3533,6 +3538,9 @@ internal sealed partial class NativeOwnerKernel
     // generation, so a second scope's recycle would end the first scope's leases.
     // Read and written under _gate.
     private bool _scopeOpen;
+
+    // The thread that opened the open scope, so a pool-wide call can tell it ended.
+    private WeakReference<Thread>? _scopeOwner;
     private readonly NativeOwnerKind _kind;
     private readonly string _ownerKind;
     private NativeMemoryBudget? _budget;
@@ -9040,6 +9048,7 @@ internal sealed partial class NativeOwnerKernel
         lock (_gate)
         {
             NativeGeneration generation = EnsureActiveLocked("BeginScope");
+            RecycleEndedScopeLocked();
             if (_scopeOpen)
             {
                 throw CreateInUseException(
@@ -9051,8 +9060,22 @@ internal sealed partial class NativeOwnerKernel
             }
 
             _scopeOpen = true;
+            _scopeOwner = NativeThreadState.Current.ThreadReference;
         }
     }
+
+    // A scope whose thread ended can never be disposed: recycle it, as its using would have.
+    // Cold path (pool-wide calls and BeginScope). The gate is reentrant.
+    private void RecycleEndedScopeLocked()
+    {
+        if (_scopeOpen && ThreadEnded(_scopeOwner!))
+        {
+            RecycleScoped();
+        }
+    }
+
+    private static bool ThreadEnded(WeakReference<Thread> owner) =>
+        !(owner.TryGetTarget(out Thread? thread) && thread.IsAlive);
 
     internal void RecycleScoped()
     {
@@ -11578,6 +11601,7 @@ internal sealed partial class NativeOwnerKernel
             return;
         }
 
+        RecycleEndedScopeLocked();
         string prefix;
         if (_scopeOpen)
         {
@@ -11602,7 +11626,8 @@ internal sealed partial class NativeOwnerKernel
     }
 
     // Records in Allocations, less leases whose thread ended, less one-shot pool.Process
-    // rentals (they rent no handle: the generation counts their operation and no record does).
+    // rentals (cached ones rent no handle: the generation counts their operation and no record
+    // does; uncached ones are records marked OneShot).
     private static int CountLeasesOutLocked(NativeGeneration generation)
     {
         int leases = generation.Allocations.Count;
@@ -11610,7 +11635,7 @@ internal sealed partial class NativeOwnerKernel
         foreach (NativeAllocation record in generation.Allocations)
         {
             recordOperations += record.ActiveOperations;
-            if (record.OwnerThread is { } owner && !(owner.TryGetTarget(out Thread? thread) && thread.IsAlive))
+            if (record.OneShot || (record.OwnerThread is { } owner && ThreadEnded(owner)))
             {
                 leases--;
             }
