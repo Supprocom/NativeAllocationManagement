@@ -966,11 +966,14 @@ internal sealed partial class NativeOwnerKernel
             {
                 allocation.ExitOwnerOperation();
                 cache.ActiveOperations--;
-                if (cache.FreeCount < NativePoolThreadCache.FreeCapacity
-                    && ReferenceEquals(allocation.CacheOwner, cache)
-                    && allocation.Id == allocationId
-                    && allocation.Lifecycle == NativeAllocationLifecycle.Active
-                    && allocation.HasNoOwnerOperations)
+                // No handle to this rental exists, and the window is open with
+                // FoldEpoch unchanged since TryRentCachedOperation, so no fold
+                // has run: only a fold changes CacheOwner or Lifecycle, nothing
+                // else can change the id (ids are never reused; the owner is
+                // this thread), and the record's only operation was ours,
+                // ended above. CacheOwner, Id, Lifecycle and the operation
+                // count are therefore known, and a return needs only room.
+                if (cache.FreeCount < NativePoolThreadCache.FreeCapacity)
                 {
                     cache.DeferReturnedPayload((long)allocation.StorageBytes);
                     allocation.Lifecycle = NativeAllocationLifecycle.Returned;
