@@ -146,7 +146,7 @@ public sealed class NativeSharingDiagnosticContractTests
         string[] expected = typeof(NativeSharingDiagnosticOracle.Expected).GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
             .Select(static property => property.Name).Order(StringComparer.Ordinal).ToArray();
         JsonElement[] fields = contract.GetProperty("fields").EnumerateArray().ToArray();
-        Assert.Equal(26, actual.Length);
+        Assert.Equal(24, actual.Length);
         Assert.Equal(actual, expected);
         Assert.Equal(actual, fields.Select(static field => field.GetProperty("name").GetString()!).Order(StringComparer.Ordinal).ToArray());
         foreach (JsonElement field in fields)

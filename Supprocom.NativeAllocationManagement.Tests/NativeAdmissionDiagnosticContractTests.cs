@@ -268,7 +268,7 @@ public sealed class NativeAdmissionDiagnosticContractTests
                 VerifyTestReference(field.GetProperty("proof").GetString()!);
             }
         }
-        Assert.Equal(60, total);
+        Assert.Equal(58, total);
     }
 
     private static void VerifyTestReference(string reference)

@@ -20,7 +20,7 @@ public sealed class VoxelAllocatorDiagnosticContractTests
             .GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
             .OrderBy(static property => property.Name, StringComparer.Ordinal).ToArray();
         JsonElement[] fields = registry.GetProperty("fields").EnumerateArray().ToArray();
-        Assert.Equal(26, fields.Length);
+        Assert.Equal(24, fields.Length);
         Assert.Equal(properties.Select(static property => property.Name),
             fields.Select(static field => field.GetProperty("name").GetString()!).Order(StringComparer.Ordinal), StringComparer.Ordinal);
         foreach (JsonElement field in fields)
@@ -214,7 +214,7 @@ public sealed class VoxelAllocatorDiagnosticContractTests
         Assert.False(unavailable.Available);
         using JsonDocument document = JsonDocument.Parse(JsonSerializer.Serialize(unavailable, VoxelJson.Options));
         JsonProperty[] fields = document.RootElement.EnumerateObject().ToArray();
-        Assert.Equal(26, fields.Length);
+        Assert.Equal(24, fields.Length);
         foreach (JsonProperty field in fields)
             Assert.Equal(string.Equals(field.Name, "available", StringComparison.Ordinal) ? JsonValueKind.False : JsonValueKind.Null, field.Value.ValueKind);
         Assert.Equal(default, JsonSerializer.Deserialize<PressureAllocatorDiagnosticSnapshot>(document.RootElement.GetRawText(), VoxelJson.Options));

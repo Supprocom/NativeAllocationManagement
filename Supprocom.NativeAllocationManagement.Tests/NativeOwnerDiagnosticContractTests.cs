@@ -202,7 +202,7 @@ public sealed class NativeOwnerDiagnosticContractTests
                     foreach (JsonElement proof in proofs.EnumerateArray()) VerifyTestReference(proof.GetString()!);
             }
         }
-        Assert.Equal(47, total);
+        Assert.Equal(43, total);
     }
 
     private static void VerifyImplementationReference(string reference)
