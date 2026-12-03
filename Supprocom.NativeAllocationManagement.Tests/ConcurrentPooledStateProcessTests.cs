@@ -416,7 +416,108 @@ public sealed class ConcurrentPooledStateProcessTests
             CapacityFailure(held));
     }
 
-    private static NativeAllocationException? CapacityFailure(scoped ConcurrentPooled<int> lease)
+    // Each test reads Capacity right after the return, with no rental in between, so the
+    // record still carries the stale handle's id: only its lifecycle can reject it.
+    [Fact]
+    public void CapacityRightAfterACachedDisposeThrowsReturned()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
+        Assert.True(lease.Capacity >= 4);
+        lease.Dispose();
+
+        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(lease));
+    }
+
+    [Fact]
+    public void CapacityRightAfterALockedDisposeThrowsReturned()
+    {
+        // A pool of a reference type has no thread cache, so its return takes the lock.
+        using NativeConcurrentPool<string> pool = new();
+        ConcurrentPooled<string> lease = pool.Rent(4, static writer => writer.Fill("a"));
+        Assert.True(lease.Capacity >= 4);
+        lease.Dispose();
+
+        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(lease));
+    }
+
+    [Fact]
+    public void CapacityAfterAnotherThreadFoldedTheCacheStaysValidUntilDisposeThenThrowsReturned()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
+        Thread folder = new(() => _ = pool.TrimRetainedMemory());
+        folder.Start();
+        Assert.True(folder.Join(TimeSpan.FromSeconds(30)));
+
+        Assert.True(lease.Capacity >= 4);
+        lease.Dispose();
+
+        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(lease));
+    }
+
+    [Fact]
+    public void CapacityRightAfterReleaseLeasesToGarbageCollectorThrowsReturned()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
+        pool.ReleaseLeasesToGarbageCollector();
+
+        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(lease));
+    }
+
+    [Fact]
+    public void CapacityRightAfterReleaseLeasesToNativeMemoryThrowsReturned()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
+        pool.ReleaseLeasesToNativeMemory();
+
+        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(lease));
+    }
+
+    [Fact]
+    public void CapacityRightAfterReturnMemoryToGarbageCollectorThrowsReturned()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
+        pool.ReturnMemoryToGarbageCollector();
+
+        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(lease));
+    }
+
+    [Fact]
+    public void CapacityRightAfterReturnMemoryToNativeMemoryThrowsReturned()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
+        pool.ReturnMemoryToNativeMemory();
+
+        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(lease));
+    }
+
+    [Fact]
+    public void CapacityRightAfterPoolDisposeThrowsDisposed()
+    {
+        NativeConcurrentPool<int> pool = new();
+        ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
+        pool.Dispose();
+
+        Assert.IsType<NativeAllocationDisposedException>(CapacityFailure(lease));
+    }
+
+    [Fact]
+    public void CapacityStaysValidAfterTrimWhileTheLeaseIsOut()
+    {
+        // Trim frees only returned records; a rented one is not returned by it.
+        using NativeConcurrentPool<int> pool = new();
+        using ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
+        _ = pool.TrimRetainedMemory();
+
+        Assert.Null(CapacityFailure(lease));
+    }
+
+    private static NativeAllocationException? CapacityFailure<T>(scoped ConcurrentPooled<T> lease)
     {
         try
         {

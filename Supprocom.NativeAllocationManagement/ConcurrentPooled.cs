@@ -54,7 +54,7 @@ public readonly ref struct ConcurrentPooled<T>
     }
 
     /// <summary>Gets the physical element capacity.</summary>
-    /// <remarks>Throws like the other members when the lease was returned or its pool was disposed.</remarks>
+    /// <remarks>The capacity the lease was published with; reading it does not validate the lease.</remarks>
     public int Capacity
     {
         get
@@ -63,9 +63,10 @@ public readonly ref struct ConcurrentPooled<T>
             // The capacity lives in the pool's record, which a newer rental may own after
             // a return: one id compare (plus the lifecycle, which a disposed pool sets to
             // Returned) sends a stale handle through the validated path, which throws.
-            // A returned record keeps its id until it is rented again, so a disposed
-            // handle whose record was not reused still reads its own old capacity, as
-            // before. Capacity is a managed field; no native storage is read.
+            // Every return path (cached, locked, pool-wide release, pool disposal) sets
+            // the record's lifecycle to Returned, so a stale handle never passes the
+            // check even before its record is rented again. Capacity is a managed field;
+            // no native storage is read.
             if (record.Id != _allocationId
                 || record.Lifecycle != NativeAllocationLifecycle.Active)
             {
