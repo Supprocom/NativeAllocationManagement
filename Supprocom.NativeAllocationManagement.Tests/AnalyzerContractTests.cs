@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Emit;
 using Supprocom.NativeAllocationManagement.Analyzers;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
@@ -2333,7 +2334,8 @@ public sealed class AnalyzerContractTests
     internal static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
         string source,
         OutputKind outputKind = OutputKind.DynamicallyLinkedLibrary,
-        bool treatWarningsAsErrors = false)
+        bool treatWarningsAsErrors = false,
+        string? librarySource = null)
     {
         CSharpParseOptions parseOptions = new(LanguageVersion.CSharp13);
         SyntaxTree tree = CSharpSyntaxTree.ParseText(source, parseOptions);
@@ -2342,6 +2344,24 @@ public sealed class AnalyzerContractTests
             ..GetTrustedPlatformReferences(),
             MetadataReference.CreateFromFile(typeof(NativeConcurrentPool<int>).Assembly.Location)
         ];
+        if (librarySource is not null)
+        {
+            // A second compilation as a reference assembly (no private members requested), so the analyzer sees metadata types as a consumer's build does.
+            using MemoryStream image = new();
+            EmitResult emitted = CSharpCompilation.Create(
+                "NativeAllocationAnalyzerLibrary",
+                [CSharpSyntaxTree.ParseText(librarySource, parseOptions)],
+                references,
+                new CSharpCompilationOptions(
+                    OutputKind.DynamicallyLinkedLibrary,
+                    allowUnsafe: true)).Emit(
+                image,
+                options: new EmitOptions(
+                    metadataOnly: true,
+                    includePrivateMembers: false));
+            Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
+            references.Add(MetadataReference.CreateFromImage(image.ToArray()));
+        }
 
         CSharpCompilationOptions options = new(
             outputKind,
