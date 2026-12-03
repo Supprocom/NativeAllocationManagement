@@ -135,14 +135,20 @@ public sealed class NativeBuilder<T> : IDisposable
     }
 
     /// <summary>Gets the initialized element count.</summary>
-    public int Count => ReadState(
-        nameof(Count),
-        readCapacity: false);
+    public int Count => IsIdle
+        ? _count
+        : ReadState(nameof(Count), readCapacity: false);
 
     /// <summary>Gets the current native element capacity.</summary>
-    public int Capacity => ReadState(
-        nameof(Capacity),
-        readCapacity: true);
+    public int Capacity => IsIdle
+        ? _capacity
+        : ReadState(nameof(Capacity), readCapacity: true);
+
+    // An idle active builder reads without the gate; a held gate (a re-entrant
+    // read inside a callback), a lifetime transition or a test hook takes ReadState.
+    private bool IsIdle => _writerGate == 0
+        && _state == Active
+        && !NativeMemoryTestHooks.OperationHooksEnabled;
 
     /// <summary>Reserves total element capacity before production, returning false on budget exhaustion.</summary>
     /// <remarks>
@@ -671,22 +677,11 @@ public sealed class NativeBuilder<T> : IDisposable
         bool readCapacity)
     {
         EnterOperation(operation);
-        try
-        {
-            return readCapacity
-                ? _capacity
-                : _count;
-        }
-        catch (Exception failure)
-        {
-            FailOperation(failure);
-            throw;
-        }
-        finally
-        {
-            ExitOperation();
-            GC.KeepAlive(this);
-        }
+        int value = readCapacity
+            ? _capacity
+            : _count;
+        ExitOperation();
+        return value;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
