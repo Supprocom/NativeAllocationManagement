@@ -127,6 +127,120 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
         Run("ConcurrentPooled<int> made = new(); // site\nmade.Clear(); // site"),
         null);
 
+    // Every public member of a lease, used after Dispose: NAM1004 per the docs ("used after it was disposed").
+    [Fact]
+    public Task LengthAfterDisposeIsReported() => AfterDispose("_ = lease.Length;");
+
+    [Fact]
+    public Task CapacityAfterDisposeIsReported() => AfterDispose("_ = lease.Capacity;");
+
+    [Fact]
+    public Task ClearAfterDisposeIsReported() => AfterDispose("lease.Clear();");
+
+    [Fact]
+    public Task CopyFromAfterDisposeIsReported() => AfterDispose("lease.CopyFrom(new int[4]);");
+
+    [Fact]
+    public Task CopyToAfterDisposeIsReported() => AfterDispose("lease.CopyTo(new int[4]);");
+
+    [Fact]
+    public Task AccessAfterDisposeIsReported() => AfterDispose("lease.Access(static view => { });");
+
+    [Fact]
+    public Task ReadAfterDisposeIsReported() => AfterDispose("_ = lease.Read(static view => 1);");
+
+    [Fact]
+    public Task ProcessWithDelegateAfterDisposeIsReported() =>
+        AfterDispose("_ = lease.Process(2, 0, static (view, state) => state);");
+
+    [Fact]
+    public Task ProcessWithProcessorAfterDisposeIsReported() => AfterDispose(
+        "_ = lease.Process<int, int, SumProcessor>(2, 0);",
+        "struct SumProcessor : INativeSpanProcessor<int, int, int> { public static int Invoke(scoped Span<int> values, scoped in int state) => state; }");
+
+    [Fact]
+    public Task SecondDisposeIsReported() => AfterDispose("lease.Dispose();");
+
+    // Capacity read after Dispose through each construct. A null ID: the docs do not say which rule reports it.
+    [Fact]
+    public Task CapacityAfterUsingStatementIsReported() => AssertSiteErrorAsync(
+        Run("using (lease) { }\n_ = lease.Capacity; // site", dispose: false),
+        null);
+
+    [Fact]
+    public Task CapacityAfterUsingVarScopeIsReported() => AssertSiteErrorAsync(
+        Run("{\nusing var scoped = lease;\n}\n_ = lease.Capacity; // site", dispose: false),
+        null);
+
+    // The using-declared variable itself is out of scope after its block.
+    [Fact]
+    public Task CapacityOfScopedUsingVarOutOfScopeIsACompilerError() => AssertCompilerErrorAsync(
+        Run("{\nusing ConcurrentPooled<int> inner = pool.Rent(4, 0);\n}\n_ = inner.Capacity;"),
+        "CS0103");
+
+    [Fact]
+    public Task CapacityAfterDisposeThroughRefLocalIsReported() => AssertSiteErrorAsync(
+        Run("ref ConcurrentPooled<int> alias = ref lease;\nalias.Dispose();\n_ = lease.Capacity; // site", dispose: false),
+        null);
+
+    [Fact]
+    public Task CapacityAfterDisposeInScopedRefCalleeIsReported() => AssertSiteErrorAsync(
+        Run(
+            "End(ref lease);\n_ = lease.Capacity; // site",
+            "static void End(scoped ref ConcurrentPooled<int> value) => value.Dispose();",
+            dispose: false),
+        null);
+
+    [Fact]
+    public Task CapacityAfterDisposeInInCalleeIsReported() => AssertSiteErrorAsync(
+        Run(
+            "End(in lease);\n_ = lease.Capacity; // site",
+            "static void End(scoped in ConcurrentPooled<int> value) => value.Dispose();",
+            dispose: false),
+        null);
+
+    [Fact]
+    public Task CapacityAfterDisposeOnOneBranchIsReported() => AssertSiteErrorAsync(
+        Run(
+            "if (flag)\n{\nlease.Dispose();\n}\nelse\n{\n_ = lease.Length;\n}\n_ = lease.Capacity; // site",
+            "static bool flag => Environment.TickCount > 0;",
+            dispose: false),
+        null);
+
+    [Fact]
+    public Task CapacityInLoopAfterEarlierDisposeIsReported() => AssertSiteErrorAsync(
+        Run("for (int i = 0; i < 2; i++)\n{\n_ = lease.Capacity; // site\nlease.Dispose();\n}", dispose: false),
+        null);
+
+    // ConcurrentPooled has no move or transfer API (only Rent/RentUninitialized/LeaseScoped produce it and Dispose
+    // ends it), so no move construct exists to test; copying is covered by the alias tests above.
+
+    [Fact]
+    public Task CapacityOfLeaseReturnedFromDisposingHelperIsReported() => AssertSiteErrorAsync(
+        Run(
+            "ConcurrentPooled<int> back = Make();\n_ = back.Capacity; // site",
+            "static ConcurrentPooled<int> Make()\n{\nNativeConcurrentPool<int> p = new();\nConcurrentPooled<int> l = p.Rent(4, 0);\nl.Dispose();\nreturn l;\n}"),
+        null);
+
+    [Fact]
+    public Task CapacityOfOriginalAfterHolderCopyDisposedIsReported() => AssertSiteErrorAsync(
+        Run(
+            "Holder holder = new() { Lease = lease };\nholder.Lease.Dispose();\n_ = lease.Capacity; // site",
+            "ref struct Holder { public ConcurrentPooled<int> Lease; }",
+            dispose: false),
+        null);
+
+    [Fact]
+    public Task CapacityThroughHolderFieldAfterCopyDisposedIsReported() => AssertSiteErrorAsync(
+        Run(
+            "Holder holder = new() { Lease = lease };\nholder.Lease.Dispose();\n_ = holder.Lease.Capacity; // site",
+            "ref struct Holder { public ConcurrentPooled<int> Lease; }",
+            dispose: false),
+        null);
+
+    [Fact]
+    public Task CapacityBeforeDisposeIsAccepted() => AssertCleanAsync(Run("_ = lease.Capacity;"));
+
     [Fact]
     public Task Nam1002RightPatternIsAccepted() => AssertCleanAsync(
         """
@@ -209,6 +323,18 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
             body,
             dispose ? "\nlease.Dispose();" : string.Empty,
             "\npool.Dispose();\n}\n}\n");
+
+    // Disposes the lease, then runs one use of it on the site line.
+    private static Task AfterDispose(string use, string members = "") => AssertSiteErrorAsync(
+        Run("lease.Dispose();\n" + use + " // site", members, dispose: false),
+        "NAM1004");
+
+    private static async Task AssertCompilerErrorAsync(string source, string code)
+    {
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source, null).ConfigureAwait(false);
+        Assert.Contains(diagnostics, item => item.Severity == DiagnosticSeverity.Error
+            && string.Equals(item.Id, code, StringComparison.Ordinal));
+    }
 
     private static async Task AssertSiteErrorAsync(
         string source,
