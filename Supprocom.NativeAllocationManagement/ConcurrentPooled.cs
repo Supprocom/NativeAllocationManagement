@@ -54,7 +54,7 @@ public readonly ref struct ConcurrentPooled<T>
     }
 
     /// <summary>Gets the physical element capacity.</summary>
-    /// <remarks>The capacity the lease was published with; reading it does not validate the lease.</remarks>
+    /// <remarks>The capacity the lease was published with. After the lease is returned, or its pool returns its memory, releases its leases or is disposed, reading it throws like the lease's other members.</remarks>
     public int Capacity
     {
         get
