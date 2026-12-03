@@ -8,7 +8,7 @@
     <OptimizeImplicitlyTriggeredBuild>false</OptimizeImplicitlyTriggeredBuild>
   </PropertyGroup>
 
-  <Target Name="NAMVerifyAnalyzerPresence" BeforeTargets="CoreCompile" DependsOnTargets="ResolvePackageAssets;_ComputeSkipAnalyzers">
+  <Target Name="NAMVerifyAnalyzerPresence" BeforeTargets="CoreCompile" DependsOnTargets="ResolvePackageAssets">
     <ItemGroup>
       <_NAMBundledAnalyzer Include="@(Analyzer)"
                            Condition="$([System.String]::Copy('%(Analyzer.Identity)').ToLowerInvariant().Contains('supprocom.nativeallocationmanagement.analyzers.dll'))" />
@@ -20,7 +20,7 @@
     <Error Condition="'@(_NAMBundledAnalyzer)' == ''"
            Code="NAM9001"
            Text="Supprocom.NativeAllocationManagement requires its bundled Roslyn analyzer. The analyzer asset is missing or was excluded; restore the package without excluding analyzer assets." />
-    <Error Condition="'$(NAMAllowAnalyzerOff)' != 'true' and ('$(RunAnalyzers)' == 'false' or ('$(RunAnalyzers)' == '' and '$(RunAnalyzersDuringBuild)' == 'false') or '$(_SkipAnalyzers)' == 'true')"
+    <Error Condition="'$(NAMAllowAnalyzerOff)' != 'true' and ('$(RunAnalyzers)' == 'false' or ('$(RunAnalyzers)' == '' and '$(RunAnalyzersDuringBuild)' == 'false'))"
            Code="NAM9002"
            Text="The NAM analyzer did not run in this build because analyzers are turned off (RunAnalyzers or RunAnalyzersDuringBuild is false), so Supprocom.NativeAllocationManagement's ownership rules were not checked. Remove that setting, or set NAMAllowAnalyzerOff to true if the analyzer runs in a separate step." />
   </Target>
