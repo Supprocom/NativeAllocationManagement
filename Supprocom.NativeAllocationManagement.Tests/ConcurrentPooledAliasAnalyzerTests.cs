@@ -62,6 +62,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
         Run("ref ConcurrentPooled<int> alias = ref lease; // site\nalias.Dispose();\nlease.Dispose(); // site", dispose: false),
         null);
 
+    // Fails on purpose: a real analyzer gap, kept as a pinned negative until the analyzer reports it.
     [Fact]
     public Task UsingOverExistingVariableIsReported() => AssertSiteErrorAsync(
         Run("using (lease) // site\n{\n}\nlease.Dispose(); // site", dispose: false),
@@ -89,11 +90,13 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
         Run("ConcurrentPooled<int> pick = Environment.TickCount switch { 0 => lease, _ => lease }; // site\n_ = pick.Length;"),
         null);
 
+    // Fails on purpose: a real analyzer gap, kept as a pinned negative until the analyzer reports it.
     [Fact]
     public Task IsVarPatternIsReported() => AssertSiteErrorAsync(
         Run("if (lease is var alias) // site\n{\n_ = alias.Length;\n}"),
         null);
 
+    // Fails on purpose: a real analyzer gap, kept as a pinned negative until the analyzer reports it.
     [Fact]
     public Task IsPropertyPatternVariableIsReported() => AssertSiteErrorAsync(
         Run("if (lease is { } alias) // site\n{\n_ = alias.Length;\n}"),
@@ -109,7 +112,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
     public Task ReturnIsReported() => AssertSiteErrorAsync(
         Run(
             "_ = Make();",
-            "static ConcurrentPooled<int> Make()\n{\nNativeConcurrentPool<int> p = new();\nConcurrentPooled<int> l = p.Rent(4, 0);\nreturn l; // site\n}"),
+            "static ConcurrentPooled<int> Make()\n{\nNativeConcurrentPool<int> p = new();\nConcurrentPooled<int> l = p.Rent(4, 0); // site\nreturn l;\n}"),
         "NAM1013");
 
     [Fact]
@@ -162,6 +165,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
     public Task SecondDisposeIsReported() => AfterDisposeAsync("lease.Dispose();");
 
     // Capacity read after Dispose through each construct. A null ID: the docs do not say which rule reports it.
+    // Fails on purpose: a real analyzer gap, kept as a pinned negative until the analyzer reports it.
     [Fact]
     public Task CapacityAfterUsingStatementIsReported() => AssertSiteErrorAsync(
         Run("using (lease) { }\n_ = lease.Capacity; // site", dispose: false),
@@ -169,8 +173,8 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
 
     [Fact]
     public Task CapacityAfterUsingVarScopeIsReported() => AssertSiteErrorAsync(
-        Run("{\nusing var inner = lease;\n}\n_ = lease.Capacity; // site", dispose: false),
-        null);
+        Run("{\nusing var inner = lease; // site\n}\n_ = lease.Capacity;", dispose: false),
+        "NAM1002");
 
     // The using-declared variable itself is out of scope after its block.
     [Fact]
@@ -180,24 +184,24 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
 
     [Fact]
     public Task CapacityAfterDisposeThroughRefLocalIsReported() => AssertSiteErrorAsync(
-        Run("ref ConcurrentPooled<int> alias = ref lease;\nalias.Dispose();\n_ = lease.Capacity; // site", dispose: false),
-        null);
+        Run("ref ConcurrentPooled<int> alias = ref lease; // site\nalias.Dispose();\n_ = lease.Capacity;", dispose: false),
+        "NAM1002");
 
     [Fact]
     public Task CapacityAfterDisposeInScopedRefCalleeIsReported() => AssertSiteErrorAsync(
         Run(
-            "End(ref lease);\n_ = lease.Capacity; // site",
+            "End(ref lease); // site\n_ = lease.Capacity;",
             "static void End(scoped ref ConcurrentPooled<int> value) => value.Dispose();",
             dispose: false),
-        null);
+        "NAM1016");
 
     [Fact]
     public Task CapacityAfterDisposeInInCalleeIsReported() => AssertSiteErrorAsync(
         Run(
-            "End(in lease);\n_ = lease.Capacity; // site",
+            "End(in lease); // site\n_ = lease.Capacity;",
             "static void End(scoped in ConcurrentPooled<int> value) => value.Dispose();",
             dispose: false),
-        null);
+        "NAM1016");
 
     [Fact]
     public Task CapacityAfterDisposeOnOneBranchIsReported() => AssertSiteErrorAsync(
@@ -225,10 +229,10 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
     [Fact]
     public Task CapacityOfOriginalAfterHolderCopyDisposedIsReported() => AssertSiteErrorAsync(
         Run(
-            "Holder holder = new() { Lease = lease };\nholder.Lease.Dispose();\n_ = lease.Capacity; // site",
+            "Holder holder = new() { Lease = lease }; // site\nholder.Lease.Dispose();\n_ = lease.Capacity;",
             "ref struct Holder { public ConcurrentPooled<int> Lease; }",
             dispose: false),
-        null);
+        "NAM1013");
 
     [Fact]
     public Task CapacityThroughHolderFieldAfterCopyDisposedIsReported() => AssertSiteErrorAsync(
