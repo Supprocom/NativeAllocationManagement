@@ -1150,6 +1150,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             bool emitDiagnostics)
         {
             FlowSnapshot result = CloneSnapshot(state);
+            if (IsExhaustiveSwitchThrow(graph, branch))
+            {
+                // Roslyn keeps the implicit SwitchExpressionException branch after a `_` arm; it cannot run.
+                return result;
+            }
+
             RefineNullableOwnership(branch, result);
             RefinePreparedAcquisition(branch, result);
             ControlFlowRegion[] finallyRegions = GetFinallyRegionsForBranch(graph, branch);
@@ -1172,6 +1178,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     emitDiagnostics,
                     enteringFinally: finallyRegions.Length != 0);
         }
+
+        private static bool IsExhaustiveSwitchThrow(ControlFlowGraph graph, ControlFlowBranch branch) =>
+            branch.Semantics == ControlFlowBranchSemantics.Throw
+            && branch.Source?.BranchValue is { IsImplicit: true, Type.Name: "SwitchExpressionException" } thrown
+            && graph.OriginalOperation.DescendantsAndSelf()
+                .OfType<ISwitchExpressionOperation>()
+                .Where(switchExpression => switchExpression.Syntax.Span.Contains(thrown.Syntax.Span))
+                .OrderBy(static switchExpression => switchExpression.Syntax.Span.Length)
+                .FirstOrDefault()?.IsExhaustive == true;
 
         private static ControlFlowRegion[] GetFinallyRegionsForBranch(
             ControlFlowGraph graph,

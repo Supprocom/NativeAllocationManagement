@@ -6,6 +6,7 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 public sealed class NativeTransferValueTests
 {
     [Fact]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void RepeatedMovesReuseOneControlWithoutManagedOrBackingAllocation()
     {
         NativeMemoryBudget budget = new(64);
@@ -17,27 +18,19 @@ public sealed class NativeTransferValueTests
         binding = current;
         NativeMemoryBudgetStatistics before = budget.CaptureStatistics();
 
-        // Round 0 warms up tiering and on-stack replacement. Runtime work can still land on
-        // this thread now and then (CI saw 6-7 KB on Linux), so any later round that reads
-        // zero proves the moves themselves allocate nothing; real allocation fails them all.
-        long delta = 0;
-        for (int round = 0; round < 4; round++)
+        // AllocationAssert explains which runtime JIT work, if any, excuses a non-zero round.
+        using AllocationAssert.Probe probe = AllocationAssert.Start();
+        do
         {
-            long allocated = GC.GetAllocatedBytesForCurrentThread();
+            probe.BeginRound();
             for (int move = 0; move < 10_000; move++)
             {
                 current = NativeTransfer<int>.Move(ref binding);
                 binding = current;
             }
-
-            delta = GC.GetAllocatedBytesForCurrentThread() - allocated;
-            if (round > 0 && delta == 0)
-            {
-                break;
-            }
         }
+        while (probe.EndRound());
 
-        Assert.Equal(0, delta);
         Assert.Same(control, current.ControlForTest);
         Assert.Equal(before.AllocationCount, budget.CaptureStatistics().AllocationCount);
         Assert.Equal(before.CommittedBytes, budget.CaptureStatistics().CommittedBytes);

@@ -1,8 +1,11 @@
+using System.Runtime.CompilerServices;
+
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 public sealed class NativePreparedGroupTests
 {
     [Fact]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void QuadRefusalRollsBackAllRangesBeforeTheProducerAndAllocatesNothing()
     {
         NativeMemoryBudget budget = new(512);
@@ -19,13 +22,11 @@ public sealed class NativePreparedGroupTests
         Assert.Equal(0, c.Length);
         Assert.Equal(0, d.Length);
         AssertUninitialized(a);
-        // As in NativeFastOwnerDiagnosticTests: runtime work can land on this thread now and then (CI saw 4.4 KB on
-        // win-x64), so a later zero round proves the refusal allocates nothing; real allocation fails every round.
-        long delta = 0;
-        int rounds = 0;
-        for (; rounds < 4 && (rounds == 0 || delta != 0); rounds++)
+        // AllocationAssert explains which runtime JIT work, if any, excuses a non-zero round.
+        using AllocationAssert.Probe probe = AllocationAssert.Start();
+        do
         {
-            long before = GC.GetAllocatedBytesForCurrentThread();
+            probe.BeginRound();
             for (int iteration = 0; iteration < 1_000; iteration++)
             {
                 if (NativeLeaseOperations.TryInitializeScoped(source, arena, 1, 1, 1, 2,
@@ -34,13 +35,13 @@ public sealed class NativePreparedGroupTests
                     throw new InvalidOperationException("Prepared group unexpectedly fit.");
                 }
             }
-            delta = GC.GetAllocatedBytesForCurrentThread() - before;
         }
-        Assert.Equal(0, delta);
+        while (probe.EndRound());
+
         Assert.False(invoked);
         Assert.Equal(17, source.Read(static view => view[0]));
         Assert.Equal(0, arena.CapturePreparedSnapshot().ScopedUsedBytes);
-        Assert.Equal(1 + (1_000 * rounds), arena.CapturePreparedSnapshot().RejectedCapacityCount);
+        Assert.Equal(1 + (1_000 * probe.Rounds), arena.CapturePreparedSnapshot().RejectedCapacityCount);
         Assert.Equal(1, arena.CapturePreparedSnapshot().SuccessfulScratchCount);
         Assert.Equal(2, budget.CaptureStatistics().AllocationCount);
     }
