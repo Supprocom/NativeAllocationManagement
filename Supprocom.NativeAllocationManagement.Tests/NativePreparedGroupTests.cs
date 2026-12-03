@@ -19,20 +19,28 @@ public sealed class NativePreparedGroupTests
         Assert.Equal(0, c.Length);
         Assert.Equal(0, d.Length);
         AssertUninitialized(a);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int iteration = 0; iteration < 1_000; iteration++)
+        // As in NativeFastOwnerDiagnosticTests: runtime work can land on this thread now and then (CI saw 4.4 KB on
+        // win-x64), so a later zero round proves the refusal allocates nothing; real allocation fails every round.
+        long delta = 0;
+        int rounds = 0;
+        for (; rounds < 4 && (rounds == 0 || delta != 0); rounds++)
         {
-            if (NativeLeaseOperations.TryInitializeScoped(source, arena, 1, 1, 1, 2,
-                producer, out _, out _, out _, out _))
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int iteration = 0; iteration < 1_000; iteration++)
             {
-                throw new InvalidOperationException("Prepared group unexpectedly fit.");
+                if (NativeLeaseOperations.TryInitializeScoped(source, arena, 1, 1, 1, 2,
+                    producer, out _, out _, out _, out _))
+                {
+                    throw new InvalidOperationException("Prepared group unexpectedly fit.");
+                }
             }
+            delta = GC.GetAllocatedBytesForCurrentThread() - before;
         }
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Assert.Equal(0, delta);
         Assert.False(invoked);
         Assert.Equal(17, source.Read(static view => view[0]));
         Assert.Equal(0, arena.CapturePreparedSnapshot().ScopedUsedBytes);
-        Assert.Equal(1_001, arena.CapturePreparedSnapshot().RejectedCapacityCount);
+        Assert.Equal(1 + (1_000 * rounds), arena.CapturePreparedSnapshot().RejectedCapacityCount);
         Assert.Equal(1, arena.CapturePreparedSnapshot().SuccessfulScratchCount);
         Assert.Equal(2, budget.CaptureStatistics().AllocationCount);
     }
