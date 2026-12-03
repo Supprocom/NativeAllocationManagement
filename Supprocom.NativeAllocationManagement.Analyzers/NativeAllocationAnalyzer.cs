@@ -2402,21 +2402,21 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            IOperation? input = Unwrap(PatternInput(pattern));
-            if (input is null)
-            {
-                IOperation top = pattern;
-                while (top.Parent is IPatternOperation or IPropertySubpatternOperation)
-                {
-                    top = top.Parent;
-                }
-
-                Report(NativeAllocationDiagnosticDescriptors.HandleAlias, pattern.Syntax, PatternInput((IPatternOperation)top)?.Syntax.ToString() ?? local.Type.Name, local.Name);
-            }
-            else if (GetHandle(input) is HandleState handle)
+            // An input that is not a tracked handle (a lowered capture of a Deconstruct out-value, a metadata member)
+            // still leaves a handle-typed variable: it is reported by the source text or the type.
+            if (Unwrap(PatternInput(pattern)) is { } input && GetHandle(input) is HandleState handle)
             {
                 ReportHandleTransfer(handle, new Target(local, pattern.Syntax));
+                return;
             }
+
+            IOperation top = pattern;
+            while (top.Parent is IPatternOperation or IPropertySubpatternOperation)
+            {
+                top = top.Parent;
+            }
+
+            Report(NativeAllocationDiagnosticDescriptors.HandleAlias, pattern.Syntax, PatternInput((IPatternOperation)top)?.Syntax.ToString() ?? local.Type.Name, local.Name);
         }
 
         private static IOperation? PatternInput(IPatternOperation pattern) => pattern.Parent switch
