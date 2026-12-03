@@ -3535,6 +3535,9 @@ internal sealed partial class NativeOwnerKernel
     // Thread caches by stack block; see FindOwnCache. Only a pool whose leases
     // use thread caches, or an arena whose threads use lanes, has one.
     private readonly NativePoolThreadCache?[]? _cacheByBlock;
+
+    // The table a pool keeps its own reference to; see FindOwnCache.
+    internal NativePoolThreadCache?[]? CacheByBlock => _cacheByBlock;
     private long _generation;
     private long _nextAllocationId;
     private long _nextSegmentOrdinal;
