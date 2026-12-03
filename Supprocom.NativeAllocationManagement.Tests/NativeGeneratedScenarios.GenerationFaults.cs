@@ -50,21 +50,19 @@ internal static partial class NativeGeneratedScenarios
                 if (!entered.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Generated readers did not both enter.");
                 Require(budget.CaptureStatistics().CommittedBytes == totalExtent && budget.CaptureStatistics().AllocationCount == 2,
                     "two independent slab extents differ from the declared model");
-                pool.ReleaseLeasesToGarbageCollector();
-                NativeOwnerDiagnosticSnapshot held = pool.CaptureDiagnosticSnapshot();
-                Require(held.Generation == 1 && held.RetiredGenerationCount == 1 && held.RetiredSegmentCount == 2
-                    && held.RetiredBytes == totalExtent && held.OutstandingNativeBytes == totalExtent,
-                    "ended two-reader generation was not fully charged");
+                Require(Throws(pool.ReleaseLeasesToGarbageCollector), "pool-wide release was not refused while two readers held leases");
                 exits[firstExit].Set();
                 Require(!await readers[firstExit].WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false),
-                    "first reader prematurely ran final drain");
-                held = pool.CaptureDiagnosticSnapshot();
-                Require(held.RetiredBytes == totalExtent && held.RetiredGenerationCount == 1 && budget.CaptureStatistics().FreeCount == 0,
-                    "one remaining reader lost full retained backing");
-                if (quarantine) NativeMemoryTestHooks.FailAfterCommitBoundary(1);
+                    "first reader failed without a fault");
+                Require(Throws(pool.ReleaseLeasesToGarbageCollector), "pool-wide release was not refused while one reader held a lease");
                 exits[1 - firstExit].Set();
-                bool failedDrain = await readers[1 - firstExit].WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-                Require(failedDrain == quarantine, "last-reader drain did not match the generated fault");
+                Require(!await readers[1 - firstExit].WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false),
+                    "last reader failed without a fault");
+                if (quarantine) NativeMemoryTestHooks.FailAfterCommitBoundary(1);
+                bool failedDrain = false;
+                try { pool.ReleaseLeasesToGarbageCollector(); }
+                catch (NativeAllocationQuarantinedException) { failedDrain = true; }
+                Require(failedDrain == quarantine, "release drain did not match the generated fault");
                 NativeOwnerDiagnosticSnapshot ended = pool.CaptureDiagnosticSnapshot();
                 Require(ended.OutstandingNativeBytes == totalExtent && budget.CaptureStatistics().CommittedBytes == totalExtent
                     && budget.CaptureStatistics().FreeCount == 0 && ended.PeakOutstandingNativeBytes == totalExtent,
@@ -91,5 +89,11 @@ internal static partial class NativeGeneratedScenarios
                 "generation schedule terminal cleanup differs from two actual slab frees");
             trace($"generation cleanup seed={seed} iteration={iteration} committed=0 reserved=0 nativeFrees=2");
         }
+    }
+
+    private static bool Throws(Action action)
+    {
+        try { action(); return false; }
+        catch (NativeAllocationInUseException) { return true; }
     }
 }

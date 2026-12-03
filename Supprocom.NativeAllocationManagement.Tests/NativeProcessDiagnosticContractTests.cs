@@ -58,7 +58,7 @@ public sealed class NativeProcessDiagnosticContractTests
     }
 
     [Fact]
-    public void RetiredProcessExtentIsObservedDuringBorrowAndRemovedAfterDrain()
+    public void RetiredProcessExtentIsRefusedDuringBorrowAndRemovedAfterDrain()
     {
         NativeMemoryTestHooks.Reset();
         try
@@ -68,14 +68,15 @@ public sealed class NativeProcessDiagnosticContractTests
             using ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Write(42));
             lease.Access(view =>
             {
-                pool.ReleaseLeasesToGarbageCollector();
-                NativeMemoryStatistics retired = NativeMemoryDiagnostics.Snapshot();
-                Assert.Equal(extent, retired.OutstandingNativeBytes);
-                Assert.Equal(extent, retired.RetiredNativeBytes);
-                Assert.Equal(extent, retired.RetainedNativeBytes);
-                Assert.Equal(0, retired.DetachedNativeBytes);
+                Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
+                NativeMemoryStatistics refused = NativeMemoryDiagnostics.Snapshot();
+                Assert.Equal(extent, refused.OutstandingNativeBytes);
+                Assert.Equal(0, refused.RetiredNativeBytes);
+                Assert.Equal(0, refused.DetachedNativeBytes);
                 Assert.Equal(42, view[0]);
             });
+            lease.Dispose();
+            pool.ReleaseLeasesToGarbageCollector();
             NativeMemoryStatistics drained = NativeMemoryDiagnostics.Snapshot();
             Assert.Equal(extent, drained.OutstandingNativeBytes);
             Assert.Equal(0, drained.RetiredNativeBytes);
@@ -91,7 +92,7 @@ public sealed class NativeProcessDiagnosticContractTests
     }
 
     [Fact]
-    public void RetiredAndDetachedProcessSubsetsOverlapUntilEnteredBorrowDrains()
+    public void DetachedProcessSubsetIsRefusedDuringBorrowAndMeasuredAfterIt()
     {
         NativeMemoryTestHooks.Reset();
         try
@@ -125,17 +126,18 @@ public sealed class NativeProcessDiagnosticContractTests
         Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
         lease.Access(view =>
         {
-            pool.ReleaseLeasesToGarbageCollector();
-            Assert.Equal(extent, NativeMemoryDiagnostics.Snapshot().RetiredNativeBytes);
-            pool.ReturnMemoryToGarbageCollector();
-            NativeMemoryStatistics overlapping = NativeMemoryDiagnostics.Snapshot();
-            Assert.Equal(extent, overlapping.OutstandingNativeBytes);
-            Assert.Equal(extent, overlapping.RetiredNativeBytes);
-            Assert.Equal(extent, overlapping.DetachedNativeBytes);
-            Assert.Equal(0, overlapping.RetainedNativeBytes);
-            Assert.Equal(0, overlapping.FreeCount);
+            Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
+            Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
+            Assert.Equal(0, NativeMemoryDiagnostics.Snapshot().RetiredNativeBytes);
             Assert.Equal(42, view[0]);
         });
+        lease.Dispose();
+        pool.ReturnMemoryToGarbageCollector();
+        NativeMemoryStatistics detached = NativeMemoryDiagnostics.Snapshot();
+        Assert.Equal(extent, detached.OutstandingNativeBytes);
+        Assert.Equal(extent, detached.DetachedNativeBytes);
+        Assert.Equal(0, detached.RetainedNativeBytes);
+        Assert.Equal(0, detached.FreeCount);
         return budget;
     }
 

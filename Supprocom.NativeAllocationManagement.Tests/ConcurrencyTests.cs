@@ -48,7 +48,7 @@ public sealed class ConcurrencyTests
     }
 
     [Fact]
-    public async Task GarbageCollectorReturnDetachesWhileAnEnteredBorrowKeepsTheGenerationAlive()
+    public async Task GarbageCollectorReturnIsRefusedWhileABorrowIsEnteredThenDetaches()
     {
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         GC.WaitForPendingFinalizers();
@@ -79,6 +79,13 @@ public sealed class ConcurrencyTests
             });
 
             Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
+            Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
+
+            NativeMemoryTestHooks.SetOperationEntered(null);
+            release.Set();
+            await worker.ConfigureAwait(true);
+
             NativeMemoryTestMetrics beforeReturn = NativeMemoryTestHooks.Snapshot();
             pool.ReturnMemoryToGarbageCollector();
             NativeMemoryTestMetrics detached = NativeMemoryTestHooks.Snapshot();
@@ -86,22 +93,11 @@ public sealed class ConcurrencyTests
             Assert.Equal(beforeReturn.OutstandingNativeBytes, detached.DetachedNativeBytes);
             Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
 
-            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
-            GC.WaitForPendingFinalizers();
-            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
-            NativeMemoryTestMetrics whileBorrowed = NativeMemoryTestHooks.Snapshot();
-            Assert.Equal(detached.DetachedNativeBytes, whileBorrowed.DetachedNativeBytes);
-            Assert.Equal(detached.FreeCount, whileBorrowed.FreeCount);
-
-            NativeMemoryTestHooks.SetOperationEntered(null);
             pool.LeaseFromMemory();
             ConcurrentPooled<int> current = pool.Rent(1, static writer => writer.Fill(default!));
             current.Access(__namIndexedView => __namIndexedView[0] = 7);
             Assert.Equal(7, current.Read(__namIndexedView => __namIndexedView[0]));
             current.Dispose();
-
-            release.Set();
-            await worker.ConfigureAwait(true);
 
             for (int attempt = 0;
                 attempt < 3 && NativeMemoryTestHooks.Snapshot().DetachedNativeBytes != 0;
@@ -126,14 +122,16 @@ public sealed class ConcurrencyTests
     }
 
     [Fact]
-    public void ReturnWinsBeforeOperationEntryAndOperationFailsBeforeAddressCalculation()
+    public void ReturnIsRefusedWhileALeaseIsOutAndTheStaleLeaseFailsAfterwards()
     {
         NativeConcurrentPool<int> pool = new();
         ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
-        pool.ReturnMemoryToNativeMemory();
-        NativeAllocationReturnedException exception = CaptureReturned(lease);
-        Assert.Contains("returned", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
+        Assert.Equal(0, lease.Read(__namIndexedView => __namIndexedView[0]));
         lease.Dispose();
+        pool.ReturnMemoryToNativeMemory();
+        Exception stale = Assert.ThrowsAny<Exception>(() => Read(lease));
+        Assert.True(stale is NativeAllocationException or ObjectDisposedException);
         pool.Dispose();
     }
 
@@ -211,19 +209,5 @@ public sealed class ConcurrencyTests
     private static void Read(ConcurrentPooled<int> lease)
     {
         _ = lease.Read(__namIndexedView => __namIndexedView[0]);
-    }
-
-    private static NativeAllocationReturnedException CaptureReturned(ConcurrentPooled<int> lease)
-    {
-        try
-        {
-            Read(lease);
-        }
-        catch (NativeAllocationReturnedException exception)
-        {
-            return exception;
-        }
-
-        throw new Xunit.Sdk.XunitException("Expected NativeAllocationReturnedException.");
     }
 }

@@ -524,22 +524,23 @@ public sealed class NativeSharingTests
         NativeShared<int> owner = CreatePooledSharedForCollection(pool);
         Assert.True(owner.TryDowngrade(out NativeWeak<int> weak, out _));
         long extent = budget.CaptureStatistics().CommittedBytes;
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
+        Assert.Equal(extent, owner.CaptureSnapshot().OwnedBackingBytes);
+        Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
+        Assert.Equal(42, owner.Read(static view => view[0]));
+        owner.Dispose();
         pool.ReturnMemoryToGarbageCollector();
         // Whole-generation GC return detaches its owner, unlike scoped/lease
         // rollover's retired bank. Do not relabel these two real categories.
         Assert.Equal(0, pool.CaptureDiagnosticSnapshot().RetiredBytes);
         Assert.True(NativeMemoryDiagnostics.Snapshot().DetachedNativeBytes >= extent);
-        Assert.Equal(extent, owner.CaptureSnapshot().OwnedBackingBytes);
         Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(42, owner.Read(static view => view[0]));
         pool.LeaseFromMemory();
         using NativeTransfer<int> fresh = pool.RentTransferable(1, static writer => writer.Write(99));
         long combined = budget.CaptureStatistics().CommittedBytes;
         Assert.True(combined > extent);
-        owner.Dispose();
-        // This generation was explicitly returned to GC, not to native memory.
-        // Ending payload authority only removes its pin; credit physical release
-        // after its actual finalizer, not at the shared-binding boundary.
+        // This generation was explicitly returned to GC, not to native memory;
+        // credit physical release after its actual finalizer.
         Assert.Equal(combined, budget.CaptureStatistics().CommittedBytes);
         GC.Collect();
         GC.WaitForPendingFinalizers();
@@ -563,7 +564,7 @@ public sealed class NativeSharingTests
             NativeShared<int> owner = NativeShared<int>.Create(ref source, new(1, 1));
             Assert.True(owner.TryDowngrade(out NativeWeak<int> weak, out _));
             long extent = budget.CaptureStatistics().CommittedBytes;
-            pool.ReleaseLeasesToGarbageCollector();
+            Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
             NativeMemoryTestHooks.FailAfterCommitBoundary(1);
             Assert.Throws<NativeAllocationQuarantinedException>(owner.Dispose);
             Assert.Equal(1, owner.CaptureSnapshot().PayloadReturnFailureCount);

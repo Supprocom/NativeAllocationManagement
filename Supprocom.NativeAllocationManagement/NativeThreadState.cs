@@ -36,6 +36,10 @@ internal sealed class NativeThreadState
     // Once it ends, NativeEndedThreads returns what this state keeps.
     internal readonly Thread Thread = Thread.CurrentThread;
 
+    // What a pool record keeps to tell whether its renting thread ended
+    // (NativeAllocation.OwnerThread): one object per thread, no reference to the thread.
+    internal readonly WeakReference<Thread> ThreadReference = new(Thread.CurrentThread);
+
     // NativeMemoryAccounting: this thread's outstanding-bytes stripe.
     internal NativeMemoryAccounting.GaugeStripe? Gauge;
 

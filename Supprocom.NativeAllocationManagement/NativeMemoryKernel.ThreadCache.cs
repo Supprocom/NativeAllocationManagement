@@ -1638,6 +1638,7 @@ internal sealed partial class NativeOwnerKernel
             {
                 cache.Records[index] = null;
                 allocation.CacheOwner = null;
+                allocation.OwnerThread = cache.OwnerThread;
                 generation.Allocations.Add(allocation.Id, allocation);
             }
         }
@@ -1662,6 +1663,7 @@ internal sealed partial class NativeOwnerKernel
                 if (ReferenceEquals(allocation.TransferOwner, cache))
                 {
                     allocation.TransferOwner = null;
+                    allocation.OwnerThread = null;
                     generation.Allocations.Add(allocation.Id, allocation);
                 }
             }

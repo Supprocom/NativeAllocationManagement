@@ -110,23 +110,16 @@ public sealed class VoxelAllocatorDiagnosticContractTests
         Assert.True(extent > 0);
         try
         {
-            using ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Write(23));
+            ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Write(23));
             NativeAllocationQuarantinedException? failure = null;
+            // A pool-wide release is refused while the lease is out.
+            Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
+            Assert.Equal(23, value.Read(static view => view[0]));
+            value.Dispose();
             try
             {
-                value.Access(view =>
-                {
-                    pool.ReleaseLeasesToGarbageCollector();
-                    PressureAllocatorDiagnosticSnapshot retired = VerifyCompleteMapping(pool.CaptureDiagnosticSnapshot());
-                    Assert.Equal(1, retired.RetiredGenerationCount);
-                    Assert.Equal(1, retired.RetiredSegmentCount);
-                    Assert.Equal(extent, retired.RetiredBytes);
-                    Assert.Equal(extent, retired.OutstandingNativeBytes);
-                    Assert.Equal(0, retired.QuarantinedGenerationCount);
-                    Assert.False(retired.CurrentGenerationQuarantined);
-                    Assert.Equal(23, view[0]);
-                    NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-                });
+                NativeMemoryTestHooks.FailAfterCommitBoundary(1);
+                pool.ReleaseLeasesToGarbageCollector();
             }
             catch (NativeAllocationQuarantinedException exception) { failure = exception; }
             Assert.NotNull(failure);
@@ -138,14 +131,6 @@ public sealed class VoxelAllocatorDiagnosticContractTests
             Assert.False(quarantined.CurrentGenerationQuarantined);
             Assert.Equal(extent, quarantined.RetiredBytes);
             Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-            try
-            {
-                _ = value.Read(static view => view[0]);
-                Assert.Fail("A saved snapshot cannot restore returned payload authority.");
-            }
-            catch (NativeAllocationReturnedException)
-            {
-            }
         }
         finally { NativeMemoryTestHooks.Reset(); pool.Dispose(); }
         VerifyNativeCleanup(pool.CaptureDiagnosticSnapshot());
@@ -204,8 +189,9 @@ public sealed class VoxelAllocatorDiagnosticContractTests
         ConcurrentPooled<byte> lease = pool.Rent(4, static writer => writer.Fill(7));
         long retained = pool.GetStatistics().OutstandingNativeBytes;
         Assert.True(retained > 0);
-        pool.ReturnMemoryToGarbageCollector();
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
         lease.Dispose();
+        pool.ReturnMemoryToGarbageCollector();
         pool.Dispose();
         PressureAllocatorDiagnosticSnapshot detached = VerifyCompleteMapping(pool.CaptureDiagnosticSnapshot());
         Assert.Equal(retained, detached.OutstandingNativeBytes);

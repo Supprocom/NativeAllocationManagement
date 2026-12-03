@@ -257,13 +257,6 @@ public sealed class NativeAllocatorBudgetTests
         using NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
         using ManualResetEventSlim entered = new();
         using ManualResetEventSlim allowCallback = new();
-        NativeMemoryTestHooks.SetOperationEntered(operation =>
-        {
-            if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
-            {
-                entered.Set();
-            }
-        });
         Task<Exception?>? worker = null;
         try
         {
@@ -271,8 +264,14 @@ public sealed class NativeAllocatorBudgetTests
             {
                 try
                 {
-                    ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Fill(7));
-                    lease.Access(_ => allowCallback.Wait(TimeSpan.FromSeconds(10)));
+                    // A free cached record makes Process a one-shot, which is not a lease.
+                    pool.Rent(1, 0).Dispose();
+                    _ = pool.Process(1, 7, 0, (_, _) =>
+                    {
+                        entered.Set();
+                        allowCallback.Wait(TimeSpan.FromSeconds(10));
+                        return 0;
+                    });
                     return null;
                 }
                 catch (Exception exception)

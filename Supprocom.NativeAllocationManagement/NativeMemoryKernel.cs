@@ -1555,6 +1555,12 @@ internal sealed class NativeAllocation
     // The thread cache that holds this record, free or leased; see NativePoolThreadCache.
     internal NativePoolThreadCache? CacheOwner;
 
+    // The thread that rented this record, as long as it is in its generation's
+    // Allocations (locked rents and folds set it; the transfer fold clears it).
+    // A pool-wide call does not count a lease whose thread ended: it is
+    // unreachable, so refusing for it would refuse forever.
+    internal WeakReference<Thread>? OwnerThread;
+
     // The record's index in its cache's leased set or transfer list.
     internal int CacheSlot;
 
@@ -4585,6 +4591,7 @@ internal sealed partial class NativeOwnerKernel
                 scoped,
                 epoch);
             allocation.Lifecycle = NativeAllocationLifecycle.Initializing;
+            allocation.OwnerThread = NativeThreadState.Current.ThreadReference;
             generation.Allocations.Add(allocationId, allocation);
             if (scoped)
             {
@@ -4641,6 +4648,7 @@ internal sealed partial class NativeOwnerKernel
             generation.ScopeEpoch);
         allocation.Lifecycle =
             NativeAllocationLifecycle.Initializing;
+        allocation.OwnerThread = NativeThreadState.Current.ThreadReference;
         generation.Allocations.Add(
             allocationId,
             allocation);
@@ -9483,6 +9491,7 @@ internal sealed partial class NativeOwnerKernel
                 throw CreateInUseException("Dispose", _generation, 0, 0, "Another lifecycle transition is already using the owner gate.");
             }
 
+            EnsureNoLeasesOutLocked("Dispose", "No current, retired, or quarantined generation was invalidated or freed.", ownerWide: true);
             NativeGeneration? admissionGeneration = _current;
             BeginArenaFastBoundary();
             admissionGeneration?.CloseOperationAdmission();
@@ -9912,6 +9921,7 @@ internal sealed partial class NativeOwnerKernel
                 throw CreateInUseException(operation, _generation, 0, 0, "Another lifecycle transition is already using the owner gate.");
             }
 
+            EnsureNoLeasesOutLocked(operation, "No lease was invalidated, detached, or freed.");
             bool tolerant = policy == NativeMemoryReturn.Reuse;
             NativeGeneration generation = _current!;
             BeginArenaFastBoundary();
@@ -10020,6 +10030,7 @@ internal sealed partial class NativeOwnerKernel
             }
 
             NativeGeneration current = EnsureActiveLocked(operation);
+            EnsureNoLeasesOutLocked(operation, "No lease generation was invalidated or reset.");
             BeginArenaFastBoundary();
             current.CloseOperationAdmission();
             bool completed = false;
@@ -11554,6 +11565,58 @@ internal sealed partial class NativeOwnerKernel
             currentLifecycle: _lifecycle,
             ownerWideLeaseReturnCount: activity.LeaseReturnsInProgress,
             ownerWideBusyGenerationCount: activity.BusyGenerationCount);
+    }
+
+    // A pool-wide call refuses while a lease or a scope is out. Called under _gate right after
+    // RevokeThreadCachesLocked, which folded every thread cache's leased records into
+    // generation.Allocations: a lease rented before this call is in the table, one rented after
+    // it waits for the gate. Cold path: it runs only on a pool-wide call.
+    private void EnsureNoLeasesOutLocked(string operation, string tail, bool ownerWide = false)
+    {
+        if (_kind != NativeOwnerKind.Pool || _current is not { } generation)
+        {
+            return;
+        }
+
+        string prefix;
+        if (_scopeOpen)
+        {
+            prefix = "A scope of this pool is still open; dispose it first. ";
+        }
+        else
+        {
+            int leases = CountLeasesOutLocked(generation);
+            if (leases == 0)
+            {
+                return;
+            }
+
+            prefix = leases == 1
+                ? "1 lease is still out; dispose it first. "
+                : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{leases} leases are still out; dispose them first. ");
+        }
+
+        throw ownerWide
+            ? CreateOwnerWideInUseException(operation, prefix + tail)
+            : CreateInUseException(operation, generation.Number, 0, 0, prefix + tail);
+    }
+
+    // Records in Allocations, less leases whose thread ended, less one-shot pool.Process
+    // rentals (they rent no handle: the generation counts their operation and no record does).
+    private static int CountLeasesOutLocked(NativeGeneration generation)
+    {
+        int leases = generation.Allocations.Count;
+        int recordOperations = 0;
+        foreach (NativeAllocation record in generation.Allocations)
+        {
+            recordOperations += record.ActiveOperations;
+            if (record.OwnerThread is { } owner && !(owner.TryGetTarget(out Thread? thread) && thread.IsAlive))
+            {
+                leases--;
+            }
+        }
+
+        return leases - Math.Max(0, generation.ActiveOperations - recordOperations);
     }
 
     private void EnsureOwnerWideIdleLocked(string operation, string reason)

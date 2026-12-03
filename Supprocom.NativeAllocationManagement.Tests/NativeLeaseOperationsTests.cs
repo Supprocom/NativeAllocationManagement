@@ -83,6 +83,9 @@ public sealed class NativeLeaseOperationsTests
         Assert.Equal(35, arenaSecond.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(39, arenaThird.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(30, arenaFourth.Read(__namIndexedView => __namIndexedView[0]));
+        first.Dispose();
+        second.Dispose();
+        third.Dispose();
     }
 
     [Fact]
@@ -93,6 +96,8 @@ public sealed class NativeLeaseOperationsTests
         using NativeConcurrentPool<int> stalePool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         ConcurrentPooled<int> good = goodPool.Rent(1, static writer => writer.Fill(default!));
         ConcurrentPooled<int> stale = stalePool.Rent(1, static writer => writer.Fill(default!));
+        ConcurrentPooled<int> endedOwner = stale;
+        endedOwner.Dispose();
         stalePool.ReturnMemoryToNativeMemory();
 
         good.Access(__namIndexedView => __namIndexedView[0] = 40);
@@ -138,6 +143,10 @@ public sealed class NativeLeaseOperationsTests
         ConcurrentPooled<int> tripleFirst = tripleFirstPool.Rent(1, static writer => writer.Fill(default!));
         ConcurrentPooled<int> tripleStale = tripleSecondPool.Rent(1, static writer => writer.Fill(default!));
         ConcurrentPooled<int> tripleThird = tripleSecondPool.Rent(1, static writer => writer.Fill(default!));
+        ConcurrentPooled<int> tripleStaleOwner = tripleStale;
+        ConcurrentPooled<int> tripleThirdOwner = tripleThird;
+        tripleStaleOwner.Dispose();
+        tripleThirdOwner.Dispose();
         tripleSecondPool.ReturnMemoryToNativeMemory();
         NativeAllocationException? tripleFailure = null;
         try
@@ -197,6 +206,11 @@ public sealed class NativeLeaseOperationsTests
         Assert.Equal(14, second.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(15, third.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(16, fourth.Read(__namIndexedView => __namIndexedView[0]));
+        tripleFirst.Dispose();
+        pooledFirst.Dispose();
+        first.Dispose();
+        second.Dispose();
+        third.Dispose();
     }
 
     [Fact]
@@ -280,6 +294,9 @@ public sealed class NativeLeaseOperationsTests
         Assert.Equal(25, fifth.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(26, sixth.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(27, seventh.Read(__namIndexedView => __namIndexedView[0]));
+        first.Dispose();
+        second.Dispose();
+        third.Dispose();
     }
 
     [Fact]
@@ -310,6 +327,7 @@ public sealed class NativeLeaseOperationsTests
         });
 
         Assert.IsType<NativeAllocationInUseException>(strictFailure);
+        lease.Dispose();
         pool.ReturnMemoryToNativeMemory();
         pool.LeaseFromMemory();
         ConcurrentPooled<int> fresh = pool.Rent(1, static writer => writer.Fill(default!));
@@ -388,6 +406,8 @@ public sealed class NativeLeaseOperationsTests
         Assert.IsType<NativeAllocationInUseException>(transitionFailure);
         Assert.Equal(81, first.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(82, second.Read(__namIndexedView => __namIndexedView[0]));
+        first.Dispose();
+        second.Dispose();
     }
 
     [Fact]
@@ -403,11 +423,14 @@ public sealed class NativeLeaseOperationsTests
         });
 
         Assert.Equal("first-second", values.Read(__namIndexedView => __namIndexedView[1]));
+        ConcurrentPooled<string> staleValues = values;
+        Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
+        values.Dispose();
         pool.ReleaseLeasesToGarbageCollector();
         NativeAllocationException? staleFailure = null;
         try
         {
-            _ = values.Read(static view => view.Length);
+            _ = staleValues.Read(static view => view.Length);
         }
         catch (NativeAllocationException exception)
         {

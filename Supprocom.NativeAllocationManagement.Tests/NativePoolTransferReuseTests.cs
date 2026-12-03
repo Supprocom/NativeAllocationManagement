@@ -10,23 +10,21 @@ public sealed class NativePoolTransferReuseTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
     // Length and Capacity read a transferable lease's shape in its thread's
-    // cache without entering the pool; once the pool is disposed, the
-    // invalidated transfer is refused as before.
+    // cache without entering the pool; the pool refuses to close while the
+    // transfer is out, and once the transfer is disposed it is refused.
     [Fact]
-    public void ATransfersShapeIsReadUntilItsPoolInvalidatesIt()
+    public void ATransfersShapeIsReadUntilItIsDisposed()
     {
-        NativeTransfer<int> transfer;
-        using (NativeConcurrentPool<int> pool = new(preLease: 16))
-        {
-            transfer = pool.RentTransferable(4, 7);
-            Assert.Equal(4, transfer.Length);
-            Assert.True(transfer.Capacity >= 4);
-        }
+        using NativeConcurrentPool<int> pool = new(preLease: 16);
+        NativeTransfer<int> transfer = pool.RentTransferable(4, 7);
+        Assert.Equal(4, transfer.Length);
+        Assert.True(transfer.Capacity >= 4);
+        Assert.Throws<NativeAllocationInUseException>(pool.Dispose);
+        transfer.Dispose();
 
-        Assert.Equal(NativeTransferLifecycle.Invalidated, transfer.CaptureSnapshot().Lifecycle);
+        Assert.Equal(NativeTransferLifecycle.Returned, transfer.CaptureSnapshot().Lifecycle);
         Assert.ThrowsAny<InvalidOperationException>(() => transfer.Length);
         Assert.ThrowsAny<InvalidOperationException>(() => transfer.Capacity);
-        transfer.Dispose();
     }
 
     [Fact]

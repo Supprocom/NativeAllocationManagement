@@ -30,11 +30,14 @@ public sealed class NativeExceptionDiagnosticContractTests
         NativeMemoryBudget budget = new(4096);
         using NativeConcurrentPool<int> pool = new(budget, 0, 0, NativeMemoryReturn.Free, false);
         ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Write(42));
+        ConcurrentPooled<int> stale = value;
+        Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
+        value.Dispose();
         pool.ReleaseLeasesToNativeMemory();
         NativeAllocationReturnedException? held = null;
         try
         {
-            _ = value.Read(static view => view[0]);
+            _ = stale.Read(static view => view[0]);
             Assert.Fail("Returned storage must not be entered by a stale handle.");
         }
         catch (NativeAllocationReturnedException failure) { held = failure; }
@@ -112,15 +115,17 @@ public sealed class NativeExceptionDiagnosticContractTests
         NativeConcurrentPool<int> pool = new(budget, 0, 0, NativeMemoryReturn.Free, false);
         try
         {
-            ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Write(42));
             NativeAllocationQuarantinedException? held = null;
             try
             {
-                value.Access(view =>
+                // A free cached record makes Process a one-shot, which is not a lease.
+                pool.Rent(1, 0).Dispose();
+                _ = pool.Process(1, 42, 0, (view, _) =>
                 {
                     pool.ReleaseLeasesToGarbageCollector();
                     Assert.Equal(42, view[0]);
                     NativeMemoryTestHooks.FailAfterCommitBoundary(1);
+                    return 0;
                 });
                 Assert.Fail("Injected post-commit cleanup failure must quarantine.");
             }

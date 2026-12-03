@@ -2211,26 +2211,36 @@ public sealed class PackageSmokeTests
                     {
                         NativeConcurrentPool<int> deferredPool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
                         ConcurrentPooled<int> borrowed = deferredPool.Rent(1, static writer => writer.Fill(default!));
+                        bool deferredRefused = false;
                         bool callbackCompleted = false;
                         borrowed.Access(span =>
                         {
-                            deferredPool.ReturnMemoryToGarbageCollector();
+                            try
+                            {
+                                deferredPool.ReturnMemoryToGarbageCollector();
+                            }
+                            catch (NativeAllocationInUseException)
+                            {
+                                deferredRefused = true;
+                            }
+
                             span[0] = 42;
-                            callbackCompleted = span[0] == 42;
+                            callbackCompleted = deferredRefused && span[0] == 42;
                         });
                         if (!callbackCompleted)
                         {
                             return 12;
                         }
 
+                        borrowed.Dispose();
+                        deferredPool.ReturnMemoryToGarbageCollector();
                         try
                         {
                             _ = borrowed.Read(static view => view.Length);
                             return 13;
                         }
-                        catch (NativeAllocationReturnedException)
+                        catch (System.Exception exception) when (exception is NativeAllocationException or System.ObjectDisposedException)
                         {
-                            borrowed.Dispose();
                         }
 
                         deferredPool.LeaseFromMemory();
@@ -2245,16 +2255,25 @@ public sealed class PackageSmokeTests
 
                         NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
                         ConcurrentPooled<int> stale = pool.Rent(1, static writer => writer.Fill(default!));
+                        try
+                        {
+                            pool.ReturnMemoryToNativeMemory();
+                            return 15;
+                        }
+                        catch (NativeAllocationInUseException)
+                        {
+                            stale.Dispose();
+                        }
+
                         pool.ReturnMemoryToNativeMemory();
                         try
                         {
                             _ = stale.Read(static view => view.Length);
                             return 10;
                         }
-                        catch (NativeAllocationReturnedException)
+                        catch (System.Exception exception) when (exception is NativeAllocationException or System.ObjectDisposedException)
                         {
                             pool.Dispose();
-                            stale.Dispose();
                         }
 
                         NativeConcurrentPool<int> guardedPool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
@@ -2313,9 +2332,18 @@ public sealed class PackageSmokeTests
                         NativeConcurrentPool<int> strictPool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
                         ConcurrentPooled<int> strictBorrow = strictPool.Rent(1, static writer => writer.Fill(default!));
                         bool strictRejected = false;
+                        bool releaseRejected = false;
                         strictBorrow.Access(span =>
                         {
-                            strictPool.ReleaseLeasesToGarbageCollector();
+                            try
+                            {
+                                strictPool.ReleaseLeasesToGarbageCollector();
+                            }
+                            catch (NativeAllocationInUseException)
+                            {
+                                releaseRejected = true;
+                            }
+
                             try
                             {
                                 strictPool.ReturnMemoryToNativeMemory();
@@ -2326,7 +2354,7 @@ public sealed class PackageSmokeTests
                             }
 
                             span[0] = 41;
-                            strictRejected &= span[0] == 41;
+                            strictRejected &= releaseRejected && span[0] == 41;
                         });
 
                         if (!strictRejected)
@@ -2334,6 +2362,7 @@ public sealed class PackageSmokeTests
                             return 1;
                         }
 
+                        strictBorrow.Dispose();
                         strictPool.ReturnMemoryToNativeMemory();
                         strictPool.Dispose();
 
@@ -2342,22 +2371,46 @@ public sealed class PackageSmokeTests
                         bool detachedOperationWasValid = false;
                         detachedBorrow.Access(span =>
                         {
-                            gcPool.ReleaseLeasesToGarbageCollector();
-                            gcPool.ReturnMemoryToGarbageCollector();
-                            gcPool.LeaseFromMemory();
-                            ConcurrentPooled<int> freshInsideCallback = gcPool.Rent(1, static writer => writer.Fill(default!));
-                            bool freshWasZeroed = freshInsideCallback.Read(
-                                static view => view[0]) == 0;
-                            freshInsideCallback.Dispose();
-                            gcPool.ReturnMemoryToNativeMemory();
-                            gcPool.Dispose();
+                            bool refused = false;
+                            try
+                            {
+                                gcPool.ReleaseLeasesToGarbageCollector();
+                            }
+                            catch (NativeAllocationInUseException)
+                            {
+                                refused = true;
+                            }
+
+                            try
+                            {
+                                gcPool.ReturnMemoryToGarbageCollector();
+                                refused = false;
+                            }
+                            catch (NativeAllocationInUseException)
+                            {
+                            }
+
                             span[0] = 19;
-                            detachedOperationWasValid = freshWasZeroed && span[0] == 19;
+                            detachedOperationWasValid = refused && span[0] == 19;
                         });
 
                         if (!detachedOperationWasValid)
                         {
                             return 2;
+                        }
+
+                        detachedBorrow.Dispose();
+                        gcPool.ReleaseLeasesToGarbageCollector();
+                        gcPool.ReturnMemoryToGarbageCollector();
+                        gcPool.LeaseFromMemory();
+                        ConcurrentPooled<int> fresh = gcPool.Rent(1, static writer => writer.Fill(default!));
+                        bool freshWasZeroed = fresh.Read(static view => view[0]) == 0;
+                        fresh.Dispose();
+                        gcPool.ReturnMemoryToNativeMemory();
+                        gcPool.Dispose();
+                        if (!freshWasZeroed)
+                        {
+                            return 3;
                         }
 
                         return 0;

@@ -414,6 +414,7 @@ public sealed class NativeOwnerBackingHistoryTests
             using ConcurrentPooled<byte> lease = pool.Rent(1, static writer => writer.Write(7));
             lease.Access(static view => Assert.Equal(7, view[0]));
             Assert.NotNull(owner);
+            lease.Dispose();
             pool.ReturnMemoryToGarbageCollector();
             AssertBacking(pool.CaptureDiagnosticSnapshot(), 64, 64, 64);
             pool.LeaseFromMemory();

@@ -287,14 +287,16 @@ public sealed class NativeTransferTests
         release.Set();
         await access.ConfigureAwait(true);
 
-        pool.Dispose();
-        Assert.Throws<NativeAllocationDisposedException>(
-            () => transfer.Access(static _ => { }));
+        Assert.Throws<NativeAllocationInUseException>(
+            () => pool.Dispose());
         transfer.Dispose();
+        pool.Dispose();
+        Assert.Throws<ObjectDisposedException>(
+            () => transfer.Access(static _ => { }));
     }
 
     [Fact]
-    public void IdleOwnerShutdownInvalidatesTheLiveTransfer()
+    public void IdleOwnerShutdownIsRefusedWhileTheTransferIsLive()
     {
         NativeConcurrentPool<int> pool = new(
             returnMemoryOnDispose: NativeMemoryReturn.Free);
@@ -302,17 +304,19 @@ public sealed class NativeTransferTests
             1,
             static writer => writer.Write(29));
 
-        pool.Dispose();
-
-        Assert.Throws<NativeAllocationDisposedException>(
-            () => transfer.Access(static _ => { }));
+        Assert.Throws<NativeAllocationInUseException>(
+            () => pool.Dispose());
+        Assert.Equal(29, transfer.Read(static view => view.AsSpan()[0]));
         transfer.Dispose();
+        pool.Dispose();
+        Assert.Throws<ObjectDisposedException>(
+            () => transfer.Access(static _ => { }));
         Assert.Throws<ObjectDisposedException>(
             () => transfer.Dispose());
     }
 
     [Fact]
-    public void OwnerDisposalBeforeMovePublishesNoDestination()
+    public void OwnerDisposalIsRefusedWhileASourceOrMovedDestinationIsLive()
     {
         NativeConcurrentPool<int> pool = new(
             returnMemoryOnDispose: NativeMemoryReturn.Free);
@@ -321,18 +325,22 @@ public sealed class NativeTransferTests
             static writer => writer.Write(31));
         NativeTransfer<int> alias = source.Value;
 
-        pool.Dispose();
-
-        Assert.Throws<NativeAllocationDisposedException>(
-            () => NativeTransfer<int>.Move(ref source));
+        Assert.Throws<NativeAllocationInUseException>(
+            () => pool.Dispose());
+        NativeTransfer<int> destination =
+            NativeTransfer<int>.Move(ref source);
         Assert.Null(source);
-        Assert.Throws<ObjectDisposedException>(
+        Assert.Throws<InvalidOperationException>(
             () => alias.Access(static _ => { }));
+        Assert.Throws<NativeAllocationInUseException>(
+            () => pool.Dispose());
+        destination.Dispose();
+        pool.Dispose();
     }
 
     [Fact]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures arbitrary callback or worker failures for lifecycle assertions.")]
-    public async Task OwnerDisposalWinningMoveRacePublishesNoDestination()
+    public async Task OwnerDisposalDuringAMoveIsRefusedAndTheMovePublishesItsDestination()
     {
         NativeMemoryTestHooks.Reset();
         NativeConcurrentPool<int> pool = new(
@@ -372,7 +380,8 @@ public sealed class NativeTransferTests
                 });
 
             Assert.True(moveReachedOwner.Wait(TimeSpan.FromSeconds(5)));
-            pool.Dispose();
+            Assert.Throws<NativeAllocationInUseException>(
+                () => pool.Dispose());
             releaseMove.Set();
             await move.ConfigureAwait(true);
         }
@@ -380,13 +389,14 @@ public sealed class NativeTransferTests
         {
             releaseMove.Set();
             NativeMemoryTestHooks.Reset();
+            destination?.Dispose();
             pool.Dispose();
         }
 
-        Assert.IsType<NativeAllocationDisposedException>(moveFailure);
+        Assert.Null(moveFailure);
         Assert.Null(source);
-        Assert.Null(destination);
-        Assert.Throws<ObjectDisposedException>(
+        Assert.NotNull(destination);
+        Assert.Throws<InvalidOperationException>(
             () => alias.Access(static _ => { }));
     }
 

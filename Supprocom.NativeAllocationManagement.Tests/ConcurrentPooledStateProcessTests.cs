@@ -371,6 +371,9 @@ public sealed class ConcurrentPooledStateProcessTests
         ConcurrentPooled<int> lease = pool.Rent(
             1,
             static writer => writer.Fill(19));
+        ConcurrentPooled<int> copy = lease;
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
+        lease.Dispose();
         pool.ReturnMemoryToNativeMemory();
         CallbackFlag callbackFlag = new();
         CallbackFlagState callbackState = new(callbackFlag);
@@ -378,7 +381,7 @@ public sealed class ConcurrentPooledStateProcessTests
         try
         {
             InvokeStaleProcess(
-                lease,
+                copy,
                 in callbackState);
             throw new Xunit.Sdk.XunitException(
                 "Process accepted a stale lease.");
@@ -388,7 +391,6 @@ public sealed class ConcurrentPooledStateProcessTests
         }
 
         Assert.False(callbackFlag.Called);
-        lease.Dispose();
     }
 
     [Fact]
@@ -408,9 +410,12 @@ public sealed class ConcurrentPooledStateProcessTests
         Assert.IsType<NativeAllocationReturnedException>(
             CapacityFailure(old));
 
+        next.Dispose();
         ConcurrentPooled<int> held = pool.Rent(
             4,
             static writer => writer.Fill(3));
+        Assert.Throws<NativeAllocationInUseException>(pool.Dispose);
+        held.Dispose();
         pool.Dispose();
         Assert.IsAssignableFrom<NativeAllocationException>(
             CapacityFailure(held));
@@ -457,43 +462,63 @@ public sealed class ConcurrentPooledStateProcessTests
     }
 
     [Fact]
-    public void CapacityRightAfterReleaseLeasesToGarbageCollectorThrowsReturned()
+    public void CapacityStaysValidWhileReleaseLeasesToGarbageCollectorIsRefusedThenThrowsReturned()
     {
         using NativeConcurrentPool<int> pool = new();
         ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
+        ConcurrentPooled<int> copy = lease;
+        Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
+
+        Assert.True(lease.Capacity >= 4);
+        lease.Dispose();
         pool.ReleaseLeasesToGarbageCollector();
 
-        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(lease));
+        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(copy));
     }
 
     [Fact]
-    public void CapacityRightAfterReleaseLeasesToNativeMemoryThrowsReturned()
+    public void CapacityStaysValidWhileReleaseLeasesToNativeMemoryIsRefusedThenThrowsReturned()
     {
         using NativeConcurrentPool<int> pool = new();
         ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
+        ConcurrentPooled<int> copy = lease;
+        Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
+
+        Assert.True(lease.Capacity >= 4);
+        lease.Dispose();
         pool.ReleaseLeasesToNativeMemory();
 
-        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(lease));
+        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(copy));
     }
 
     [Fact]
-    public void CapacityRightAfterReturnMemoryToGarbageCollectorThrowsReturned()
+    public void CapacityStaysValidWhileReturnMemoryToGarbageCollectorIsRefusedThenThrowsReturned()
     {
         using NativeConcurrentPool<int> pool = new();
         ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
+        ConcurrentPooled<int> copy = lease;
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
+
+        Assert.True(lease.Capacity >= 4);
+        lease.Dispose();
         pool.ReturnMemoryToGarbageCollector();
 
-        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(lease));
+        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(copy));
     }
 
     [Fact]
-    public void CapacityRightAfterReturnMemoryToNativeMemoryThrowsReturned()
+    public void CapacityStaysValidWhileReturnMemoryToNativeMemoryIsRefusedThenThrowsReturned()
     {
         using NativeConcurrentPool<int> pool = new();
         ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
+        ConcurrentPooled<int> copy = lease;
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
+
+        Assert.True(lease.Capacity >= 4);
+        lease.Dispose();
         pool.ReturnMemoryToNativeMemory();
 
-        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(lease));
+        Assert.IsType<NativeAllocationReturnedException>(CapacityFailure(copy));
     }
 
     [Fact]
@@ -501,9 +526,14 @@ public sealed class ConcurrentPooledStateProcessTests
     {
         NativeConcurrentPool<int> pool = new();
         ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
+        ConcurrentPooled<int> copy = lease;
+        Assert.Throws<NativeAllocationInUseException>(pool.Dispose);
+
+        Assert.True(lease.Capacity >= 4);
+        lease.Dispose();
         pool.Dispose();
 
-        Assert.IsType<NativeAllocationDisposedException>(CapacityFailure(lease));
+        Assert.IsAssignableFrom<NativeAllocationException>(CapacityFailure(copy));
     }
 
     [Fact]
