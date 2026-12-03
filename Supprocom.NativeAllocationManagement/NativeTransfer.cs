@@ -1209,7 +1209,11 @@ internal partial class NativeTransferControl<T>
             PublishControlState(Retiring);
             GC.ReRegisterForFinalize(this);
         }
-        else PublishControlState(Disposed);
+        else
+        {
+            PublishControlState(Disposed);
+            NativeMemoryAccounting.RecordFinalizedTransfer();
+        }
     }
 
     private protected virtual bool CanFinalize(int state) => state is Active or Retiring;

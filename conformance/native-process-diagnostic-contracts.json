@@ -91,6 +91,13 @@
       "additionalProofs": ["NativeProductionAccountingTests.ColdMetadataFailureFallsBackWithoutLosingPriorHistoryOrFailingWork", "NativeProductionAccountingTests.EmptyClearsDoNotInventRangeWorkAndWorkspaceExposureClearIsObserved"]
     },
     {
+      "name": "FinalizedTransferCount", "units": "finalized undisposed transfers", "role": "history",
+      "definition": "Undisposed transfers whose storage the finalizer freed in this epoch.",
+      "implementation": ["NativeMemoryAccounting.cs#internal static void RecordFinalizedTransfer() => Interlocked.Increment(ref _finalizedTransferCount);", "NativeMemoryAccounting.cs#FinalizedTransferCount = Volatile.Read(ref _finalizedTransferCount),"],
+      "overflow": "Unchecked Int64 atomic counter reset with the measurement epoch.",
+      "additionalProofs": ["NativeFinalizedTransferCountTests.AnUndisposedTransferCountsOnceWhenTheFinalizerFreesIt"]
+    },
+    {
       "name": "DetachedGenerationCount", "units": "detached generations", "role": "history",
       "definition": "Actual generation-detach events in the epoch, independent of payload length or remaining physical backing. Not the number of detached handles or pages.",
       "implementation": ["NativeMemoryAccounting.cs#AddAtomicHistory(ref _detachedGenerationCount, 1, ref _historyOverflowed);"],

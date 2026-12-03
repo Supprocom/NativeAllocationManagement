@@ -111,6 +111,7 @@ internal static class NativeMemoryAccounting
 
     private static long _allocationCount;
     private static long _reallocationCount;
+    private static long _finalizedTransferCount;
     private static long _zeroedAllocationCount;
     private static long _freeCount;
     private static long _detachedGenerationCount;
@@ -351,6 +352,7 @@ internal static class NativeMemoryAccounting
             Volatile.Write(ref _metricsEpoch, next);
             Interlocked.Exchange(ref _allocationCount, 0);
             Interlocked.Exchange(ref _reallocationCount, 0);
+            Interlocked.Exchange(ref _finalizedTransferCount, 0);
             Interlocked.Exchange(ref _zeroedAllocationCount, 0);
             Interlocked.Exchange(ref _freeCount, 0);
             Interlocked.Exchange(ref _detachedGenerationCount, 0);
@@ -592,6 +594,8 @@ internal static class NativeMemoryAccounting
         }
     }
 
+    internal static void RecordFinalizedTransfer() => Interlocked.Increment(ref _finalizedTransferCount);
+
     internal static void RecordDetachedGeneration(long metricsEpoch)
     {
         if (DetailedCounters && metricsEpoch == CurrentMetricsEpoch)
@@ -662,6 +666,7 @@ internal static class NativeMemoryAccounting
             AllocationCount = Volatile.Read(ref _allocationCount),
             ReallocationCount = Volatile.Read(ref _reallocationCount),
             FreeCount = Volatile.Read(ref _freeCount),
+            FinalizedTransferCount = Volatile.Read(ref _finalizedTransferCount),
             HistoryOverflowed = Volatile.Read(ref _historyOverflowed) || hot.HistoryOverflowed,
             MetricsEpoch = CurrentMetricsEpoch,
             ZeroedAllocationCount = Volatile.Read(ref _zeroedAllocationCount),
