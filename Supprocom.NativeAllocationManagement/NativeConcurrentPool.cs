@@ -207,24 +207,7 @@ public sealed class NativeConcurrentPool<T> : IDisposable
         NativeSpanStateProcessor<T, TState, TResult> processor)
     {
         ArgumentNullException.ThrowIfNull(processor);
-        if (_kernel.TryRentCachedOperation(length, value, _cacheByBlock, out NativePoolThreadCache? cache, out NativeAllocation? allocation, out long allocationId, out int epoch))
-        {
-            TResult result;
-            try
-            {
-                result = processor(NativeOwnerKernel.CachedSpan<T>(allocation, length), state);
-            }
-            catch
-            {
-                ExitAfterFailure(_kernel, cache, allocation, allocationId, epoch);
-                throw;
-            }
-
-            _kernel.ExitCachedOperationAndReturn(cache, allocation, allocationId, epoch);
-            return result;
-        }
-
-        return ProcessThroughLease<DelegateCall<TState, TResult>, TResult, DelegateProcessor<TState, TResult>>(
+        return Process<DelegateCall<TState, TResult>, TResult, DelegateProcessor<TState, TResult>>(
             length,
             value,
             new DelegateCall<TState, TResult>(processor, state));
