@@ -89,6 +89,66 @@ public sealed class NativeTransferAnalyzerTests
     }
 
     [Fact]
+    public async Task MovesIntoGenericCollectionParametersAreAccepted()
+    {
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
+            """
+            using System.Collections.Concurrent;
+            using System.Collections.Generic;
+            using System.Threading.Channels;
+            using Supprocom.NativeAllocationManagement;
+
+            public static class Sample
+            {
+                public static void Run()
+                {
+                    using NativeConcurrentPool<byte> pool = new();
+                    ConcurrentQueue<NativeTransfer<byte>> queue = new();
+                    List<NativeTransfer<byte>> list = new();
+                    Channel<NativeTransfer<byte>> channel = Channel.CreateUnbounded<NativeTransfer<byte>>();
+                    NativeTransfer<byte>? a = pool.RentTransferable(1, (byte)1);
+                    NativeTransfer<byte>? b = pool.RentTransferable(1, (byte)2);
+                    NativeTransfer<byte>? c = pool.RentTransferable(1, (byte)3);
+                    queue.Enqueue(NativeTransfer<byte>.Move(ref a));
+                    list.Add(NativeTransfer<byte>.Move(ref b));
+                    channel.Writer.TryWrite(NativeTransfer<byte>.Move(ref c));
+                }
+            }
+            """);
+
+        Assert.True(
+            AnalyzerContractTests.NativeDiagnostics(diagnostics).Length == 0,
+            string.Join(Environment.NewLine, diagnostics));
+    }
+
+    [Fact]
+    public async Task MovesIntoObjectParametersAndUndisposedLocalsStayRejected()
+    {
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
+            """
+            using System.Collections.Generic;
+            using Supprocom.NativeAllocationManagement;
+
+            public static class Sample
+            {
+                public static void Run()
+                {
+                    using NativeConcurrentPool<byte> pool = new();
+                    List<object> boxed = new();
+                    NativeTransfer<byte>? a = pool.RentTransferable(1, (byte)1);
+                    boxed.Add(NativeTransfer<byte>.Move(ref a));
+                    NativeTransfer<byte>? b = pool.RentTransferable(1, (byte)2);
+                    NativeTransfer<byte> kept = NativeTransfer<byte>.Move(ref b);
+                }
+            }
+            """);
+
+        Assert.Contains(
+            "NAM1025",
+            AnalyzerContractTests.NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+    }
+
+    [Fact]
     public async Task SourceUseAfterMoveIsRejected()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
