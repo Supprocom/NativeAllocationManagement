@@ -128,14 +128,24 @@ public sealed class NativeFastOwnerDiagnosticTests
         long epoch = pool.CaptureDiagnosticSnapshot().MetricsEpoch;
         _ = arena.CaptureDiagnosticSnapshot();
         _ = region.CaptureDiagnosticSnapshot();
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int iteration = 0; iteration < 1024; iteration++)
+        // As in NativeTransferValueTests: round 0 warms up; runtime work can land on this thread
+        // now and then (CI saw 7.7 KB on win-arm64), so a later zero round proves capture
+        // allocates nothing; real allocation fails every round.
+        long delta = 0;
+        for (int round = 0; round < 4 && (round == 0 || delta != 0); round++)
         {
-            _ = pool.CaptureDiagnosticSnapshot();
-            _ = arena.CaptureDiagnosticSnapshot();
-            _ = region.CaptureDiagnosticSnapshot();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int iteration = 0; iteration < 1024; iteration++)
+            {
+                _ = pool.CaptureDiagnosticSnapshot();
+                _ = arena.CaptureDiagnosticSnapshot();
+                _ = region.CaptureDiagnosticSnapshot();
+            }
+
+            delta = GC.GetAllocatedBytesForCurrentThread() - before;
         }
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+
+        Assert.Equal(0, delta);
         Assert.Equal(epoch, pool.CaptureDiagnosticSnapshot().MetricsEpoch);
         Assert.Equal(epoch, arena.CaptureDiagnosticSnapshot().MetricsEpoch);
         Assert.Equal(epoch, region.CaptureDiagnosticSnapshot().MetricsEpoch);
