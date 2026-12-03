@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $namRoot = [IO.Path]::GetFullPath($EvidenceRoot)
 $namCapture = [IO.File]::ReadAllText((Join-Path $namRoot 'capture.json')) | ConvertFrom-Json
-if (-not $namCapture.CaptureComplete -or $namCapture.PerformanceAccepted -or $namCapture.PublishedVersion -cne '0.3.1') {
+if (-not $namCapture.CaptureComplete -or $namCapture.PerformanceAccepted -or $namCapture.PublishedVersion -cne '0.3.5') {
     throw 'An incomplete capture or invented prior verdict cannot satisfy comparison acceptance.'
 }
 $namInputs = @([IO.File]::ReadAllText((Join-Path $namRoot 'input-identities.json')) | ConvertFrom-Json)
@@ -25,7 +25,7 @@ foreach ($namPublishedInput in $namPublished) {
     $namCandidateInput = @($namCandidates | Where-Object Name -ceq $namPublishedInput.Name)
     if ($namCandidateInput.Count -ne 1) { throw 'Candidate input is missing or duplicated.' }
     if ($namPublishedInput.Name -ceq 'Supprocom.NativeAllocationManagement.dll') {
-        if ($namPublishedInput.SHA256 -cne '158A0E6936B0BD78FF9C4AB59D3B47BF2F480FF94AB95AB914875040309C10E8' -or
+        if ($namPublishedInput.SHA256 -cne 'B18804B08BAC92FDDC78687F131D88F89D9D22455308F008337B54F16EECA8D8' -or
             $namCandidateInput[0].SHA256 -cne $namCapture.CandidateSHA256) { throw 'Actual published/candidate runtime identities differ.' }
     } elseif ($namPublishedInput.SHA256 -cne $namCandidateInput[0].SHA256 -or $namPublishedInput.Length -ne $namCandidateInput[0].Length) {
         throw 'Comparison variants differ in more than the actual NAM runtime.'
