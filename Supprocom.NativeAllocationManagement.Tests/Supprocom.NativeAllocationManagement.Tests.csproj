@@ -56,6 +56,7 @@
     <Compile Include="..\conformance\native-event-diagnostic-oracle.cs" Link="Conformance\NativeEventDiagnosticOracle.cs" />
     <ProjectReference Include="..\Supprocom.NativeAllocationManagement\Supprocom.NativeAllocationManagement.csproj" />
     <ProjectReference Include="..\Supprocom.NativeAllocationManagement.Analyzers\Supprocom.NativeAllocationManagement.Analyzers.csproj" />
+    <ProjectReference Include="..\Supprocom.NativeAllocationManagement.Generators\Supprocom.NativeAllocationManagement.Generators.csproj" OutputItemType="Analyzer" />
     <ProjectReference Include="..\Supprocom.NativeAllocationManagement.CodeFixes\Supprocom.NativeAllocationManagement.CodeFixes.csproj" />
     <ProjectReference Include="..\Supprocom.NativeAllocationManagement.Performance\Supprocom.NativeAllocationManagement.Performance.csproj" />
     <ProjectReference Include="..\Supprocom.NativeAllocationManagement.CompilerHost\Supprocom.NativeAllocationManagement.CompilerHost.csproj" />

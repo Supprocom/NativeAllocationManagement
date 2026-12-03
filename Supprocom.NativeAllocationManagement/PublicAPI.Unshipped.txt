@@ -11,3 +11,7 @@ Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Process<TState, TRe
 Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Process<TState, TResult>(int length, T value, TState state, Supprocom.NativeAllocationManagement.NativeSpanStateProcessor<T, TState, TResult>! processor) -> TResult
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Free = 1 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Reuse = 0 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
+Supprocom.NativeAllocationManagement.NativeObjectAction<TData, TState>
+Supprocom.NativeAllocationManagement.NativeObjectAttribute
+Supprocom.NativeAllocationManagement.NativeObjectAttribute.NativeObjectAttribute() -> void
+virtual Supprocom.NativeAllocationManagement.NativeObjectAction<TData, TState>.Invoke(scoped ref TData data, scoped TState state) -> void
