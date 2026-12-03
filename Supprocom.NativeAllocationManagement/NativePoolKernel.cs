@@ -569,7 +569,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             OutstandingNativeBytes = _retainedBytes,
             // A disposed pool kept its slabs for reuse or freed them.
             DetachedNativeBytes = 0,
-            PeakOutstandingNativeBytes = _peakRetainedBytes
+            PeakOutstandingNativeBytes = _peakRetainedBytes,
             UsableCapacityBytes = counts.UsableBytes
         };
     }
