@@ -8887,7 +8887,7 @@ internal sealed partial class NativeOwnerKernel
                     generation.AddAvailableSlabOrdered(allocation.Slab);
                 }
 
-                        RecordPayloadReturn(generation, checked((long)allocation.StorageBytes), allocation.IsScoped);
+                RecordPayloadReturn(generation, checked((long)allocation.StorageBytes), allocation.IsScoped);
                 allocation.Lifecycle = NativeAllocationLifecycle.Returned;
                 generation.Allocations.Remove(allocation.Id);
                 if (!allocation.IsScoped)

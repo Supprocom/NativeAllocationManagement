@@ -62,6 +62,6 @@ public sealed class NativeConcurrentPoolDeferredPayloadTests
         {
             NativeOwnerStatistics during = pool.GetStatistics();
             Assert.Equal(8, during.RequestedBytes);
-            }
+        }
     }
 }
