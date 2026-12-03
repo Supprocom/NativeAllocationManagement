@@ -93,13 +93,13 @@ internal static unsafe class NativeLargeBlocks
         nuint byteLength, nuint extraBytes, NativeMemoryBudget? budget, long ownerId,
         out nuint blockBytes, out long metricsEpoch)
     {
+        blockBytes = 0;
+        metricsEpoch = 0;
         void* block = budget?.TraceEnabled == true
             ? null
             : TryTake(byteLength, extraBytes, out blockBytes, out metricsEpoch);
         if (block == null)
         {
-            blockBytes = 0;
-            metricsEpoch = 0;
             return null;
         }
 

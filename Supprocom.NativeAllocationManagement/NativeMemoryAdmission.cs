@@ -52,8 +52,8 @@ public sealed partial class NativeMemoryBudget
         out NativeMemoryAdmissionExhaustionReason reason) where T : unmanaged
     {
         long timeoutMilliseconds = (long)timeout.TotalMilliseconds;
-        ArgumentOutOfRangeException.ThrowIfLessThan(timeoutMilliseconds, -1L);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(timeoutMilliseconds, int.MaxValue);
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeoutMilliseconds, -1L, nameof(timeout));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(timeoutMilliseconds, int.MaxValue, nameof(timeout));
         long started = Stopwatch.GetTimestamp();
         Interlocked.Increment(ref _waiters);
         try
