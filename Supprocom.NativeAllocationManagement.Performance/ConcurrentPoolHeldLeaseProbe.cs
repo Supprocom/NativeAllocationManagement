@@ -30,7 +30,7 @@ internal static class ConcurrentPoolHeldLeaseProbe
         }
 
         double refused = RefusedRelease(pool);
-        Console.WriteLine(JsonSerializer.Serialize(new Dictionary<string, double>
+        Console.WriteLine(JsonSerializer.Serialize(new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["rentDisposeNs"] = rentDispose,
             ["heldProcessNs"] = process,
