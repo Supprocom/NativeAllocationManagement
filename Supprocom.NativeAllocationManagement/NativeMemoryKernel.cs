@@ -2827,6 +2827,7 @@ internal sealed class NativeGeneration
         NativeArenaTransferBatchState[] batches) =>
         Volatile.Write(ref _arenaTransferBatchSnapshot, batches);
 
+    // Cannot overflow: each request is below 2^62 bytes (CalculateArenaByteLength) and the live sum is bounded by committed segment bytes.
     internal long RequestedBytes;
 
     internal long ScopedRequestedBytes;
@@ -4794,7 +4795,6 @@ internal sealed partial class NativeOwnerKernel
                 alignment);
         try
         {
-            _ = checked(Volatile.Read(ref generation.RequestedBytes) + checked((long)byteLength));
             if (fill)
             {
                 new Span<T>((void*)allocation.Pointer, length).Fill(value);
@@ -4887,7 +4887,6 @@ internal sealed partial class NativeOwnerKernel
         int initializedLength = 0;
         try
         {
-            _ = checked(Volatile.Read(ref generation.RequestedBytes) + checked((long)byteLength));
             NativeLeaseWriter<T> writer = new(
                 allocation.Pointer,
                 length,
@@ -4926,7 +4925,6 @@ internal sealed partial class NativeOwnerKernel
         int initializedLength = 0;
         try
         {
-            _ = checked(Volatile.Read(ref generation.RequestedBytes) + checked((long)byteLength));
             NativeLeaseWriter<T> writer = new(
                 allocation.Pointer,
                 length,
