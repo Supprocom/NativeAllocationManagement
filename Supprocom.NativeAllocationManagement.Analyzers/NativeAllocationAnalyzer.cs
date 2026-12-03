@@ -2329,20 +2329,39 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 _usingResourceSymbols.Add(declarator.Symbol);
             }
 
+            // Tree mode (lambda bodies); the control-flow graph lowers the statement, see VisitFlowCapture.
+            IOperation? resource = operation.Resources is IVariableDeclarationGroupOperation ? null : Unwrap(operation.Resources);
+            HandleState? existing = IsHandleType(resource?.Type) ? GetHandle(resource) : null;
+            if (existing is not null)
+            {
+                ReportUsingCopy(existing, resource!.Syntax);
+            }
+
             base.VisitUsing(operation);
+            if (existing is not null)
+            {
+                existing.Returned = true;
+            }
         }
 
         public override void VisitFlowCapture(IFlowCaptureOperation operation)
         {
-            // "using (lease)" disposes a hidden copy, so the name stays usable: report the copy like "using var x = lease".
+            // The lowered form of "using (lease)" and of a switch over a lease: a hidden copy that the lowered finally
+            // or the arm patterns refer to, so the capture is mapped back to the lease the name still refers to.
             IOperation? value = Unwrap(operation.Value);
-            if (value?.Syntax.Parent is UsingStatementSyntax statement
-                && statement.Expression == value.Syntax
+            if (value is not null
                 && IsHandleType(value.Type)
                 && GetHandle(value) is HandleState handle)
             {
-                Report(NativeAllocationDiagnosticDescriptors.HandleAlias, value.Syntax, handle.DisplayName, "the using statement");
-                if (handle.Symbol is not null)
+                SyntaxNode? parent = value.Syntax.Parent;
+                if (parent is UsingStatementSyntax statement && statement.Expression == value.Syntax)
+                {
+                    ReportUsingCopy(handle, value.Syntax);
+                }
+
+                if (handle.Symbol is not null
+                    && (parent is UsingStatementSyntax
+                        || parent is SwitchStatementSyntax or SwitchExpressionSyntax))
                 {
                     _usingCaptures[operation.Id] = handle.Symbol;
                 }
@@ -2363,23 +2382,40 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             base.VisitRecursivePattern(operation);
         }
 
-        // A pattern variable ("is var x", "is { } x", a switch-expression arm) is a second owner-shaped name.
+        // The compiler disposes a hidden copy of "using (lease)" while the name stays usable: same NAM1002 as
+        // "using var x = lease", with the destination phrase ReportHandleTransfer uses for an unnamed target.
+        private void ReportUsingCopy(HandleState handle, SyntaxNode syntax) =>
+            Report(NativeAllocationDiagnosticDescriptors.HandleAlias, syntax, handle.DisplayName, "an escaping destination");
+
+        // A pattern variable ("is var x", "is { } x", "{ Lease: var x }", switch arms and case clauses) is a second
+        // owner-shaped name. A positional or list pattern has no operation for its input: the variable is reported by type.
         private void ReportPatternCopy(IPatternOperation pattern, ISymbol? declared)
         {
-            IOperation? input = pattern.Parent switch
+            if (declared is not ILocalSymbol local || !IsHandleType(local.Type))
             {
-                IIsPatternOperation test => test.Value,
-                ISwitchExpressionArmOperation { Parent: ISwitchExpressionOperation arms } => arms.Value,
-                _ => null
-            };
-            if (declared is ILocalSymbol local
-                && IsHandleType(local.Type)
-                && Unwrap(input) is IOperation value
-                && GetHandle(value) is HandleState handle)
+                return;
+            }
+
+            IOperation? input = Unwrap(PatternInput(pattern));
+            if (input is null)
+            {
+                Report(NativeAllocationDiagnosticDescriptors.HandleAlias, pattern.Syntax, local.Type.Name, local.Name);
+            }
+            else if (GetHandle(input) is HandleState handle)
             {
                 ReportHandleTransfer(handle, new Target(local, pattern.Syntax));
             }
         }
+
+        private static IOperation? PatternInput(IPatternOperation pattern) => pattern.Parent switch
+        {
+            IIsPatternOperation test => test.Value,
+            ISwitchExpressionArmOperation { Parent: ISwitchExpressionOperation arms } => arms.Value,
+            IPatternCaseClauseOperation { Parent: ISwitchCaseOperation { Parent: ISwitchOperation cases } } => cases.Value,
+            IPropertySubpatternOperation member => member.Member,
+            IBinaryPatternOperation or INegatedPatternOperation => PatternInput((IPatternOperation)pattern.Parent),
+            _ => null
+        };
 
         public override void VisitInvocation(IInvocationOperation operation)
         {

@@ -175,11 +175,53 @@ public sealed class AnalyzerContractTests
             + "_ = lease.Length switch { > 0 and var len => len, _ => 0 };",
             allLines: true).ConfigureAwait(false));
 
+    [Fact]
+    public async Task NestedPropertyPatternVariableOverLeaseFieldReportsTheCopy() =>
+        Assert.Contains("NAM1002", await SiteIdsAsync(
+            "Holder holder = new() { Lease = lease };\nif (holder is { Lease: var alias }) // site\n{\n_ = alias.Length;\n}",
+            Holder).ConfigureAwait(false));
+
+    [Fact]
+    public async Task PositionalPatternVariableOfLeaseReportsTheCopy() =>
+        Assert.Contains("NAM1002", await SiteIdsAsync(
+            "Holder holder = new() { Lease = lease };\nif (holder is (var alias, _)) // site\n{\n_ = alias.Length;\n}",
+            Holder).ConfigureAwait(false));
+
+    [Fact]
+    public async Task ListPatternVariableOfLeaseReportsTheCopy() =>
+        Assert.Contains("NAM1002", await SiteIdsAsync(
+            "if (new Bag() is [var alias]) // site\n{\n_ = alias.Length;\n}",
+            "ref struct Bag { public int Length => 1; public ConcurrentPooled<int> this[int index] => default; }").ConfigureAwait(false));
+
+    [Fact]
+    public async Task SwitchStatementCaseVariableOverLeaseReportsTheCopy() =>
+        Assert.Contains("NAM1002", await SiteIdsAsync(
+            "switch (lease)\n{\ncase var alias when alias.Length > 0: // site\n_ = alias.Length;\nbreak;\n}").ConfigureAwait(false));
+
+    [Fact]
+    public async Task FieldCopyOutOfRefStructHoldingLeaseReportsTheCopy() =>
+        Assert.Contains("NAM1002", await SiteIdsAsync(
+            "Holder holder = new() { Lease = lease };\nvar alias = holder.Lease; // site\n_ = alias.Length;",
+            Holder).ConfigureAwait(false));
+
+    [Fact]
+    public async Task PropertyAndPositionalPatternsOnNonOwnerValuesStaySilent() =>
+        Assert.Empty(await SiteIdsAsync(
+            "Plain plain = new(3, 4);\nif (plain is { X: var x } && plain is (var a, _))\n{\n_ = x + a;\n}\n"
+            + "switch (plain.X)\n{\ncase var v when v > 0:\n_ = v;\nbreak;\n}",
+            "readonly record struct Plain(int X, int Y);",
+            allLines: true).ConfigureAwait(false));
+
+    private const string Holder =
+        "ref struct Holder { public ConcurrentPooled<int> Lease; public void Deconstruct(out ConcurrentPooled<int> lease, out int tag) { lease = Lease; tag = 0; } }";
+
     // NAM ids reported on the "// site" lines (on every line when allLines) of a method that rents one lease.
-    private static async Task<string[]> SiteIdsAsync(string body, bool allLines = false)
+    private static async Task<string[]> SiteIdsAsync(string body, string members = "", bool allLines = false)
     {
         string source = string.Concat(
-            "using System;\nusing Supprocom.NativeAllocationManagement;\nstatic class Sample\n{\nstatic void Run()\n{\n",
+            "using System;\nusing Supprocom.NativeAllocationManagement;\nstatic class Sample\n{\n",
+            members,
+            "\nstatic void Run()\n{\n",
             "NativeConcurrentPool<int> pool = new();\nConcurrentPooled<int> lease = pool.Rent(4, 0);\n",
             body,
             "\nlease.Dispose();\npool.Dispose();\n}\n}\n");
