@@ -452,21 +452,22 @@ public sealed class NativePoolThreadCacheTests
     }
 
     [Fact]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void CachedRentsProcessesAndReturnsAllocateNothingAfterWarmup()
     {
         using NativeConcurrentPool<int> pool = new();
         // AllocationAssert explains which runtime JIT work, if any, excuses a non-zero round.
-        AllocationAssert.NoManagedAllocation(() => RentAndProcessRepeatedly(pool));
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void RentAndProcessRepeatedly(NativeConcurrentPool<int> pool)
-    {
-        for (int iteration = 0; iteration < 10_000; iteration++)
+        using AllocationAssert.Probe probe = AllocationAssert.Start();
+        do
         {
-            using ConcurrentPooled<int> lease = pool.Rent(16, static writer => writer.Fill(3));
-            _ = lease.Process<int, int, AllEqual>(16, 3);
+            probe.BeginRound();
+            for (int iteration = 0; iteration < 10_000; iteration++)
+            {
+                using ConcurrentPooled<int> lease = pool.Rent(16, static writer => writer.Fill(3));
+                _ = lease.Process<int, int, AllEqual>(16, 3);
+            }
         }
+        while (probe.EndRound());
     }
 
     [Fact]

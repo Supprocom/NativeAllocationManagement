@@ -6,6 +6,7 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 public sealed class NativeTransferValueTests
 {
     [Fact]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void RepeatedMovesReuseOneControlWithoutManagedOrBackingAllocation()
     {
         NativeMemoryBudget budget = new(64);
@@ -18,23 +19,24 @@ public sealed class NativeTransferValueTests
         NativeMemoryBudgetStatistics before = budget.CaptureStatistics();
 
         // AllocationAssert explains which runtime JIT work, if any, excuses a non-zero round.
-        AllocationAssert.NoManagedAllocation(() => MoveRepeatedly(ref binding, ref current));
+        using AllocationAssert.Probe probe = AllocationAssert.Start();
+        do
+        {
+            probe.BeginRound();
+            for (int move = 0; move < 10_000; move++)
+            {
+                current = NativeTransfer<int>.Move(ref binding);
+                binding = current;
+            }
+        }
+        while (probe.EndRound());
+
         Assert.Same(control, current.ControlForTest);
         Assert.Equal(before.AllocationCount, budget.CaptureStatistics().AllocationCount);
         Assert.Equal(before.CommittedBytes, budget.CaptureStatistics().CommittedBytes);
         Assert.Equal(42, current.Read(static view => view[0]));
         current.Dispose();
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void MoveRepeatedly(ref NativeTransfer<int>? binding, ref NativeTransfer<int> current)
-    {
-        for (int move = 0; move < 10_000; move++)
-        {
-            current = NativeTransfer<int>.Move(ref binding);
-            binding = current;
-        }
     }
 
     [Fact]

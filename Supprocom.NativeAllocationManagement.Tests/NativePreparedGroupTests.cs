@@ -5,6 +5,7 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 public sealed class NativePreparedGroupTests
 {
     [Fact]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void QuadRefusalRollsBackAllRangesBeforeTheProducerAndAllocatesNothing()
     {
         NativeMemoryBudget budget = new(512);
@@ -22,42 +23,27 @@ public sealed class NativePreparedGroupTests
         Assert.Equal(0, d.Length);
         AssertUninitialized(a);
         // AllocationAssert explains which runtime JIT work, if any, excuses a non-zero round.
-        int rounds = AllocationAssert.CountedRounds(new RefusalState(source, arena, producer),
-            static state => RefuseRepeatedly(state.Source, state.Arena, state.Producer));
+        using AllocationAssert.Probe probe = AllocationAssert.Start();
+        do
+        {
+            probe.BeginRound();
+            for (int iteration = 0; iteration < 1_000; iteration++)
+            {
+                if (NativeLeaseOperations.TryInitializeScoped(source, arena, 1, 1, 1, 2,
+                    producer, out _, out _, out _, out _))
+                {
+                    throw new InvalidOperationException("Prepared group unexpectedly fit.");
+                }
+            }
+        }
+        while (probe.EndRound());
+
         Assert.False(invoked);
         Assert.Equal(17, source.Read(static view => view[0]));
         Assert.Equal(0, arena.CapturePreparedSnapshot().ScopedUsedBytes);
-        Assert.Equal(1 + (1_000 * rounds), arena.CapturePreparedSnapshot().RejectedCapacityCount);
+        Assert.Equal(1 + (1_000 * probe.Rounds), arena.CapturePreparedSnapshot().RejectedCapacityCount);
         Assert.Equal(1, arena.CapturePreparedSnapshot().SuccessfulScratchCount);
         Assert.Equal(2, budget.CaptureStatistics().AllocationCount);
-    }
-
-    private readonly ref struct RefusalState(
-        ArenaLease<int> source,
-        NativeArena arena,
-        NativeLeaseSourceQuadSpanInitializer<int, int, int, int, int> producer)
-    {
-        public ArenaLease<int> Source { get; } = source;
-
-        public NativeArena Arena { get; } = arena;
-
-        public NativeLeaseSourceQuadSpanInitializer<int, int, int, int, int> Producer { get; } = producer;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void RefuseRepeatedly(
-        ArenaLease<int> source,
-        NativeArena arena,
-        NativeLeaseSourceQuadSpanInitializer<int, int, int, int, int> producer)
-    {
-        for (int iteration = 0; iteration < 1_000; iteration++)
-        {
-            if (NativeLeaseOperations.TryInitializeScoped(source, arena, 1, 1, 1, 2,
-                producer, out _, out _, out _, out _))
-            {
-                throw new InvalidOperationException("Prepared group unexpectedly fit.");
-            }
-        }
     }
 
     [Fact]

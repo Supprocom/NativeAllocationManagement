@@ -122,6 +122,7 @@ public sealed class NativeFastOwnerDiagnosticTests
     }
 
     [Fact]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void RepeatedFastCaptureDoesNotAllocateOrChangeMeasurementEpoch()
     {
         using NativePool<int> pool = new(preLease: 4, returnMemoryOnDispose: NativeMemoryReturn.Free);
@@ -131,21 +132,22 @@ public sealed class NativeFastOwnerDiagnosticTests
         _ = arena.CaptureDiagnosticSnapshot();
         _ = region.CaptureDiagnosticSnapshot();
         // AllocationAssert explains which runtime JIT work, if any, excuses a non-zero round.
-        AllocationAssert.NoManagedAllocation(() => CaptureRepeatedly(pool, arena, region));
+        using AllocationAssert.Probe probe = AllocationAssert.Start();
+        do
+        {
+            probe.BeginRound();
+            for (int iteration = 0; iteration < 1024; iteration++)
+            {
+                _ = pool.CaptureDiagnosticSnapshot();
+                _ = arena.CaptureDiagnosticSnapshot();
+                _ = region.CaptureDiagnosticSnapshot();
+            }
+        }
+        while (probe.EndRound());
+
         Assert.Equal(epoch, pool.CaptureDiagnosticSnapshot().MetricsEpoch);
         Assert.Equal(epoch, arena.CaptureDiagnosticSnapshot().MetricsEpoch);
         Assert.Equal(epoch, region.CaptureDiagnosticSnapshot().MetricsEpoch);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void CaptureRepeatedly(NativePool<int> pool, NativeArena arena, NativeRegion region)
-    {
-        for (int iteration = 0; iteration < 1024; iteration++)
-        {
-            _ = pool.CaptureDiagnosticSnapshot();
-            _ = arena.CaptureDiagnosticSnapshot();
-            _ = region.CaptureDiagnosticSnapshot();
-        }
     }
 
     [Fact]

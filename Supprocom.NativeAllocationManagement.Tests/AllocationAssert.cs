@@ -5,52 +5,63 @@ using System.Text;
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 /// <summary>
-/// Proves a loop allocates nothing on the calling thread. After one unmeasured warm-up round every measured round
-/// must read zero bytes. A non-zero round is excused only when the runtime logged JIT/loader/tiering events on this
-/// same OS thread during that round; a later clean round is then required, so a NAM path that allocates is never
-/// excused. The loop body should be a static [AggressiveOptimization] method so no JIT work can start inside it.
+/// Proves a loop allocates nothing on the calling thread. The test drives the rounds itself, so the loop can use ref
+/// structs: <c>using AllocationAssert.Probe probe = AllocationAssert.Start(); do { probe.BeginRound(); loop; } while
+/// (probe.EndRound());</c>, with [AggressiveOptimization] on the test method so no JIT work can start inside a round.
+/// The first round is an unmeasured warm-up. Every later round must read zero bytes. A non-zero round is excused only
+/// when the runtime logged JIT/loader/tiering events on this same OS thread during it; a later clean round is then
+/// required, so a NAM path that allocates is never excused.
 /// </summary>
 internal static class AllocationAssert
 {
     private const int ExcusedRoundLimit = 4;
     private const string SentinelPrefix = "NamAllocationAssertSentinel_";
 
-    public static void NoManagedAllocation(Action round, int rounds = 3) =>
-        _ = CountedRounds(round, static run => run(), rounds);
+    public static Probe Start(int cleanRounds = 3) => new(cleanRounds);
 
-    /// <summary>Same check; returns how many times the loop ran in total, the warm-up round included.</summary>
-    public static int CountedRounds<TState>(TState state, Action<TState> round, int rounds = 3)
-        where TState : allows ref struct
+    internal sealed class Probe : IDisposable
     {
-        using JitEvents jit = new();
-        round(state);
-        jit.Barrier();
-        _ = jit.TakeRound();
-        int executed = 1;
-        int clean = 0;
-        int excused = 0;
-        StringBuilder log = new();
-        while (clean < rounds)
+        private readonly JitEvents _jit = new();
+        private readonly int _cleanRounds;
+        private readonly StringBuilder _log = new();
+        private long _before;
+        private int _clean;
+        private int _excused;
+
+        internal Probe(int cleanRounds) => _cleanRounds = cleanRounds;
+
+        /// <summary>How many times the loop has run, the warm-up round included.</summary>
+        public int Rounds { get; private set; }
+
+        public void BeginRound() => _before = GC.GetAllocatedBytesForCurrentThread();
+
+        /// <summary>Applies the rule, fails the test on a real allocation, and returns true while another round is needed.</summary>
+        public bool EndRound()
         {
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            round(state);
-            long delta = GC.GetAllocatedBytesForCurrentThread() - before;
-            executed++;
-            jit.Barrier();
-            string methods = string.Join(", ", jit.TakeRound());
-            _ = log.Append("round ").Append(executed).Append(": ").Append(delta).Append(" bytes; JIT on this thread: ")
+            long delta = GC.GetAllocatedBytesForCurrentThread() - _before;
+            Rounds++;
+            _jit.Barrier();
+            string methods = string.Join(", ", _jit.TakeRound());
+            if (Rounds == 1)
+            {
+                return true;
+            }
+
+            _ = _log.Append("round ").Append(Rounds).Append(": ").Append(delta).Append(" bytes; JIT on this thread: ")
                 .Append(methods.Length == 0 ? "none" : methods).Append("; ");
             if (delta == 0)
             {
-                clean++;
+                _clean++;
             }
-            else if (methods.Length == 0 || ++excused > ExcusedRoundLimit)
+            else if (methods.Length == 0 || ++_excused > ExcusedRoundLimit)
             {
-                Assert.Fail("Managed allocation with no runtime JIT work to explain it: " + log);
+                Assert.Fail("Managed allocation with no runtime JIT work to explain it: " + _log);
             }
+
+            return _clean < _cleanRounds;
         }
 
-        return executed;
+        public void Dispose() => _jit.Dispose();
     }
 
     // Events reach OnEventWritten on a runtime thread, later than they happen. Each round ends with a barrier: a
