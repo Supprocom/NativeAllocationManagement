@@ -7417,7 +7417,7 @@ internal sealed partial class NativeOwnerKernel
         }
     }
 
-    private void PublishFastBumpInitializationBatchLocked(
+    private static void PublishFastBumpInitializationBatchLocked(
         ref NativeBumpInitialization firstReservation,
         int count)
     {
@@ -7514,7 +7514,7 @@ internal sealed partial class NativeOwnerKernel
         }
     }
 
-    private void PublishBumpInitializationLocked(
+    private static void PublishBumpInitializationLocked(
         NativeBumpInitialization reservation, bool recordInitialization = true)
     {
         NativeGeneration generation = reservation.Generation;
