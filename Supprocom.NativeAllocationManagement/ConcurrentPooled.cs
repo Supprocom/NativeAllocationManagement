@@ -54,7 +54,7 @@ public readonly ref struct ConcurrentPooled<T>
     }
 
     /// <summary>Gets the physical element capacity.</summary>
-    /// <remarks>The capacity the lease was published with. After the lease is returned, or its pool returns its memory, releases its leases or is disposed, reading it throws like the lease's other members.</remarks>
+    /// <remarks>The capacity the lease was published with. While the lease is out, the pool's ReturnMemoryToNativeMemory, ReturnMemoryToGarbageCollector, ReleaseLeasesToNativeMemory, ReleaseLeasesToGarbageCollector and Dispose throw NativeAllocationInUseException, so reading it stays valid until the lease is disposed or, for a scoped lease, its scope ends; after that, reading it throws like the lease's other members.</remarks>
     public int Capacity
     {
         get
