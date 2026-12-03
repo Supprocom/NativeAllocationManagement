@@ -241,7 +241,7 @@ internal sealed partial class NativeOwnerKernel
     {
         for (int index = 0; index < cache.FreeCount; index++)
         {
-            if (cache.FreeCapacities[index] >= length)
+            if ((int)(cache.FreeAt(index) >> 32) >= length)
             {
                 return true;
             }
@@ -1644,7 +1644,7 @@ internal sealed partial class NativeOwnerKernel
         bool current = ReferenceEquals(generation, _current);
         for (int index = 0; index < cache.FreeCount; index++)
         {
-            int slot = cache.FreeSlots[index];
+            int slot = (int)cache.FreeAt(index);
             NativeAllocation allocation = cache.Records[slot]!;
             cache.Records[slot] = null;
             allocation.CacheOwner = null;
