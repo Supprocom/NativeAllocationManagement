@@ -4686,7 +4686,7 @@ internal sealed partial class NativeOwnerKernel
         }
     }
 
-    private void RecordInitialization(NativeGeneration generation, long payloadBytes, bool scoped)
+    private static void RecordInitialization(NativeGeneration generation, long payloadBytes, bool scoped)
     {
         if (payloadBytes == 0)
         {
