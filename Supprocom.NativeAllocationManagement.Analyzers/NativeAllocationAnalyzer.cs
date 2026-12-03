@@ -2379,6 +2379,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         public override void VisitRecursivePattern(IRecursivePatternOperation operation)
         {
             ReportPatternCopy(operation, operation.DeclaredSymbol);
+            foreach (IPatternOperation element in operation.DeconstructionSubpatterns)
+            {
+                ReportPatternCopy(
+                    element,
+                    (element as IDeclarationPatternOperation)?.DeclaredSymbol ?? (element as IRecursivePatternOperation)?.DeclaredSymbol);
+            }
+
             base.VisitRecursivePattern(operation);
         }
 
@@ -2471,6 +2478,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (operation.IsImplicit)
             {
+                // The compiler-made Dispose of "using (lease)" disposes a hidden copy; the lease itself is disposed too.
+                if (Unwrap(operation.Instance) is IFlowCaptureReferenceOperation { } copy
+                    && _usingCaptures.ContainsKey(copy.Id)
+                    && GetHandle(copy) is HandleState disposed)
+                {
+                    disposed.Returned = true;
+                }
+
                 base.VisitInvocation(operation);
                 return;
             }

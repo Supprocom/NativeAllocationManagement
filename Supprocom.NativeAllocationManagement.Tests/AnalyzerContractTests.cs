@@ -178,8 +178,10 @@ public sealed class AnalyzerContractTests
     [Fact]
     public async Task ReadsAndPatternsOnNonOwnerValuesStaySilent() =>
         Assert.Empty(await SiteIdsAsync(
-            "if (lease.Length > 0)\n{\n}\nint n = lease.Length;\nif (n is var m && n is { } k)\n{\n_ = m + k;\n}\n"
-            + "_ = lease.Length switch { > 0 and var len => len, _ => 0 };",
+            "if (lease.Length > 0)\n{\n}\n_ = Probe(lease.Length);",
+            // No owner lives in Probe, so its implicit throw paths cannot leave a lease undisposed.
+            "static int Probe(int n)\n{\nif (n is var m && n is { } k)\n{\n_ = m + k;\n}\n"
+            + "return n switch { > 0 and var len => len, _ => 0 };\n}",
             allLines: true));
 
     [Fact]
