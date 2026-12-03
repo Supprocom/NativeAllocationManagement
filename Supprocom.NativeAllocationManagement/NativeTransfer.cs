@@ -37,7 +37,7 @@ public static class NativeTransferPoolExtensions
     {
         ArgumentNullException.ThrowIfNull(pool);
         NativeOwnerKernel kernel = pool.KernelForTransfer;
-        NativePoolLease lease = kernel.RentFilled(length, value, fill: true, transferable: true);
+        NativePoolLease lease = kernel.RentTransferableFilled(length, value, fill: true);
         return NativePoolTransferControl<T>.Publish(
             kernel,
             lease,

@@ -503,13 +503,8 @@ internal sealed partial class NativeOwnerKernel
     // Elements that are or contain references are always written.
     // The common case, a small cached lease that stays on this thread, is kept
     // short so callers' loops can still inline their lease operations.
-    internal NativePoolLease RentFilled<T>(int length, T value, bool fill, bool transferable = false)
+    internal NativePoolLease RentFilled<T>(int length, T value, bool fill)
     {
-        if (transferable)
-        {
-            return RentTransferableFilled(length, value, fill);
-        }
-
         // One unsigned compare for "0 < length, and a fill fits the window": a
         // negative length, zero and an oversized fill all fail it and reach
         // RentFilledSlow, which throws for a negative length.
@@ -536,7 +531,7 @@ internal sealed partial class NativeOwnerKernel
     // A transferable rent on a thread whose returned transferable records
     // wait in its stash or remote returns reuses one in place, in one window.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private NativePoolLease RentTransferableFilled<T>(int length, T value, bool fill)
+    internal NativePoolLease RentTransferableFilled<T>(int length, T value, bool fill)
     {
         if (length > 0
             && PoolCacheable<T>()
