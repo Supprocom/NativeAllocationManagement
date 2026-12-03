@@ -14,3 +14,4 @@ Supprocom.NativeAllocationManagement.NativeMemoryReturn.Reuse = 0 -> Supprocom.N
 static Supprocom.NativeAllocationManagement.NativeTransferPoolExtensions.RentTransferableUninitialized<T>(this Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>! pool, int length) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
 Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCount.get -> long
 Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCount.init -> void
+Supprocom.NativeAllocationManagement.NativeMemoryBudget.TryReserve<T>(int length, System.TimeSpan timeout, System.Threading.CancellationToken cancellationToken, out Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>? reservation, out Supprocom.NativeAllocationManagement.NativeMemoryAdmissionExhaustionReason reason) -> bool

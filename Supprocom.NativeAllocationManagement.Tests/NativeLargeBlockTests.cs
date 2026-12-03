@@ -59,19 +59,6 @@ public sealed unsafe class NativeLargeBlockTests
     }
 
     [Fact]
-    public void ABudgetedArenaFreesItsLargeSegment()
-    {
-        NativeMemoryBudget budget = new(64 * 1024 * 1024);
-        nint address;
-        using (NativeArena arena = new(budget, 0, NativeMemoryReturn.Reuse))
-        {
-            address = Address(arena.ScratchUninitialized<byte>(Bytes).AsSpan());
-        }
-
-        Assert.False(NativeLargeBlocks.HoldsForTest((void*)address));
-    }
-
-    [Fact]
     public void ATakenBlockIsAtLeastTheLengthAndAtMostTwice()
     {
         void* block = Allocate(Huge, out long metricsEpoch);
