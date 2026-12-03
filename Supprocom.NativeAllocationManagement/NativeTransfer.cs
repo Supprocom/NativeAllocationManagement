@@ -1063,7 +1063,11 @@ internal partial class NativeTransferControl<T>
             Volatile.Write(ref _state, Retiring);
             GC.ReRegisterForFinalize(this);
         }
-        else Volatile.Write(ref _state, Disposed);
+        else
+        {
+            Volatile.Write(ref _state, Disposed);
+            NativeMemoryAccounting.RecordFinalizedTransfer();
+        }
     }
 
     private protected virtual bool CanFinalize(int state) => state is Active or Retiring;
