@@ -505,20 +505,21 @@ internal sealed partial class NativeOwnerKernel
     // short so callers' loops can still inline their lease operations.
     internal NativePoolLease RentFilled<T>(int length, T value, bool fill, bool transferable = false)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
         if (transferable)
         {
             return RentTransferableFilled(length, value, fill);
         }
 
-        if (length > 0
+        // One unsigned compare for "0 < length, and a fill fits the window": a
+        // negative length, zero and an oversized fill all fail it and reach
+        // RentFilledSlow, which throws for a negative length.
+        if (unchecked((uint)(length - 1)) < FastLengthLimit<T>(fill)
             && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && FindOwnCache() is NativePoolThreadCache cache
             && cache.Enter())
         {
             if (cache.NextId <= cache.LastId
-                && (!fill || (nuint)length * StorageSize<T>() <= InWindowFillBytes)
                 && cache.TakeFree(length) is NativeAllocation allocation)
             {
                 long allocationId = PublishCachedLease(cache, allocation, length, value, fill);
@@ -562,6 +563,7 @@ internal sealed partial class NativeOwnerKernel
     [MethodImpl(MethodImplOptions.NoInlining)]
     private NativePoolLease RentFilledSlow<T>(int length, T value, bool fill, bool transferable)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
         if (length > 0
             && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
@@ -650,6 +652,12 @@ internal sealed partial class NativeOwnerKernel
         System.Diagnostics.Debug.Assert(ThreadCacheEligible == !RuntimeHelpers.IsReferenceOrContainsReferences<T>());
         return !RuntimeHelpers.IsReferenceOrContainsReferences<T>();
     }
+
+    // (uint)(length - 1) is below this exactly when 0 < length and, for a fill,
+    // length * StorageSize<T>() <= InWindowFillBytes; a JIT constant per T.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint FastLengthLimit<T>(bool fill) =>
+        fill ? (uint)(InWindowFillBytes / StorageSize<T>()) : int.MaxValue;
 
     // The storage size of the pool's element type, which every generic rent
     // here is called with: the kernel was made with the same size, and the
@@ -900,7 +908,7 @@ internal sealed partial class NativeOwnerKernel
         out long allocationId,
         out int epoch)
     {
-        if (length > 0
+        if (unchecked((uint)(length - 1)) < FastLengthLimit<T>(fill: true)
             && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && !NativeMemoryTestHooks.OperationHooksEnabled
@@ -908,7 +916,6 @@ internal sealed partial class NativeOwnerKernel
             && found.Enter())
         {
             if (found.NextId <= found.LastId
-                && (nuint)length * StorageSize<T>() <= InWindowFillBytes
                 && found.TakeFree(length) is NativeAllocation taken)
             {
                 allocationId = PublishCachedLease(found, taken, length, value, fill: true);
