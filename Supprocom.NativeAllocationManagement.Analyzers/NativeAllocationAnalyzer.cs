@@ -150,6 +150,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 Namespace + "NativeLeaseView`1");
             PoolPreparation = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativePoolPreparation");
             LeaseOperations = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeLeaseOperations");
+            ReceiverBorrow = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeReceiverBorrowAttribute");
+            TransferFactory = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeTransferFactoryAttribute");
+            ConcurrentQueue = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentQueue`1");
+            ConcurrentStack = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentStack`1");
+            ConcurrentBag = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentBag`1");
         }
 
         internal INamedTypeSymbol? Pool { get; }
@@ -197,6 +202,16 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal INamedTypeSymbol? LeaseView { get; }
         internal INamedTypeSymbol? PoolPreparation { get; }
         internal INamedTypeSymbol? LeaseOperations { get; }
+
+        internal INamedTypeSymbol? ReceiverBorrow { get; }
+
+        internal INamedTypeSymbol? TransferFactory { get; }
+
+        internal INamedTypeSymbol? ConcurrentQueue { get; }
+
+        internal INamedTypeSymbol? ConcurrentStack { get; }
+
+        internal INamedTypeSymbol? ConcurrentBag { get; }
 
         internal bool IsAvailable =>
             Pool is not null
@@ -3027,7 +3042,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     if (operation.Parent is IInvocationOperation invocation
                         && (IsTransferFactoryInvocation(invocation)
                             || IsBuilderFactoryOperation(invocation)
-                            || operation.Parameter?.Ordinal == 0 && HasMarker(invocation.TargetMethod, "NativeReceiverBorrowAttribute")
+                            || operation.Parameter?.Ordinal == 0 && HasMarker(invocation.TargetMethod, _symbols.ReceiverBorrow)
                             || GetLifecycleEffect(invocation.TargetMethod, operation.Parameter)
                                 is not LifecycleEffect.None
                             || IsNonRetainingOwnerParameter(
@@ -4982,10 +4997,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && parameter.Ordinal < declaration.Parameters.Length
                 && (IsNativeTransfer(declaration.Parameters[parameter.Ordinal].Type)
                     || declaration.Parameters[parameter.Ordinal].Type is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type }
-                        && declaration.ContainingType.ToDisplayString() + "." + declaration.Name is
-                            "System.Collections.Concurrent.ConcurrentQueue<T>.Enqueue"
-                            or "System.Collections.Concurrent.ConcurrentStack<T>.Push"
-                            or "System.Collections.Concurrent.ConcurrentBag<T>.Add");
+                        && (declaration.Name is "Enqueue" && NativeSymbols.Is(declaration.ContainingType, _symbols.ConcurrentQueue)
+                            || declaration.Name is "Push" && NativeSymbols.Is(declaration.ContainingType, _symbols.ConcurrentStack)
+                            || declaration.Name is "Add" && NativeSymbols.Is(declaration.ContainingType, _symbols.ConcurrentBag)));
         }
 
         private bool IsProvenBoundedChannelHandoff(
@@ -5196,17 +5210,16 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && (NativeSymbols.Is(argument.Parameter.Type, _symbols.Reservation)
                     || NativeSymbols.Is(argument.Parameter.Type, _symbols.LayoutReservation)));
 
-        private static bool HasMarker(IMethodSymbol method, string name) =>
-            method.GetAttributes().Any(attribute => attribute.AttributeClass is { } type
-                && string.Equals(type.Name, name, StringComparison.Ordinal)
-                && string.Equals(type.ContainingNamespace.ToDisplayString(), "Supprocom.NativeAllocationManagement", StringComparison.Ordinal));
+        private static bool HasMarker(IMethodSymbol method, INamedTypeSymbol? marker) =>
+            marker is not null
+            && method.GetAttributes().Any(attribute => SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, marker));
 
         private bool IsTransferFactoryInvocation(IOperation operation) =>
             operation is IInvocationOperation invocation
             && IsNativeTransfer(invocation.Type)
             && (string.Equals(invocation.TargetMethod.Name, "DetachField", StringComparison.Ordinal)
                 && NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.LayoutOwner)
-                || HasMarker(invocation.TargetMethod, "NativeTransferFactoryAttribute")
+                || HasMarker(invocation.TargetMethod, _symbols.TransferFactory)
                 || invocation.TargetMethod.IsStatic
                     && string.Equals(invocation.TargetMethod.Name, "Create", StringComparison.Ordinal)
                     && IsNativeTransfer(invocation.TargetMethod.ContainingType));
