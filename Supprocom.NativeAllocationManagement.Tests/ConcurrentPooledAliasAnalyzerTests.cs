@@ -129,37 +129,37 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
 
     // Every public member of a lease, used after Dispose: NAM1004 per the docs ("used after it was disposed").
     [Fact]
-    public Task LengthAfterDisposeIsReported() => AfterDispose("_ = lease.Length;");
+    public Task LengthAfterDisposeIsReported() => AfterDisposeAsync("_ = lease.Length;");
 
     [Fact]
-    public Task CapacityAfterDisposeIsReported() => AfterDispose("_ = lease.Capacity;");
+    public Task CapacityAfterDisposeIsReported() => AfterDisposeAsync("_ = lease.Capacity;");
 
     [Fact]
-    public Task ClearAfterDisposeIsReported() => AfterDispose("lease.Clear();");
+    public Task ClearAfterDisposeIsReported() => AfterDisposeAsync("lease.Clear();");
 
     [Fact]
-    public Task CopyFromAfterDisposeIsReported() => AfterDispose("lease.CopyFrom(new int[4]);");
+    public Task CopyFromAfterDisposeIsReported() => AfterDisposeAsync("lease.CopyFrom(new int[4]);");
 
     [Fact]
-    public Task CopyToAfterDisposeIsReported() => AfterDispose("lease.CopyTo(new int[4]);");
+    public Task CopyToAfterDisposeIsReported() => AfterDisposeAsync("lease.CopyTo(new int[4]);");
 
     [Fact]
-    public Task AccessAfterDisposeIsReported() => AfterDispose("lease.Access(static view => { });");
+    public Task AccessAfterDisposeIsReported() => AfterDisposeAsync("lease.Access(static view => { });");
 
     [Fact]
-    public Task ReadAfterDisposeIsReported() => AfterDispose("_ = lease.Read(static view => 1);");
+    public Task ReadAfterDisposeIsReported() => AfterDisposeAsync("_ = lease.Read(static view => 1);");
 
     [Fact]
     public Task ProcessWithDelegateAfterDisposeIsReported() =>
-        AfterDispose("_ = lease.Process(2, 0, static (view, state) => state);");
+        AfterDisposeAsync("_ = lease.Process(2, 0, static (view, state) => state);");
 
     [Fact]
-    public Task ProcessWithProcessorAfterDisposeIsReported() => AfterDispose(
+    public Task ProcessWithProcessorAfterDisposeIsReported() => AfterDisposeAsync(
         "_ = lease.Process<int, int, SumProcessor>(2, 0);",
         "struct SumProcessor : INativeSpanProcessor<int, int, int> { public static int Invoke(scoped Span<int> values, scoped in int state) => state; }");
 
     [Fact]
-    public Task SecondDisposeIsReported() => AfterDispose("lease.Dispose();");
+    public Task SecondDisposeIsReported() => AfterDisposeAsync("lease.Dispose();");
 
     // Capacity read after Dispose through each construct. A null ID: the docs do not say which rule reports it.
     [Fact]
@@ -325,7 +325,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
             "\npool.Dispose();\n}\n}\n");
 
     // Disposes the lease, then runs one use of it on the site line.
-    private static Task AfterDispose(string use, string members = "") => AssertSiteErrorAsync(
+    private static Task AfterDisposeAsync(string use, string members = "") => AssertSiteErrorAsync(
         Run("lease.Dispose();\n" + use + " // site", members, dispose: false),
         "NAM1004");
 
