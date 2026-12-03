@@ -929,7 +929,6 @@ internal sealed partial class NativeOwnerKernel
                 && found.TakeFree(length) is NativeAllocation taken)
             {
                 allocationId = PublishCachedLease(found, taken, length, value, fill: true, fromFree: true);
-                taken.EnterOwnerOperation();
                 found.ActiveOperations++;
                 epoch = found.FoldEpoch;
                 found.Exit();
@@ -961,15 +960,24 @@ internal sealed partial class NativeOwnerKernel
         {
             if (cache.FoldEpoch == epoch)
             {
-                allocation.ExitOwnerOperation();
                 cache.ActiveOperations--;
-                // No handle to this rental exists, and the window is open with
-                // FoldEpoch unchanged since TryRentCachedOperation, so no fold
-                // has run: only a fold changes CacheOwner or Lifecycle, nothing
-                // else can change the id (ids are never reused; the owner is
-                // this thread), and the record's only operation was ours,
-                // ended above. CacheOwner, Id, Lifecycle and the operation
-                // count are therefore known; the free list always has room.
+                // The one-shot is counted in the cache only; its record's count
+                // is never touched. No handle to this rental exists, and the
+                // window is open with FoldEpoch unchanged since
+                // TryRentCachedOperation, so no fold has run: only a fold changes
+                // CacheOwner or Lifecycle, nothing else can change the id (ids
+                // are never reused; the owner is this thread). CacheOwner, Id and
+                // Lifecycle are therefore known; the free list always has room.
+                // Why a fold may leave the record's count at zero: (1)
+                // ClearGenerationAllocationsLocked skips a record without
+                // reference roots before it reads the count, and only pools
+                // without references have thread caches; (2) IsSegmentBusy runs
+                // only behind !retainAllSegments (or from CreateRetired*Snapshot
+                // with a non-zero transfer count, which needs it), and that is
+                // false only when the generation's count is zero; ReleaseLeases
+                // revokes first and the fold adds this cache's operations to the
+                // generation, so the cached operation is in that count; (3) the
+                // other readers need a handle or only format a message.
                 cache.DeferReturnedPayload((long)allocation.StorageBytes);
                 allocation.Lifecycle = NativeAllocationLifecycle.Returned;
                 cache.AddFree(allocation);
@@ -982,7 +990,7 @@ internal sealed partial class NativeOwnerKernel
 
         // Only the slow ends need the generation and its number.
         NativeGeneration generation = allocation.GenerationState;
-        ExitFoldedOperation(generation, allocation, cache, epoch);
+        ExitFoldedCacheCountedOperation(generation, cache, epoch);
         ReturnLease(generation, allocation, generation.Number, allocationId, "NativeConcurrentPool.Process");
     }
 
