@@ -7,26 +7,22 @@ namespace Supprocom.NativeAllocationManagement;
 /// <typeparam name="T">The value or reference type in the lease.</typeparam>
 public readonly ref struct ConcurrentPooled<T>
 {
-    private readonly NativeOwnerKernel? _kernel;
     private readonly long _allocationId;
-    // The record's generation and its number are the record's own and never
-    // change, so the handle does not carry them.
+    // The record's generation, its number and the generation's kernel are the
+    // record's own and never change, so the handle does not carry them; the
+    // kernel and the capacity are read through the record where they are needed.
     private readonly NativeAllocation? _allocationState;
     // A lease's shape is fixed when it is published, so the handle carries it
     // like an array carries its length: reading it needs no validated operation.
     private readonly int _length;
-    private readonly int _capacity;
 
     internal ConcurrentPooled(
-        NativeOwnerKernel kernel,
-        NativePoolLease lease)
+        NativePoolLease lease,
+        int length)
     {
-        NativeAllocation allocation = lease.AllocationState;
-        _kernel = kernel;
         _allocationId = lease.AllocationId;
-        _allocationState = allocation;
-        _length = allocation.Length;
-        _capacity = allocation.Capacity;
+        _allocationState = lease.AllocationState;
+        _length = length;
     }
 
     internal NativeOwnerKernel KernelForComposite =>
@@ -52,7 +48,7 @@ public readonly ref struct ConcurrentPooled<T>
     {
         get
         {
-            _ = GetKernel(nameof(Length));
+            _ = GetAllocationState(nameof(Length));
             return _length;
         }
     }
@@ -63,8 +59,7 @@ public readonly ref struct ConcurrentPooled<T>
     {
         get
         {
-            _ = GetKernel(nameof(Capacity));
-            return _capacity;
+            return GetAllocationState(nameof(Capacity)).Capacity;
         }
     }
 
@@ -263,7 +258,7 @@ public readonly ref struct ConcurrentPooled<T>
             }
             catch
             {
-                ExitCachedAfterFailure(_kernel!, _allocationState!, cache, epoch);
+                ExitCachedAfterFailure(_allocationState!, cache, epoch);
                 throw;
             }
 
@@ -295,13 +290,12 @@ public readonly ref struct ConcurrentPooled<T>
 
     /// <summary>Returns this synchronized lease exactly once.</summary>
     public void Dispose() =>
-        Return(_kernel, _allocationState, _allocationId);
+        Return(_allocationState, _allocationId);
 
     // One call, so the finally of a using statement over the lease stays small
     // enough for the JIT to run inline rather than as a funclet.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Return(
-        NativeOwnerKernel? kernel,
         NativeAllocation? allocation,
         long allocationId)
     {
@@ -311,13 +305,13 @@ public readonly ref struct ConcurrentPooled<T>
             return;
         }
 
-        if (kernel is null || allocation is null)
+        if (allocation is null)
         {
             ThrowUninitializedDispose();
         }
 
         NativeGeneration generation = allocation.GenerationState;
-        kernel.ReturnLease(generation, allocation, generation.Number, allocationId);
+        generation.Kernel.ReturnLease(generation, allocation, generation.Number, allocationId);
     }
 
     // Not NoInlining: the JIT then sees that it never returns, and Return keeps
@@ -346,18 +340,17 @@ public readonly ref struct ConcurrentPooled<T>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ExitCached(NativePoolThreadCache cache, int epoch) =>
-        _kernel!.ExitCachedLeaseOperation(_allocationState!, cache, epoch);
+        NativeOwnerKernel.ExitCachedLeaseOperation(_allocationState!, cache, epoch);
 
     // A cached operation leaves inline after a normal return; only a failed
     // callback comes here, so no finally runs on every operation. Static, so
     // the handle's address is never taken.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ExitCachedAfterFailure(
-        NativeOwnerKernel kernel,
         NativeAllocation allocation,
         NativePoolThreadCache cache,
         int epoch) =>
-        kernel.ExitCachedLeaseOperation(allocation, cache, epoch);
+        NativeOwnerKernel.ExitCachedLeaseOperation(allocation, cache, epoch);
 
     // The same checks as an operation token's prefix view.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -380,10 +373,7 @@ public readonly ref struct ConcurrentPooled<T>
     }
 
     private NativeOwnerKernel GetKernel(string operation) =>
-        _kernel
-        ?? throw new NativeAllocationUninitializedException(
-            nameof(ConcurrentPooled<T>),
-            operation);
+        GetGenerationState(operation).Kernel;
 
     private NativeGeneration GetGenerationState(string operation) =>
         GetAllocationState(operation).GenerationState;
