@@ -284,23 +284,10 @@ public sealed class NativeBuilder<T> : IDisposable
         ArgumentOutOfRangeException.ThrowIfNegative(
             maximumAdditionalCount);
         ArgumentNullException.ThrowIfNull(action);
-        EnterOperation(nameof(Write));
-        try
-        {
-            WriteCore(
-                maximumAdditionalCount,
-                action,
-                cancellationToken);
-        }
-        catch (Exception failure)
-        {
-            FailOperation(failure);
-            throw;
-        }
-        finally
-        {
-            ExitOperation();
-        }
+        Write<NativeBuilderWriteAction<T>, NativeBuilderBorrow<T>.DelegateWriteAction>(
+            maximumAdditionalCount,
+            in action,
+            cancellationToken);
     }
 
     /// <summary>Writes one bounded native range with explicit callback state.</summary>
@@ -692,43 +679,6 @@ public sealed class NativeBuilder<T> : IDisposable
         return new Span<T>(
             ((T*)address) + start,
             additionalCount);
-    }
-
-    private unsafe void WriteCore(
-        int maximumAdditionalCount,
-        NativeBuilderWriteAction<T> action,
-        CancellationToken cancellationToken)
-    {
-        bool canCancel = cancellationToken.CanBeCanceled;
-        if (canCancel)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-
-        int required = checked(
-            _count + maximumAdditionalCount);
-        EnsureCapacity(required);
-        Span<T> values = new((T*)_block.Pointer + _count, maximumAdditionalCount);
-        if (canCancel)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-
-        int committedCount = -1;
-        action(new NativeBuilderWriter<T>(
-            values,
-            ref committedCount));
-        if (canCancel)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-        if (committedCount < 0)
-        {
-            throw new InvalidOperationException(
-                "The bounded builder write did not commit an initialized prefix.");
-        }
-
-        _count = checked(_count + committedCount);
     }
 
     private void EnterOperation(string operation)
