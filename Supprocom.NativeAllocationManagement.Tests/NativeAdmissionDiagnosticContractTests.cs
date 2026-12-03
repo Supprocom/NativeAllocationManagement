@@ -178,7 +178,7 @@ public sealed class NativeAdmissionDiagnosticContractTests
         using NativeBuilder<int> builder = new(budget, 4);
         builder.Append(42);
         NativeTransfer<int> owner = builder.Complete();
-        NativeAdmissionDiagnosticOracle.Unique expected = NativeAdmissionDiagnosticOracle.Unique.InitialFromBuilder(builder.Id, 16, 4);
+        NativeAdmissionDiagnosticOracle.Unique expected = NativeAdmissionDiagnosticOracle.Unique.InitialFromBuilder(builder.Id, 16);
         try
         {
             owner.Access(view =>
@@ -215,7 +215,7 @@ public sealed class NativeAdmissionDiagnosticContractTests
         NativeRegionAllocation allocation = kernel.LeaseBumpInitialized(1, sizeof(int), sizeof(int), false, false,
             static (NativeLeaseWriter<int> writer) => writer.Write(42));
         NativeTransfer<int> owner = NativeTransfer<int>.Create(kernel, allocation, "unique-contract-provider");
-        NativeAdmissionDiagnosticOracle.Unique expected = NativeAdmissionDiagnosticOracle.Unique.Initial(kernel.Id, 0, 4) with
+        NativeAdmissionDiagnosticOracle.Unique expected = NativeAdmissionDiagnosticOracle.Unique.Initial(kernel.Id, 0) with
         { AllocationId = allocation.AllocationId, BorrowedBackingBytes = 128 };
         try
         {

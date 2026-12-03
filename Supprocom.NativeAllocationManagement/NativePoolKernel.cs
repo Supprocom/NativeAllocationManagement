@@ -43,7 +43,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     private long _deferredReturn;
     private long _leaseTokenCounter;
     private long _requestedBytes;
-    private long _peakInitializedPayloadBytes;
     private long _retainedBytes;
     private long _trimmedBytes;
     private long _trimCallCount;
@@ -315,13 +314,11 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         // public token without creating lease authority or a borrow record.
         slab.State = SlabState.Processing;
         // A one-shot rental accounts directly, after settling a deferred
-        // return so that the peak is taken from exact totals: deferring its
-        // own return measured slower here (Process with a processor struct,
-        // 14.6 -> 16.7 ns).
+        // return: deferring its own return measured slower here (Process
+        // with a processor struct, 14.6 -> 16.7 ns).
         SettleDeferredReturn();
         _liveLeaseCount++;
         _requestedBytes += (long)CalculateByteLength(length);
-        _peakInitializedPayloadBytes = Math.Max(_peakInitializedPayloadBytes, _requestedBytes);
         try
         {
             return processor(values, state);
@@ -361,13 +358,11 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         values.Fill(value);
         slab.State = SlabState.Processing;
         // A one-shot rental accounts directly, after settling a deferred
-        // return so that the peak is taken from exact totals: deferring its
-        // own return measured slower here (Process with a processor struct,
-        // 14.6 -> 16.7 ns).
+        // return: deferring its own return measured slower here (Process
+        // with a processor struct, 14.6 -> 16.7 ns).
         SettleDeferredReturn();
         _liveLeaseCount++;
         _requestedBytes += (long)CalculateByteLength(length);
-        _peakInitializedPayloadBytes = Math.Max(_peakInitializedPayloadBytes, _requestedBytes);
         try
         {
             return TProcessor.Invoke(values, in state);
@@ -418,11 +413,9 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
                     length);
             }
 
-            // A return nested in the initializer may still be counted: settle
-            // it, so the peak is taken from exact totals.
+            // A return nested in the initializer may still be counted: settle it.
             SettleDeferredReturn();
             _requestedBytes += checked((long)CalculateByteLength(length));
-            _peakInitializedPayloadBytes = Math.Max(_peakInitializedPayloadBytes, _requestedBytes);
             // Nested rentals can grow the slot table, but this slab object stays put.
             slab.State = SlabState.Leased;
             return slab;
@@ -576,9 +569,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             OutstandingNativeBytes = _retainedBytes,
             // A disposed pool kept its slabs for reuse or freed them.
             DetachedNativeBytes = 0,
-            PeakOutstandingNativeBytes = _peakRetainedBytes,
-            InitializedPayloadBytes = _requestedBytes,
-            PeakInitializedPayloadBytes = _peakInitializedPayloadBytes,
+            PeakOutstandingNativeBytes = _peakRetainedBytes
             UsableCapacityBytes = counts.UsableBytes
         };
     }
@@ -602,9 +593,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             OutstandingNativeBytes = _retainedBytes,
             // A disposed pool kept its slabs for reuse or freed them.
             DetachedNativeBytes = 0,
-            PeakOutstandingNativeBytes = _peakRetainedBytes,
-            InitializedPayloadBytes = _requestedBytes,
-            PeakInitializedPayloadBytes = _peakInitializedPayloadBytes
+            PeakOutstandingNativeBytes = _peakRetainedBytes
         };
         GC.KeepAlive(this);
         return snapshot;
@@ -1297,8 +1286,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     // A rent's live count and payload bytes. A deferred return gives this
     // lease its place: the count stands, and the bytes change by the
-    // difference, so a rent of the size returned last changes neither. The
-    // totals are exact after either branch, and so is the peak. The byte
+    // difference, so a rent of the size returned last changes neither. The byte
     // count of a rented length fits a long, so the conversions here and in
     // DeferReturn are unchecked: a checked one costs a branch.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1330,7 +1318,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
 
         _requestedBytes += bytes;
-        _peakInitializedPayloadBytes = Math.Max(_peakInitializedPayloadBytes, _requestedBytes);
     }
 
     // Leaves a returned lease counted for the next rent to replace (see

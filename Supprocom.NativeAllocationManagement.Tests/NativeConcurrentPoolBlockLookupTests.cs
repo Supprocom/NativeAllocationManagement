@@ -34,7 +34,7 @@ public sealed class NativeConcurrentPoolBlockLookupTests
 
         // The revocation drops the exited thread's cache; its abandoned lease
         // stays live in the generation.
-        Assert.Equal(32, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(32, pool.GetStatistics().RequestedBytes);
         Assert.Equal(1, Volatile.Read(ref exited.Revoked));
 
         // The same block now leads to this thread's own cache.
@@ -46,9 +46,9 @@ public sealed class NativeConcurrentPoolBlockLookupTests
             Assert.Same(kernel.ThreadCacheForTest(), cache);
         }
 
-        Assert.Equal(32, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(32, pool.GetStatistics().RequestedBytes);
         pool.ReleaseLeasesToNativeMemory();
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -64,16 +64,16 @@ public sealed class NativeConcurrentPoolBlockLookupTests
         Assert.Same(exited, record.CacheOwner);
 
         // The revocation folds the lease into the generation with the cache.
-        Assert.Equal(48, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(48, pool.GetStatistics().RequestedBytes);
         Assert.Null(record.CacheOwner);
         Assert.Equal(20, lease.Read(static view => view[0] + view[1] + view[2] + view[3]));
 
         // So its return, from another stack block, takes the locked path.
         DisposeFromDeeperFrame(lease);
         Assert.Null(record.CacheOwner);
-        Assert.Equal(32, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(32, pool.GetStatistics().RequestedBytes);
         pool.ReleaseLeasesToNativeMemory();
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -121,7 +121,7 @@ public sealed class NativeConcurrentPoolBlockLookupTests
         Assert.True(one.Join(Timeout));
         Assert.True(two.Join(Timeout));
         Assert.Equal(0, failures);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -138,7 +138,7 @@ public sealed class NativeConcurrentPoolBlockLookupTests
         NativePoolThreadCache? cache = kernel.ThreadCacheForTest();
         Assert.NotNull(cache);
         Assert.Equal(block, cache!.OwnerBlock);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         Assert.Equal(1, Volatile.Read(ref cache.Revoked));
 
         using ConcurrentPooled<int> lease = new(kernel.RentFilledAtBlockForTest(block, 4, 9), 4);

@@ -324,7 +324,7 @@ public readonly record struct NativeMemoryStatistics(
 /// <remarks>
 /// Requested bytes describe initialized live demand; thread-confined arenas
 /// report occupied bump bytes, including inter-range alignment and pending
-/// reservations. InitializedPayloadBytes separates their published logical demand.
+/// reservations.
 /// Direct workspaces also report bounded entered Process demand on prior
 /// zero-initialized reusable storage, without publishing a persistent binding.
 /// Retained bytes describe known owned
@@ -335,7 +335,7 @@ public readonly record struct NativeMemoryStatistics(
 /// </remarks>
 /// <param name="Lifecycle">The owner lifecycle state at capture; numeric observation does not grant storage authority.</param>
 /// <param name="Generation">Current or most recent synchronized generation identity or thread-confined arena epoch; fast pools, lexical regions and direct owners report zero.</param>
-/// <param name="RequestedBytes">Current initialized logical demand, except thread-confined arenas report occupied bump bytes including padding/pending reservations; their InitializedPayloadBytes separates published demand.</param>
+/// <param name="RequestedBytes">Current initialized logical demand, except thread-confined arenas report occupied bump bytes including padding/pending reservations.</param>
 /// <param name="RetainedBytes">Known owned extent bytes retained in the current storage bank, including headers/padding; excludes retired banks and provider-owned payload.</param>
 /// <param name="RetiredBytes">Known owned extent bytes held by retired or quarantined banks, not detached physical storage.</param>
 /// <param name="SegmentCount">Storage slabs/bump segments in the current bank, including attached external ranges; a direct owner has at most one backing block.</param>
@@ -384,12 +384,6 @@ public readonly record struct NativeOwnerStatistics(
 
     /// <summary>Gets the owner lifetime high-water extent recorded at successful acquisition boundaries, including backing later released after failed publication; trim, generation changes and disposal do not reset it.</summary>
     public long PeakOutstandingNativeBytes { get; init; }
-
-    /// <summary>Gets fully initialized logical payload bytes in the active lifetime, excluding padding and unpublished initialization; aliases and materialized views do not add demand.</summary>
-    public long InitializedPayloadBytes { get; init; }
-
-    /// <summary>Gets the greatest initialized active demand recorded at successful publication accounting boundaries across the owner's lifetimes; recycle, trim, generation changes and terminal return do not reset it.</summary>
-    public long PeakInitializedPayloadBytes { get; init; }
 }
 
 /// <summary>Reports structural state from one native owner under its actual lifecycle model.</summary>
@@ -454,12 +448,6 @@ public readonly record struct NativeOwnerDiagnosticSnapshot(
 
     /// <summary>Gets the owner lifetime high-water extent recorded at successful acquisition boundaries, including backing later released after failed publication; independent finalizers may decrease gauges after capture.</summary>
     public long PeakOutstandingNativeBytes { get; init; }
-
-    /// <summary>Gets fully initialized logical payload bytes in the active lifetime, excluding padding and unpublished initialization; aliases and materialized views do not add demand.</summary>
-    public long InitializedPayloadBytes { get; init; }
-
-    /// <summary>Gets the greatest initialized active demand recorded at successful publication accounting boundaries across the owner's lifetimes; recycle, trim, generation changes and terminal return do not reset it.</summary>
-    public long PeakInitializedPayloadBytes { get; init; }
 }
 
 /// <summary>Provides process-local physical storage counters for measurement and diagnostics.</summary>
@@ -2839,9 +2827,9 @@ internal sealed class NativeGeneration
         NativeArenaTransferBatchState[] batches) =>
         Volatile.Write(ref _arenaTransferBatchSnapshot, batches);
 
-    internal long InitializedPayloadBytes;
+    internal long RequestedBytes;
 
-    internal long ScopedInitializedPayloadBytes;
+    internal long ScopedRequestedBytes;
 
     internal bool FastArenaScopedActive { get; set; }
 
@@ -3549,7 +3537,6 @@ internal sealed partial class NativeOwnerKernel
     private long _trimCallCount;
     private long _freshSegmentAllocationCount;
     private bool _historyOverflowed;
-    private long _peakInitializedPayloadBytes;
     private long _arenaFastSlowPathCount;
     private readonly int _arenaFastThreadId;
     private NativeGeneration? _arenaFastGeneration;
@@ -3613,13 +3600,11 @@ internal sealed partial class NativeOwnerKernel
                     OutstandingNativeBytes = backing.Outstanding,
                     DetachedNativeBytes = backing.Detached,
                     PeakOutstandingNativeBytes = backing.Peak,
-                    InitializedPayloadBytes = 0,
-                    PeakInitializedPayloadBytes = Volatile.Read(ref _peakInitializedPayloadBytes),
                     RetiredBorrowedBytes = SumRetiredBorrowedBytesLocked()
                 };
             }
 
-            long requestedBytes = Volatile.Read(ref current.InitializedPayloadBytes);
+            long requestedBytes = Volatile.Read(ref current.RequestedBytes);
 
             long retainedBytes = 0;
             long usableCapacityBytes = 0;
@@ -3672,8 +3657,6 @@ internal sealed partial class NativeOwnerKernel
                 OutstandingNativeBytes = backing.Outstanding,
                 DetachedNativeBytes = backing.Detached,
                 PeakOutstandingNativeBytes = backing.Peak,
-                InitializedPayloadBytes = requestedBytes,
-                PeakInitializedPayloadBytes = Volatile.Read(ref _peakInitializedPayloadBytes),
                 UsableCapacityBytes = usableCapacityBytes,
                 BorrowedBytes = GetGenerationBorrowedBytes(current),
                 RetiredBorrowedBytes = SumRetiredBorrowedBytesLocked()
@@ -3778,9 +3761,7 @@ internal sealed partial class NativeOwnerKernel
                 HistoryOverflowed = _historyOverflowed,
                 OutstandingNativeBytes = backing.Outstanding,
                 DetachedNativeBytes = backing.Detached,
-                PeakOutstandingNativeBytes = backing.Peak,
-                InitializedPayloadBytes = current is null ? 0 : Volatile.Read(ref current.InitializedPayloadBytes),
-                PeakInitializedPayloadBytes = Volatile.Read(ref _peakInitializedPayloadBytes)
+                PeakOutstandingNativeBytes = backing.Peak
             };
         }
     }
@@ -4711,22 +4692,11 @@ internal sealed partial class NativeOwnerKernel
             return;
         }
 
-        PublishThreadCachePeak(generation);
         if (scoped)
         {
-            Interlocked.Add(ref generation.ScopedInitializedPayloadBytes, payloadBytes);
+            Interlocked.Add(ref generation.ScopedRequestedBytes, payloadBytes);
         }
-        long current = Interlocked.Add(ref generation.InitializedPayloadBytes, payloadBytes);
-        long observedPeak = Volatile.Read(ref _peakInitializedPayloadBytes);
-        while (current > observedPeak)
-        {
-            long actualPeak = Interlocked.CompareExchange(ref _peakInitializedPayloadBytes, current, observedPeak);
-            if (actualPeak == observedPeak)
-            {
-                break;
-            }
-            observedPeak = actualPeak;
-        }
+        Interlocked.Add(ref generation.RequestedBytes, payloadBytes);
     }
 
     internal static void RecordPayloadReturn(NativeGeneration generation, long payloadBytes, bool scoped)
@@ -4735,10 +4705,10 @@ internal sealed partial class NativeOwnerKernel
         {
             return;
         }
-        Interlocked.Add(ref generation.InitializedPayloadBytes, -payloadBytes);
+        Interlocked.Add(ref generation.RequestedBytes, -payloadBytes);
         if (scoped)
         {
-            Interlocked.Add(ref generation.ScopedInitializedPayloadBytes, -payloadBytes);
+            Interlocked.Add(ref generation.ScopedRequestedBytes, -payloadBytes);
         }
     }
 
@@ -4824,7 +4794,7 @@ internal sealed partial class NativeOwnerKernel
                 alignment);
         try
         {
-            _ = checked(Volatile.Read(ref generation.InitializedPayloadBytes) + checked((long)byteLength));
+            _ = checked(Volatile.Read(ref generation.RequestedBytes) + checked((long)byteLength));
             if (fill)
             {
                 new Span<T>((void*)allocation.Pointer, length).Fill(value);
@@ -4917,7 +4887,7 @@ internal sealed partial class NativeOwnerKernel
         int initializedLength = 0;
         try
         {
-            _ = checked(Volatile.Read(ref generation.InitializedPayloadBytes) + checked((long)byteLength));
+            _ = checked(Volatile.Read(ref generation.RequestedBytes) + checked((long)byteLength));
             NativeLeaseWriter<T> writer = new(
                 allocation.Pointer,
                 length,
@@ -4956,7 +4926,7 @@ internal sealed partial class NativeOwnerKernel
         int initializedLength = 0;
         try
         {
-            _ = checked(Volatile.Read(ref generation.InitializedPayloadBytes) + checked((long)byteLength));
+            _ = checked(Volatile.Read(ref generation.RequestedBytes) + checked((long)byteLength));
             NativeLeaseWriter<T> writer = new(
                 allocation.Pointer,
                 length,
@@ -8919,8 +8889,7 @@ internal sealed partial class NativeOwnerKernel
                     generation.AddAvailableSlabOrdered(allocation.Slab);
                 }
 
-                PublishThreadCachePeak(generation);
-                RecordPayloadReturn(generation, checked((long)allocation.StorageBytes), allocation.IsScoped);
+                        RecordPayloadReturn(generation, checked((long)allocation.StorageBytes), allocation.IsScoped);
                 allocation.Lifecycle = NativeAllocationLifecycle.Returned;
                 generation.Allocations.Remove(allocation.Id);
                 if (!allocation.IsScoped)
@@ -9116,8 +9085,8 @@ internal sealed partial class NativeOwnerKernel
                 generation.ScopedCleanupPending.Clear();
                 RecycleArenaCompositeAllocationsLocked(
                     generation);
-                long scopedPayloadBytes = Interlocked.Exchange(ref generation.ScopedInitializedPayloadBytes, 0);
-                Interlocked.Add(ref generation.InitializedPayloadBytes, -scopedPayloadBytes);
+                long scopedPayloadBytes = Interlocked.Exchange(ref generation.ScopedRequestedBytes, 0);
+                Interlocked.Add(ref generation.RequestedBytes, -scopedPayloadBytes);
                 generation.FastArenaScopedActive = false;
                 generation.ScopedRecordCount = 0;
                 generation.ScopedBaselineActive = false;

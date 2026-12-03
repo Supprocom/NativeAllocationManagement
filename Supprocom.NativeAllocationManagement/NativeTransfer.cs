@@ -269,7 +269,6 @@ internal partial class NativeTransferControl<T>
         int borrows = ActiveBorrows;
         bool backingPresent = !returned && (kernel is null
             || (allocation?.Segment is { } segment && segment.Pointer != IntPtr.Zero));
-        long initialized = (long)_length * Unsafe.SizeOf<T>();
         return new()
         {
             OwnerId = _ownerId,
@@ -293,8 +292,6 @@ internal partial class NativeTransferControl<T>
             MoveCount = authority - 1,
             LiveUniqueOwnerCount = !returned && state == Active && allocationActive ? 1 : 0,
             HasReturnObligation = !returned,
-            InitializedPayloadBytes = backingPresent && (allocationActive || state == Shared || borrows != 0) ? initialized : 0,
-            PeakInitializedPayloadBytes = initialized,
             OwnedBackingBytes = !backingPresent || _borrowedBacking ? 0 : (long)_block.ByteLength,
             BorrowedBackingBytes = !backingPresent || !_borrowedBacking ? 0 : (long)_block.ByteLength,
             PeakOwnedBackingBytes = _borrowedBacking ? 0 : (long)_block.ByteLength,

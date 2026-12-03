@@ -12,20 +12,18 @@ public sealed class NativePoolDeferredReturnTests
         using (Pooled<int> larger = pool.Rent(32, 2))
         {
             NativeOwnerStatistics during = pool.GetStatistics();
-            Assert.Equal(128, during.InitializedPayloadBytes);
-            Assert.Equal(128, during.PeakInitializedPayloadBytes);
+            Assert.Equal(128, during.RequestedBytes);
             Assert.Equal(1, pool.CurrentAllocationRecordCountForTest);
         }
 
         using (Pooled<int> smaller = pool.Rent(4, 3))
         {
-            Assert.Equal(16, pool.GetStatistics().InitializedPayloadBytes);
+            Assert.Equal(16, pool.GetStatistics().RequestedBytes);
             Assert.Equal(1, pool.CurrentAllocationRecordCountForTest);
         }
 
         NativeOwnerStatistics after = pool.GetStatistics();
-        Assert.Equal(0, after.InitializedPayloadBytes);
-        Assert.Equal(128, after.PeakInitializedPayloadBytes);
+        Assert.Equal(0, after.RequestedBytes);
         Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
     }
 
@@ -39,21 +37,19 @@ public sealed class NativePoolDeferredReturnTests
         second.Dispose();
         Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
         NativeOwnerStatistics statistics = pool.GetStatistics();
-        Assert.Equal(0, statistics.InitializedPayloadBytes);
-        Assert.Equal(96, statistics.PeakInitializedPayloadBytes);
-        Assert.Equal(0, pool.CaptureDiagnosticSnapshot().InitializedPayloadBytes);
+        Assert.Equal(0, statistics.RequestedBytes);
+        Assert.Equal(0, pool.CaptureDiagnosticSnapshot().RequestedBytes);
     }
 
     [Fact]
-    public void AOneShotProcessAfterAReturnTakesItsPeakFromExactTotals()
+    public void AOneShotProcessAfterAReturnLeavesExactTotals()
     {
         using NativePool<int> pool = new();
         pool.Rent(64, 1).Dispose();
         int last = pool.Process(4, 5, 0, static (values, _) => values[3]);
         Assert.Equal(5, last);
         NativeOwnerStatistics statistics = pool.GetStatistics();
-        Assert.Equal(0, statistics.InitializedPayloadBytes);
-        Assert.Equal(256, statistics.PeakInitializedPayloadBytes);
+        Assert.Equal(0, statistics.RequestedBytes);
         Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
     }
 
@@ -64,17 +60,16 @@ public sealed class NativePoolDeferredReturnTests
         pool.Rent(64, 1).Dispose();
         using (Pooled<int> lease = pool.Rent(4, static writer => writer.Fill(9)))
         {
-            Assert.Equal(16, pool.GetStatistics().InitializedPayloadBytes);
+            Assert.Equal(16, pool.GetStatistics().RequestedBytes);
             Assert.Equal(1, pool.CurrentAllocationRecordCountForTest);
             Assert.Equal(36, lease.Read(static values => values[0] + values[1] + values[2] + values[3]));
         }
 
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
-        Assert.Equal(256, pool.GetStatistics().PeakInitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
-    public void AReturnInsideAnInitializerLeavesBeforeThePeakIsTaken()
+    public void AReturnInsideAnInitializerLeavesBeforeTheOuterRentIsCounted()
     {
         using NativePool<int> pool = new();
         using (Pooled<int> outer = pool.Rent(4, writer =>
@@ -84,8 +79,7 @@ public sealed class NativePoolDeferredReturnTests
         }))
         {
             NativeOwnerStatistics statistics = pool.GetStatistics();
-            Assert.Equal(16, statistics.InitializedPayloadBytes);
-            Assert.Equal(256, statistics.PeakInitializedPayloadBytes);
+            Assert.Equal(16, statistics.RequestedBytes);
             Assert.Equal(1, pool.CurrentAllocationRecordCountForTest);
         }
     }

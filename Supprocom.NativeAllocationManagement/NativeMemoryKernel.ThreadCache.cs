@@ -347,13 +347,13 @@ internal sealed partial class NativeOwnerKernel
         remote.Exit();
         int last = first + count;
         cache.StashCount = last;
-        long payload = cache.PayloadDelta;
+        long payload = cache.RequestedDelta;
         for (int index = first; index < last; index++)
         {
             payload -= (long)cache.Stash[index]!.StorageBytes;
         }
 
-        cache.PayloadDelta = payload;
+        cache.RequestedDelta = payload;
         return cache.TakeStashed(length);
     }
 
@@ -454,7 +454,7 @@ internal sealed partial class NativeOwnerKernel
                 }
 
                 allocation.InitializedLength = 0;
-                cache.AddPayload((long)allocation.StorageBytes);
+                cache.RequestedDelta += (long)allocation.StorageBytes;
 
                 allocation.Lifecycle = NativeAllocationLifecycle.Active;
                 cache.Initializing--;
@@ -702,7 +702,7 @@ internal sealed partial class NativeOwnerKernel
             CachedSpan<T>(allocation, length).Fill(value);
         }
 
-        cache.AddPayload((long)storageBytes);
+        cache.RequestedDelta += (long)storageBytes;
         return allocationId;
     }
 
@@ -739,7 +739,7 @@ internal sealed partial class NativeOwnerKernel
             if (ReferenceEquals(allocation.CacheOwner, cache))
             {
                 allocation.InitializedLength = 0;
-                cache.AddPayload((long)allocation.StorageBytes);
+                cache.RequestedDelta += (long)allocation.StorageBytes;
 
                 allocation.Lifecycle = NativeAllocationLifecycle.Active;
                 cache.Initializing--;
@@ -785,7 +785,7 @@ internal sealed partial class NativeOwnerKernel
                 }
 
                 allocation.InitializedLength = 0;
-                cache.AddPayload((long)allocation.StorageBytes);
+                cache.RequestedDelta += (long)allocation.StorageBytes;
 
                 allocation.Lifecycle = NativeAllocationLifecycle.Active;
                 cache.Initializing--;
@@ -892,7 +892,7 @@ internal sealed partial class NativeOwnerKernel
                 && allocation.Lifecycle == NativeAllocationLifecycle.Active
                 && allocation.HasNoOwnerOperations)
             {
-                cache.DeferReturnedPayload((long)allocation.StorageBytes);
+                cache.RequestedDelta -= (long)allocation.StorageBytes;
                 allocation.Lifecycle = NativeAllocationLifecycle.Returned;
                 cache.AddFree(allocation);
                 cache.Exit();
@@ -978,7 +978,7 @@ internal sealed partial class NativeOwnerKernel
                 // revokes first and the fold adds this cache's operations to the
                 // generation, so the cached operation is in that count; (3) the
                 // other readers need a handle or only format a message.
-                cache.DeferReturnedPayload((long)allocation.StorageBytes);
+                cache.RequestedDelta -= (long)allocation.StorageBytes;
                 allocation.Lifecycle = NativeAllocationLifecycle.Returned;
                 cache.AddFree(allocation);
                 cache.Exit();
@@ -1410,7 +1410,7 @@ internal sealed partial class NativeOwnerKernel
                     {
                         allocation.TransferOwner = null;
                         allocation.Lifecycle = NativeAllocationLifecycle.Returned;
-                        owner.PayloadDelta -= (long)allocation.StorageBytes;
+                        owner.RequestedDelta -= (long)allocation.StorageBytes;
                         owner.Stash[owner.StashCount++] = allocation;
                     }
 
@@ -1451,43 +1451,6 @@ internal sealed partial class NativeOwnerKernel
         allocation.Id == allocationId
         && allocation.Lifecycle == NativeAllocationLifecycle.Active
         && allocation.GenerationState.Number == generationNumber;
-
-    // The generation's payload is about to change on the locked path. This
-    // thread's cached high-water mark was reached against the payload before
-    // that change, so it is recorded first; single-threaded peaks stay exact.
-    private void PublishThreadCachePeak(NativeGeneration generation)
-    {
-        if (_threadCacheCount == 0
-            || NativePoolThreadCaches.Find(Id, _cacheSlot) is not NativePoolThreadCache cache
-            || !cache.Enter())
-        {
-            return;
-        }
-
-        cache.SettleDeferredReturn();
-        if (ReferenceEquals(cache.Generation, generation) && cache.MaxPayloadDelta != 0)
-        {
-            RecordPayloadPeak(Volatile.Read(ref generation.InitializedPayloadBytes) + cache.MaxPayloadDelta);
-            cache.MaxPayloadDelta = cache.PayloadDelta;
-        }
-
-        cache.Exit();
-    }
-
-    private void RecordPayloadPeak(long candidate)
-    {
-        long peak = Volatile.Read(ref _peakInitializedPayloadBytes);
-        while (candidate > peak)
-        {
-            long observed = Interlocked.CompareExchange(ref _peakInitializedPayloadBytes, candidate, peak);
-            if (observed == peak)
-            {
-                break;
-            }
-
-            peak = observed;
-        }
-    }
 
     // Revoked is set under the owner lock before the fold that follows it, so a
     // thread that found its cache revoked takes the lock once to see the fold
@@ -1679,7 +1642,7 @@ internal sealed partial class NativeOwnerKernel
             {
                 NativeAllocation allocation = remote.Items[index]!;
                 remote.Items[index] = null;
-                cache.PayloadDelta -= (long)allocation.StorageBytes;
+                cache.RequestedDelta -= (long)allocation.StorageBytes;
                 ReuseFoldedTransfer(generation, allocation, current);
             }
 
@@ -1690,13 +1653,10 @@ internal sealed partial class NativeOwnerKernel
             remote.Exit();
         }
 
-        cache.SettleDeferredReturn();
-        long delta = cache.PayloadDelta;
-        long max = cache.MaxPayloadDelta;
-        if (delta != 0 || max != 0)
+        long delta = cache.RequestedDelta;
+        if (delta != 0)
         {
-            long before = Interlocked.Add(ref generation.InitializedPayloadBytes, delta) - delta;
-            RecordPayloadPeak(before + max);
+            Interlocked.Add(ref generation.RequestedBytes, delta);
         }
 
         if (cache.LaneSegment is not null)
@@ -1724,8 +1684,7 @@ internal sealed partial class NativeOwnerKernel
 
         cache.NextId = 1;
         cache.LastId = 0;
-        cache.PayloadDelta = 0;
-        cache.MaxPayloadDelta = 0;
+        cache.RequestedDelta = 0;
         cache.Initializing = 0;
         cache.ActiveOperations = 0;
         cache.Generation = null;
@@ -1840,12 +1799,7 @@ internal sealed partial class NativeOwnerKernel
                         new Span<T>((void*)direct, length).Fill(value);
                     }
 
-                    long payload = cache.PayloadDelta + (long)byteLength;
-                    cache.PayloadDelta = payload;
-                    if (payload > cache.MaxPayloadDelta)
-                    {
-                        cache.MaxPayloadDelta = payload;
-                    }
+                    cache.RequestedDelta += (long)byteLength;
 
                     NativeGeneration generation = cache.Generation!;
                     cache.Exit();
@@ -2079,12 +2033,7 @@ internal sealed partial class NativeOwnerKernel
             if (cache.FoldEpoch == reservation.Epoch)
             {
                 cache.Initializing--;
-                long payload = cache.PayloadDelta + payloadBytes;
-                cache.PayloadDelta = payload;
-                if (payload > cache.MaxPayloadDelta)
-                {
-                    cache.MaxPayloadDelta = payload;
-                }
+                cache.RequestedDelta += payloadBytes;
 
                 cache.Exit();
                 return;

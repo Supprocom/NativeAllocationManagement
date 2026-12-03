@@ -44,7 +44,7 @@ public readonly struct NativeShared<T> : IDisposable where T : unmanaged
         NativeTransfer<T> observed = source ?? throw new ArgumentNullException(nameof(source));
         int length = observed.Length;
         NativeMemoryTestHooks.CheckManagedPublicationBoundary("NativeShared.Create", 1, "sharing metadata preparation");
-        NativeSharedControl<T> control = NativeSharedControl<T>.Acquire(preparation, observed.Id, length);
+        NativeSharedControl<T> control = NativeSharedControl<T>.Acquire(preparation, observed.Id);
         NativeTransferControl<T> payload = observed.CustodyForSharing;
         control.PreparePayloadReference(payload);
         NativeTransfer<T>? moved = null;

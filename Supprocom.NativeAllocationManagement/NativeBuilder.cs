@@ -93,9 +93,7 @@ public sealed class NativeBuilder<T> : IDisposable
                 OwnerId = _id,
                 Model = NativeOwnerModel.SingleWriterBuilder,
                 OutstandingNativeBytes = statistics.OutstandingNativeBytes,
-                PeakOutstandingNativeBytes = statistics.PeakOutstandingNativeBytes,
-                InitializedPayloadBytes = statistics.InitializedPayloadBytes,
-                PeakInitializedPayloadBytes = statistics.PeakInitializedPayloadBytes
+                PeakOutstandingNativeBytes = statistics.PeakOutstandingNativeBytes
             };
         }
         finally
@@ -129,9 +127,7 @@ public sealed class NativeBuilder<T> : IDisposable
             Model = NativeOwnerModel.SingleWriterBuilder,
             UsableCapacityBytes = backingBytes,
             OutstandingNativeBytes = backingBytes,
-            PeakOutstandingNativeBytes = (long)_capacity * Unsafe.SizeOf<T>(),
-            InitializedPayloadBytes = state == Active ? initializedBytes : 0,
-            PeakInitializedPayloadBytes = initializedBytes
+            PeakOutstandingNativeBytes = (long)_capacity * Unsafe.SizeOf<T>()
         };
     }
 
