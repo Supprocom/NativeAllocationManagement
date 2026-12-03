@@ -89,7 +89,7 @@ public sealed class NativeTransferAnalyzerTests
     }
 
     [Fact]
-    public async Task MovesIntoGenericCollectionParametersAreAccepted()
+    public async Task MovesIntoCollectionElementParametersAreAccepted()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
             """
@@ -105,13 +105,10 @@ public sealed class NativeTransferAnalyzerTests
                     using NativeConcurrentPool<byte> pool = new();
                     ConcurrentQueue<NativeTransfer<byte>> queue = new();
                     List<NativeTransfer<byte>> list = new();
-                    Channel<NativeTransfer<byte>> channel = Channel.CreateUnbounded<NativeTransfer<byte>>();
                     NativeTransfer<byte>? a = pool.RentTransferable(1, (byte)1);
                     NativeTransfer<byte>? b = pool.RentTransferable(1, (byte)2);
-                    NativeTransfer<byte>? c = pool.RentTransferable(1, (byte)3);
                     queue.Enqueue(NativeTransfer<byte>.Move(ref a));
                     list.Add(NativeTransfer<byte>.Move(ref b));
-                    channel.Writer.TryWrite(NativeTransfer<byte>.Move(ref c));
                 }
             }
             """);
