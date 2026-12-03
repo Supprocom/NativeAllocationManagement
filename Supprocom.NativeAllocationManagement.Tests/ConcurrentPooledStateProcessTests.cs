@@ -416,7 +416,7 @@ public sealed class ConcurrentPooledStateProcessTests
             CapacityFailure(held));
     }
 
-    private static Exception? CapacityFailure(scoped ConcurrentPooled<int> lease)
+    private static NativeAllocationException? CapacityFailure(scoped ConcurrentPooled<int> lease)
     {
         try
         {
