@@ -4256,6 +4256,17 @@ internal sealed partial class NativeOwnerKernel
             Volatile.Write(
                 ref _arenaFastBoundaryClosing,
                 1);
+            // The owner's fast enter stores the hazard, then loads this flag;
+            // this side stores the flag, then loads the hazard (Volatile orders
+            // neither store before load). Without a fence on the owner's side
+            // both can miss the other. A foreign closer makes the owner's
+            // buffered hazard store visible here: either the closer sees the
+            // hazard, or the owner's later load sees the flag. The owner's own
+            // close needs none.
+            if (NativeThreadIdentity.Current != _arenaFastThreadId)
+            {
+                Interlocked.MemoryBarrierProcessWide();
+            }
         }
     }
 
