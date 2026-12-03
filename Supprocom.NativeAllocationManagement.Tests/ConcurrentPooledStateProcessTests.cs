@@ -392,6 +392,44 @@ public sealed class ConcurrentPooledStateProcessTests
     }
 
     [Fact]
+    public void CapacityOnAStaleHandleThrowsLikeTheOtherMembers()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        ConcurrentPooled<int> old = pool.Rent(
+            4,
+            static writer => writer.Fill(1));
+        int capacity = old.Capacity;
+        old.Dispose();
+        using ConcurrentPooled<int> next = pool.Rent(
+            4,
+            static writer => writer.Fill(2));
+
+        Assert.Equal(capacity, next.Capacity);
+        Assert.IsType<NativeAllocationReturnedException>(
+            CapacityFailure(old));
+
+        ConcurrentPooled<int> held = pool.Rent(
+            4,
+            static writer => writer.Fill(3));
+        pool.Dispose();
+        Assert.IsAssignableFrom<NativeAllocationException>(
+            CapacityFailure(held));
+    }
+
+    private static Exception? CapacityFailure(scoped ConcurrentPooled<int> lease)
+    {
+        try
+        {
+            _ = lease.Capacity;
+            return null;
+        }
+        catch (NativeAllocationException exception)
+        {
+            return exception;
+        }
+    }
+
+    [Fact]
     public void StaticStatePathAllocatesNoCallbackObjectsFor1179Chunks()
     {
         using NativeConcurrentPool<int> pool = new(preLease: 1);
