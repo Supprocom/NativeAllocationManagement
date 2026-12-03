@@ -96,17 +96,9 @@ public readonly ref struct ConcurrentPooled<T>
     /// <summary>Clears the logical range.</summary>
     public void Clear()
     {
-        if (TryEnterCached(out int epoch) is NativePoolThreadCache cache)
+        if (TryDirectView(out NativeLeaseView<T> view))
         {
-            try
-            {
-                new NativeLeaseView<T>(_allocationState!).Clear();
-            }
-            finally
-            {
-                ExitCached(cache, epoch);
-            }
-
+            view.Clear();
             return;
         }
 
@@ -124,17 +116,9 @@ public readonly ref struct ConcurrentPooled<T>
     /// <summary>Copies one exact bounded source.</summary>
     public void CopyFrom(scoped ReadOnlySpan<T> source)
     {
-        if (TryEnterCached(out int epoch) is NativePoolThreadCache cache)
+        if (TryDirectView(out NativeLeaseView<T> view))
         {
-            try
-            {
-                new NativeLeaseView<T>(_allocationState!).CopyFrom(source);
-            }
-            finally
-            {
-                ExitCached(cache, epoch);
-            }
-
+            view.CopyFrom(source);
             return;
         }
 
@@ -152,17 +136,9 @@ public readonly ref struct ConcurrentPooled<T>
     /// <summary>Copies the logical range into one bounded destination.</summary>
     public void CopyTo(scoped Span<T> destination)
     {
-        if (TryEnterCached(out int epoch) is NativePoolThreadCache cache)
+        if (TryDirectView(out NativeLeaseView<T> view))
         {
-            try
-            {
-                new NativeLeaseView<T>(_allocationState!).CopyTo(destination);
-            }
-            finally
-            {
-                ExitCached(cache, epoch);
-            }
-
+            view.CopyTo(destination);
             return;
         }
 
@@ -181,17 +157,9 @@ public readonly ref struct ConcurrentPooled<T>
     public void Access(NativeLeaseAction<T> action)
     {
         ArgumentNullException.ThrowIfNull(action);
-        if (TryEnterCached(out int epoch) is NativePoolThreadCache cache)
+        if (TryDirectView(out NativeLeaseView<T> view))
         {
-            try
-            {
-                action(new NativeLeaseView<T>(_allocationState!));
-            }
-            finally
-            {
-                ExitCached(cache, epoch);
-            }
-
+            action(view);
             return;
         }
 
@@ -210,16 +178,9 @@ public readonly ref struct ConcurrentPooled<T>
     public TResult Read<TResult>(NativeLeaseFunc<T, TResult> action)
     {
         ArgumentNullException.ThrowIfNull(action);
-        if (TryEnterCached(out int epoch) is NativePoolThreadCache cache)
+        if (TryDirectView(out NativeLeaseView<T> view))
         {
-            try
-            {
-                return action(new NativeLeaseView<T>(_allocationState!));
-            }
-            finally
-            {
-                ExitCached(cache, epoch);
-            }
+            return action(view);
         }
 
         NativeOperationToken token = EnterOperation(nameof(Read));
@@ -241,17 +202,10 @@ public readonly ref struct ConcurrentPooled<T>
         where TState : allows ref struct
     {
         ArgumentNullException.ThrowIfNull(callback);
-        if (TryEnterCached(out int epoch) is NativePoolThreadCache cache)
+        if (TryDirectView(out NativeLeaseView<T> view))
         {
-            try
-            {
-                CheckPrefix(length);
-                return callback(new NativeLeaseView<T>(_allocationState!, length), state);
-            }
-            finally
-            {
-                ExitCached(cache, epoch);
-            }
+            CheckPrefix(length);
+            return callback(new NativeLeaseView<T>(_allocationState!, length), state);
         }
 
         NativeOperationToken token = EnterOperation(nameof(Process));
@@ -278,22 +232,10 @@ public readonly ref struct ConcurrentPooled<T>
         where TState : allows ref struct
         where TProcessor : struct, INativeSpanProcessor<T, TState, TResult>
     {
-        if (TryEnterCached(out int epoch) is NativePoolThreadCache cache)
+        if (TryDirectView(out _))
         {
-            TResult result;
-            try
-            {
-                CheckPrefix(length);
-                result = TProcessor.Invoke(NativeOwnerKernel.CachedSpan<T>(_allocationState!, length), in state);
-            }
-            catch
-            {
-                ExitCachedAfterFailure(_allocationState!, cache, epoch);
-                throw;
-            }
-
-            ExitCached(cache, epoch);
-            return result;
+            CheckPrefix(length);
+            return TProcessor.Invoke(NativeOwnerKernel.CachedSpan<T>(_allocationState!, length), in state);
         }
 
         return ProcessThroughToken<TState, TResult, TProcessor>(length, in state);
@@ -350,37 +292,27 @@ public readonly ref struct ConcurrentPooled<T>
     private static void ThrowUninitializedDispose() =>
         throw new NativeAllocationUninitializedException(nameof(ConcurrentPooled<T>), nameof(Dispose));
 
-    // This thread's cached lease enters and exits its operations without an
-    // operation token; any other lease takes the kernel's admission path. The
-    // cache is the return value, null when not entered: a caller too large to
-    // inline this into would otherwise store it through a write barrier.
+    // A lease of storage without managed references needs no admission: while it is out, no
+    // pool-wide call frees, moves or reuses its storage (each refuses, see
+    // NativeOwnerKernel.EnsureNoLeasesOutLocked), and a fold only moves its record. The
+    // checks that remain are the default handle (null record) and the stale handle (id and
+    // lifecycle). References and hooked runs take the admitted path.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private NativePoolThreadCache? TryEnterCached(out int epoch)
+    private bool TryDirectView(out NativeLeaseView<T> view)
     {
-        NativeAllocation? allocation = _allocationState;
-        if (allocation?.CacheOwner is NativePoolThreadCache owner
-            && NativeOwnerKernel.TryEnterCachedLeaseOperation(owner, allocation, _allocationId, out epoch))
+        NativeAllocation? record = _allocationState;
+        if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>()
+            && record is not null
+            && record.Id == _allocationId
+            && record.Lifecycle == NativeAllocationLifecycle.Active)
         {
-            return owner;
+            view = new NativeLeaseView<T>(record);
+            return true;
         }
 
-        epoch = 0;
-        return null;
+        view = default;
+        return false;
     }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ExitCached(NativePoolThreadCache cache, int epoch) =>
-        NativeOwnerKernel.ExitCachedLeaseOperation(_allocationState!, cache, epoch);
-
-    // A cached operation leaves inline after a normal return; only a failed
-    // callback comes here, so no finally runs on every operation. Static, so
-    // the handle's address is never taken.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ExitCachedAfterFailure(
-        NativeAllocation allocation,
-        NativePoolThreadCache cache,
-        int epoch) =>
-        NativeOwnerKernel.ExitCachedLeaseOperation(allocation, cache, epoch);
 
     // The same checks as an operation token's prefix view.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

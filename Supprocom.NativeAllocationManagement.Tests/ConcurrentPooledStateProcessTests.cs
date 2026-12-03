@@ -282,16 +282,16 @@ public sealed class ConcurrentPooledStateProcessTests
     [Fact]
     public void LeaseReturnFailsDuringProcessAndSucceedsAfterward()
     {
-        using NativeConcurrentPool<int> pool = new();
-        ConcurrentPooled<int> lease = pool.Rent(
+        using NativeConcurrentPool<string> pool = new();
+        ConcurrentPooled<string> lease = pool.Rent(
             1,
-            static writer => writer.Fill(11));
+            static writer => writer.Fill("eleven"));
         ProcessState state = new(0);
         NativeAllocationInUseException? failure = null;
         NativeMemoryTestHooks.SetOperationEnteredWithAllocation(
             (operation, kernel, generation, allocationId) =>
             {
-                if (string.Equals(operation, nameof(ConcurrentPooled<int>.Process), StringComparison.Ordinal))
+                if (string.Equals(operation, nameof(ConcurrentPooled<string>.Process), StringComparison.Ordinal))
                 {
                     failure = Assert.Throws<NativeAllocationInUseException>(() =>
                         kernel.ReturnLease(generation, allocationId));
@@ -300,11 +300,12 @@ public sealed class ConcurrentPooledStateProcessTests
 
         try
         {
-            int result = lease.Process(
+            // Reference elements keep the admitted path; elements without references need no admission.
+            string result = lease.Process(
                 1,
                 in state,
                 static (view, _) => view[0]);
-            Assert.Equal(11, result);
+            Assert.Equal("eleven", result);
             Assert.NotNull(failure);
             lease.Dispose();
         }
