@@ -121,6 +121,24 @@ public sealed class ConcurrencyTests
         }
     }
 
+    // A lambda cannot capture a ref struct lease (CS8175), so the stale read is caught here.
+    private static Exception? StaleReadFailure(scoped ConcurrentPooled<int> lease)
+    {
+        try
+        {
+            Read(lease);
+            return null;
+        }
+        catch (NativeAllocationException exception)
+        {
+            return exception;
+        }
+        catch (ObjectDisposedException exception)
+        {
+            return exception;
+        }
+    }
+
     [Fact]
     public void ReturnIsRefusedWhileALeaseIsOutAndTheStaleLeaseFailsAfterwards()
     {
@@ -130,7 +148,7 @@ public sealed class ConcurrencyTests
         Assert.Equal(0, lease.Read(__namIndexedView => __namIndexedView[0]));
         lease.Dispose();
         pool.ReturnMemoryToNativeMemory();
-        Exception stale = Assert.ThrowsAny<Exception>(() => Read(lease));
+        Exception? stale = StaleReadFailure(lease);
         Assert.True(stale is NativeAllocationException or ObjectDisposedException);
         pool.Dispose();
     }

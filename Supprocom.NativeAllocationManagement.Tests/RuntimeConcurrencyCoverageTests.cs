@@ -4,6 +4,20 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 
 public sealed class RuntimeConcurrencyCoverageTests
 {
+    // A lambda cannot capture a ref struct lease (CS8175), so the stale read is caught here.
+    private static NativeAllocationException? StaleReadFailure(scoped ConcurrentPooled<int> lease)
+    {
+        try
+        {
+            _ = lease.Read(static view => view.Length);
+            return null;
+        }
+        catch (NativeAllocationException exception)
+        {
+            return exception;
+        }
+    }
+
     [Fact]
     public async Task EveryNativeTouchAppliesTheSelectedReturnPolicyWhileEntered()
     {
@@ -343,8 +357,8 @@ public sealed class RuntimeConcurrencyCoverageTests
             localLease.Dispose();
             fieldLease.Dispose();
             pool.ReturnMemoryToNativeMemory();
-            Assert.IsAssignableFrom<NativeAllocationException>(Assert.ThrowsAny<Exception>(() => copiedLease.Read(static view => view.Length)));
-            Assert.IsAssignableFrom<NativeAllocationException>(Assert.ThrowsAny<Exception>(() => fieldLease.Read(static view => view.Length)));
+            Assert.IsAssignableFrom<NativeAllocationException>(StaleReadFailure(copiedLease));
+            Assert.IsAssignableFrom<NativeAllocationException>(StaleReadFailure(fieldLease));
         }
         finally
         {
