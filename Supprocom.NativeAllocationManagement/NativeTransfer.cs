@@ -43,6 +43,23 @@ public static class NativeTransferPoolExtensions
             lease,
             "NativeConcurrentPool.RentTransferable");
     }
+
+    /// <summary>Rents a transferable range without writing its elements.</summary>
+    /// <param name="pool">The synchronized pool.</param>
+    /// <param name="length">The element count; contents are unspecified until written.</param>
+    public static NativeTransfer<T> RentTransferableUninitialized<T>(
+        this NativeConcurrentPool<T> pool,
+        int length)
+        where T : unmanaged
+    {
+        ArgumentNullException.ThrowIfNull(pool);
+        NativeOwnerKernel kernel = pool.KernelForTransfer;
+        NativePoolLease lease = kernel.RentFilled(length, default(T), fill: false, transferable: true);
+        return NativePoolTransferControl<T>.Publish(
+            kernel,
+            lease,
+            "NativeConcurrentPool.RentTransferable");
+    }
 }
 
 /// <summary>A heap-storable value capability with destructive unique ownership.</summary>
