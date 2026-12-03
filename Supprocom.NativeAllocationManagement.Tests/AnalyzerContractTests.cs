@@ -234,7 +234,7 @@ public sealed class AnalyzerContractTests
 
     // The rendered messages of those diagnostics, one per line.
     private static async Task<string> SiteMessagesAsync(string body, string members = "") =>
-        string.Join('\n', (await SiteDiagnosticsAsync(body, members, allLines: false).ConfigureAwait(false)).Select(item => item.GetMessage()));
+        string.Join('\n', (await SiteDiagnosticsAsync(body, members, allLines: false).ConfigureAwait(false)).Select(item => item.GetMessage(System.Globalization.CultureInfo.InvariantCulture)));
 
     private static async Task<Diagnostic[]> SiteDiagnosticsAsync(string body, string members, bool allLines)
     {
