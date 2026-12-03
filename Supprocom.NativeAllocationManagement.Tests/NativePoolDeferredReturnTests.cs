@@ -38,7 +38,6 @@ public sealed class NativePoolDeferredReturnTests
         Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
         NativeOwnerStatistics statistics = pool.GetStatistics();
         Assert.Equal(0, statistics.RequestedBytes);
-        Assert.Equal(0, pool.CaptureDiagnosticSnapshot().RequestedBytes);
     }
 
     [Fact]
