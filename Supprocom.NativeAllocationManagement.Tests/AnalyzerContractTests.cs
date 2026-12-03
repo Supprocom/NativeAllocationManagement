@@ -149,6 +149,50 @@ public sealed class AnalyzerContractTests
     }
 
     [Fact]
+    public async Task UsingOverExistingLeaseReportsTheHiddenCopy() =>
+        Assert.Contains("NAM1002", await SiteIdsAsync("using (lease) // site\n{\n}").ConfigureAwait(false));
+
+    [Fact]
+    public async Task LeaseUseAfterUsingOverExistingLeaseIsReportedAsDisposed() =>
+        Assert.Contains("NAM1004", await SiteIdsAsync("using (lease)\n{\n}\n_ = lease.Capacity; // site").ConfigureAwait(false));
+
+    [Fact]
+    public async Task IsVarPatternOverLeaseReportsTheCopy() =>
+        Assert.Contains("NAM1002", await SiteIdsAsync("if (lease is var alias) // site\n{\n_ = alias.Length;\n}").ConfigureAwait(false));
+
+    [Fact]
+    public async Task IsPropertyPatternVariableOverLeaseReportsTheCopy() =>
+        Assert.Contains("NAM1002", await SiteIdsAsync("if (lease is { } alias) // site\n{\n_ = alias.Length;\n}").ConfigureAwait(false));
+
+    [Fact]
+    public async Task SwitchExpressionArmVariableOverLeaseReportsTheCopy() =>
+        Assert.Contains("NAM1002", await SiteIdsAsync("_ = lease switch { var alias => alias.Length }; // site").ConfigureAwait(false));
+
+    [Fact]
+    public async Task ReadsAndPatternsOnNonOwnerValuesStaySilent() =>
+        Assert.Empty(await SiteIdsAsync(
+            "if (lease.Length > 0)\n{\n}\nint n = lease.Length;\nif (n is var m && n is { } k)\n{\n_ = m + k;\n}\n"
+            + "_ = lease.Length switch { > 0 and var len => len, _ => 0 };",
+            allLines: true).ConfigureAwait(false));
+
+    // NAM ids reported on the "// site" lines (on every line when allLines) of a method that rents one lease.
+    private static async Task<string[]> SiteIdsAsync(string body, bool allLines = false)
+    {
+        string source = string.Concat(
+            "using System;\nusing Supprocom.NativeAllocationManagement;\nstatic class Sample\n{\nstatic void Run()\n{\n",
+            "NativeConcurrentPool<int> pool = new();\nConcurrentPooled<int> lease = pool.Rent(4, 0);\n",
+            body,
+            "\nlease.Dispose();\npool.Dispose();\n}\n}\n");
+        string[] lines = source.Split('\n');
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
+        return diagnostics
+            .Where(item => item.Id.StartsWith("NAM", StringComparison.Ordinal)
+                && (allLines || lines[item.Location.GetLineSpan().StartLinePosition.Line].Contains("// site", StringComparison.Ordinal)))
+            .Select(item => item.Id)
+            .ToArray();
+    }
+
+    [Fact]
     public async Task RegionRequiresUsingAndAcceptsNestedRegions()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(

@@ -373,6 +373,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private readonly List<(ISymbol? OwnerSymbol, string HandleName)> _borrowScopes = [];
         private readonly Dictionary<ISymbol, ControlFlowRegion> _localLifetimeRegions = new(SymbolEqualityComparer.Default);
         private readonly HashSet<ISymbol> _usingResourceSymbols = new(SymbolEqualityComparer.Default);
+        // Flow captures that hold the hidden copy of a "using (lease)" resource, so the Dispose in the lowered finally
+        // reaches the lease the name still refers to.
+        private readonly Dictionary<CaptureId, ISymbol> _usingCaptures = [];
         private readonly List<FlowSnapshot> _exitSnapshots = [];
         private readonly HashSet<string> _reported = new(StringComparer.Ordinal);
         private readonly HashSet<ISymbol> _reportedScopedCompletions = new(SymbolEqualityComparer.Default);
@@ -750,6 +753,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             _context.CancellationToken.ThrowIfCancellationRequested();
             _finallyAnalysisCache.Clear();
+            _usingCaptures.Clear();
             BuildOwnershipRelevantBlocks(graph);
             BuildLocalLifetimeRegions(graph);
             BasicBlock entry = graph.Blocks.First(block => block.Kind == BasicBlockKind.Entry);
@@ -2326,6 +2330,55 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             base.VisitUsing(operation);
+        }
+
+        public override void VisitFlowCapture(IFlowCaptureOperation operation)
+        {
+            // "using (lease)" disposes a hidden copy, so the name stays usable: report the copy like "using var x = lease".
+            IOperation? value = Unwrap(operation.Value);
+            if (value?.Syntax.Parent is UsingStatementSyntax statement
+                && statement.Expression == value.Syntax
+                && IsHandleType(value.Type)
+                && GetHandle(value) is HandleState handle)
+            {
+                Report(NativeAllocationDiagnosticDescriptors.HandleAlias, value.Syntax, handle.DisplayName, "the using statement");
+                if (handle.Symbol is not null)
+                {
+                    _usingCaptures[operation.Id] = handle.Symbol;
+                }
+            }
+
+            base.VisitFlowCapture(operation);
+        }
+
+        public override void VisitDeclarationPattern(IDeclarationPatternOperation operation)
+        {
+            ReportPatternCopy(operation, operation.DeclaredSymbol);
+            base.VisitDeclarationPattern(operation);
+        }
+
+        public override void VisitRecursivePattern(IRecursivePatternOperation operation)
+        {
+            ReportPatternCopy(operation, operation.DeclaredSymbol);
+            base.VisitRecursivePattern(operation);
+        }
+
+        // A pattern variable ("is var x", "is { } x", a switch-expression arm) is a second owner-shaped name.
+        private void ReportPatternCopy(IPatternOperation pattern, ISymbol? declared)
+        {
+            IOperation? input = pattern.Parent switch
+            {
+                IIsPatternOperation test => test.Value,
+                ISwitchExpressionArmOperation { Parent: ISwitchExpressionOperation arms } => arms.Value,
+                _ => null
+            };
+            if (declared is ILocalSymbol local
+                && IsHandleType(local.Type)
+                && Unwrap(input) is IOperation value
+                && GetHandle(value) is HandleState handle)
+            {
+                ReportHandleTransfer(handle, new Target(local, pattern.Syntax));
+            }
         }
 
         public override void VisitInvocation(IInvocationOperation operation)
@@ -6644,6 +6697,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             ISymbol? symbol = GetSymbol(operation);
+            if (symbol is null && operation is IFlowCaptureReferenceOperation capture)
+            {
+                _usingCaptures.TryGetValue(capture.Id, out symbol);
+            }
+
             if (symbol is not null && _handles.TryGetValue(symbol, out HandleState? existing))
             {
                 return existing;
