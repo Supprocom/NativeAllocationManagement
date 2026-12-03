@@ -215,7 +215,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
         string? expectedId,
         string? library = null)
     {
-        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source, library);
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source, library).ConfigureAwait(false);
         string all = string.Join(Environment.NewLine, diagnostics);
 
         // "Impossible by language" would show up here; the failing CS ID names it.
@@ -241,7 +241,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
 
     private static async Task AssertCleanAsync(string source)
     {
-        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source, null);
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source, null).ConfigureAwait(false);
         Assert.True(
             !diagnostics.Any(item => item.Severity == DiagnosticSeverity.Error
                 || item.Id.StartsWith("NAM", StringComparison.Ordinal)),
