@@ -11,3 +11,14 @@ Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Process<TState, TRe
 Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Process<TState, TResult>(int length, T value, TState state, Supprocom.NativeAllocationManagement.NativeSpanStateProcessor<T, TState, TResult>! processor) -> TResult
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Free = 1 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Reuse = 0 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.BeginSequentialRange(int start, int length) -> Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Complete() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Fill(int length, T value) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Fill(T value) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Length.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.NativeSequentialLeaseWriter() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.ReadWritten(int index) -> T
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Write(scoped System.ReadOnlySpan<T> source) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Write(T value) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.WrittenCount.get -> int

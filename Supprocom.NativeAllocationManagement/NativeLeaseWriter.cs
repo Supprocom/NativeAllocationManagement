@@ -122,34 +122,6 @@ public readonly ref struct NativeLeaseWriter<T>
             : GetValue(index);
     }
 
-    /// <summary>Starts one sequential writer for a contiguous lease range.</summary>
-    public NativeSequentialLeaseWriter<T> BeginSequentialRange(
-        int start,
-        int length)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(start);
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
-        if (start > Length - length)
-        {
-            throw new ArgumentException(
-                "The sequential range is outside the native lease.",
-                nameof(length));
-        }
-
-        if (start > _initializedLength)
-        {
-            throw new InvalidOperationException(
-                "The native lease initializer cannot leave an uninitialized gap.");
-        }
-
-        return new NativeSequentialLeaseWriter<T>(
-            _allocation,
-            _directValues,
-            ref _initializedLength,
-            start,
-            length);
-    }
-
     /// <summary>Reads one contiguous range from the initialized value prefix.</summary>
     public ReadOnlySpan<T> ReadInitializedSpan(int start, int length)
     {

@@ -13,10 +13,7 @@ public sealed class NativeLeaseWriterContractTests
         {
             Assert.Equal(length, writer.Length);
             Assert.Equal(length, writer.Remaining);
-            NativeSequentialLeaseWriter<int> sequential = writer.BeginSequentialRange(0, length);
-            for (int index = 0; index < length; index++) sequential.Write(index + 17);
-            Assert.Equal(length, writer.Remaining);
-            sequential.Complete();
+            for (int index = 0; index < length; index++) writer.Write(index + 17);
             Assert.Equal(0, writer.Remaining);
             Assert.Equal(length, writer.ReadInitializedSpan(0, length).Length);
             for (int index = 0; index < length; index++) writer.WriteAt(index, writer.ReadInitialized(index) + 1);
@@ -42,9 +39,7 @@ public sealed class NativeLeaseWriterContractTests
         {
             Assert.Equal(length, writer.Length);
             Assert.Equal(length, writer.Remaining);
-            NativeSequentialLeaseWriter<string> sequential = writer.BeginSequentialRange(0, length);
-            for (int index = 0; index < length; index++) sequential.Write("initial");
-            sequential.Complete();
+            for (int index = 0; index < length; index++) writer.Write("initial");
             Assert.Equal(0, writer.Remaining);
             for (int index = 0; index < length; index++)
             {

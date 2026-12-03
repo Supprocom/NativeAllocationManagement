@@ -197,7 +197,6 @@ Supprocom.NativeAllocationManagement.NativeLeaseView<T>.NativeLeaseView() -> voi
 Supprocom.NativeAllocationManagement.NativeLeaseView<T>.this[int index].get -> T
 Supprocom.NativeAllocationManagement.NativeLeaseView<T>.this[int index].set -> void
 Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>
-Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.BeginSequentialRange(int start, int length) -> Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>
 Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.Fill(int start, int length, T value) -> void
 Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.Fill(T value) -> void
 Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.InitializeRemaining(Supprocom.NativeAllocationManagement.NativeSpanInitializer<T>! initializer) -> void
@@ -287,16 +286,6 @@ Supprocom.NativeAllocationManagement.NativeRegion.GetStatistics() -> Supprocom.N
 Supprocom.NativeAllocationManagement.NativeRegion.Lease<T>(int length, Supprocom.NativeAllocationManagement.NativeLeaseInitializer<T>! initializer) -> Supprocom.NativeAllocationManagement.Local<T>
 Supprocom.NativeAllocationManagement.NativeRegion.NativeRegion() -> void
 Supprocom.NativeAllocationManagement.NativeRegion.NativeRegion(nuint preAllocateBytes = 0, Supprocom.NativeAllocationManagement.NativeMemoryReturn returnMemoryOnDispose = Supprocom.NativeAllocationManagement.NativeMemoryReturn.Reuse) -> void
-Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>
-Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Complete() -> void
-Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Fill(int length, T value) -> void
-Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Fill(T value) -> void
-Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Length.get -> int
-Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.NativeSequentialLeaseWriter() -> void
-Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.ReadWritten(int index) -> T
-Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Write(scoped System.ReadOnlySpan<T> source) -> void
-Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Write(T value) -> void
-Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.WrittenCount.get -> int
 Supprocom.NativeAllocationManagement.NativeSpanInitializer<T>
 Supprocom.NativeAllocationManagement.NativeSpanReader<T, TResult>
 Supprocom.NativeAllocationManagement.NativeSpanStateProcessor<T, TState, TResult>
