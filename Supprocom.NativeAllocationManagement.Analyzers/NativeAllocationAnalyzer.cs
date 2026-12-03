@@ -3027,6 +3027,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     if (operation.Parent is IInvocationOperation invocation
                         && (IsTransferFactoryInvocation(invocation)
                             || IsBuilderFactoryOperation(invocation)
+                            || operation.Parameter?.Ordinal == 0 && HasMarker(invocation.TargetMethod, "NativeReceiverBorrowAttribute")
                             || GetLifecycleEffect(invocation.TargetMethod, operation.Parameter)
                                 is not LifecycleEffect.None
                             || IsNonRetainingOwnerParameter(
@@ -4976,14 +4977,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             IMethodSymbol declaration = method.OriginalDefinition;
-            // A parameter of the collection's own type parameter (Enqueue(T),
-            // Add(T)) instantiated to NativeTransfer receives it by value. A
-            // method's type parameter and a channel writer keep their rules.
+            // Adds that can neither fail nor drop, and have a consuming out-take.
             return parameter.Ordinal >= 0
                 && parameter.Ordinal < declaration.Parameters.Length
                 && (IsNativeTransfer(declaration.Parameters[parameter.Ordinal].Type)
                     || declaration.Parameters[parameter.Ordinal].Type is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type }
-                        && !string.Equals(method.ContainingType.Name, "ChannelWriter", StringComparison.Ordinal));
+                        && declaration.ContainingType.ToDisplayString() + "." + declaration.Name is
+                            "System.Collections.Concurrent.ConcurrentQueue<T>.Enqueue"
+                            or "System.Collections.Concurrent.ConcurrentStack<T>.Push"
+                            or "System.Collections.Concurrent.ConcurrentBag<T>.Add");
         }
 
         private bool IsProvenBoundedChannelHandoff(
@@ -5194,13 +5196,17 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && (NativeSymbols.Is(argument.Parameter.Type, _symbols.Reservation)
                     || NativeSymbols.Is(argument.Parameter.Type, _symbols.LayoutReservation)));
 
+        private static bool HasMarker(IMethodSymbol method, string name) =>
+            method.GetAttributes().Any(attribute => attribute.AttributeClass is { } type
+                && string.Equals(type.Name, name, StringComparison.Ordinal)
+                && string.Equals(type.ContainingNamespace.ToDisplayString(), "Supprocom.NativeAllocationManagement", StringComparison.Ordinal));
+
         private bool IsTransferFactoryInvocation(IOperation operation) =>
             operation is IInvocationOperation invocation
             && IsNativeTransfer(invocation.Type)
             && (string.Equals(invocation.TargetMethod.Name, "DetachField", StringComparison.Ordinal)
                 && NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.LayoutOwner)
-                || string.Equals(invocation.TargetMethod.Name, "RentTransferable", StringComparison.Ordinal) && string.Equals(invocation.TargetMethod.ContainingType.ToDisplayString()
-, "Supprocom.NativeAllocationManagement.NativeTransferPoolExtensions", StringComparison.Ordinal)
+                || HasMarker(invocation.TargetMethod, "NativeTransferFactoryAttribute")
                 || invocation.TargetMethod.IsStatic
                     && string.Equals(invocation.TargetMethod.Name, "Create", StringComparison.Ordinal)
                     && IsNativeTransfer(invocation.TargetMethod.ContainingType));

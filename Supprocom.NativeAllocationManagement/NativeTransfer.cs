@@ -6,6 +6,8 @@ namespace Supprocom.NativeAllocationManagement;
 public static class NativeTransferPoolExtensions
 {
     /// <summary>Rents an initialized unmanaged range for destructive ownership transfer.</summary>
+    [NativeReceiverBorrow]
+    [NativeTransferFactory]
     public static NativeTransfer<T> RentTransferable<T>(
         this NativeConcurrentPool<T> pool,
         int length,
@@ -29,6 +31,8 @@ public static class NativeTransferPoolExtensions
     /// <param name="pool">The synchronized pool.</param>
     /// <param name="length">The complete initialized element count.</param>
     /// <param name="value">The value written to every element before publication.</param>
+    [NativeReceiverBorrow]
+    [NativeTransferFactory]
     public static NativeTransfer<T> RentTransferable<T>(
         this NativeConcurrentPool<T> pool,
         int length,
@@ -47,6 +51,8 @@ public static class NativeTransferPoolExtensions
     /// <summary>Rents a transferable range without writing its elements.</summary>
     /// <param name="pool">The synchronized pool.</param>
     /// <param name="length">The element count; contents are unspecified until written.</param>
+    [NativeReceiverBorrow]
+    [NativeTransferFactory]
     public static NativeTransfer<T> RentTransferableUninitialized<T>(
         this NativeConcurrentPool<T> pool,
         int length)

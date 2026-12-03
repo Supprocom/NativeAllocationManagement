@@ -8,6 +8,7 @@ public static class NativeConcurrentPoolExtensions
     /// <summary>Gets a <see cref="MemoryPool{T}"/> view of this pool.</summary>
     /// <param name="pool">The pool whose storage the view rents.</param>
     /// <returns>The same view on every call for one pool.</returns>
+    [NativeReceiverBorrow]
     public static MemoryPool<byte> AsMemoryPool(this NativeConcurrentPool<byte> pool)
     {
         ArgumentNullException.ThrowIfNull(pool);
