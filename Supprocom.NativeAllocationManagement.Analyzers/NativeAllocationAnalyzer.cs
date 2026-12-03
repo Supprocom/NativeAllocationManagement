@@ -4976,10 +4976,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             IMethodSymbol declaration = method.OriginalDefinition;
+            // A parameter of the collection's own type parameter (Enqueue(T),
+            // Add(T)) instantiated to NativeTransfer receives it by value. A
+            // method's type parameter and a channel writer keep their rules.
             return parameter.Ordinal >= 0
                 && parameter.Ordinal < declaration.Parameters.Length
-                && IsNativeTransfer(
-                    declaration.Parameters[parameter.Ordinal].Type);
+                && (IsNativeTransfer(declaration.Parameters[parameter.Ordinal].Type)
+                    || declaration.Parameters[parameter.Ordinal].Type is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type }
+                        && !string.Equals(method.ContainingType.Name, "ChannelWriter", StringComparison.Ordinal));
         }
 
         private bool IsProvenBoundedChannelHandoff(
