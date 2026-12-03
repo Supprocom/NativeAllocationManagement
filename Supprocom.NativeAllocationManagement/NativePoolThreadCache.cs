@@ -22,11 +22,6 @@ namespace Supprocom.NativeAllocationManagement;
 // the owner lock; a revoker reads it only after the owner left its window.
 internal sealed class NativePoolThreadCache
 {
-    // Deep enough for a thread that holds several leases at once: a return to a
-    // full free list or a rent from an empty one takes the owner lock. Idle
-    // records belong to the pool either way, and a pool takes other threads'
-    // idle records back before it grows.
-    internal const int FreeCapacity = 16;
     internal const int IdBlockSize = 1024;
 
     internal int Busy;
@@ -60,8 +55,13 @@ internal sealed class NativePoolThreadCache
 
     // The returned records, each still holding its slab, as one word each:
     // the slab's capacity in the high half and the record's slot in the low
-    // half. Only entries below FreeCount are meaningful.
-    internal FreeEntryArray FreeEntries;
+    // half. Only entries below FreeCount are meaningful. A free record stays in
+    // Records, so FreeCount <= RecordCount <= Records.Length and a return never
+    // finds the list full: ReserveRecord grows both arrays together. Idle
+    // records stay with the thread until the next revocation, and a pool takes
+    // other threads' idle records back before it grows. Costs 8 bytes per
+    // Records slot (64 bytes plus the array header at the start).
+    internal long[] FreeEntries = new long[8];
     internal int FreeCount;
 
     // Allocation identities reserved for this thread: NextId through LastId.
@@ -255,12 +255,13 @@ internal sealed class NativePoolThreadCache
         return RecordAt(slot);
     }
 
-    // An entry of FreeEntries. Callers pass an index below FreeCount, which is
-    // never above FreeCapacity: every AddFree is preceded by a FreeCount <
-    // FreeCapacity test (or a spill that makes room).
+    // An entry of FreeEntries. Callers pass an index below FreeCount, or the
+    // index AddFree is about to fill, which is below RecordCount because the
+    // record is in Records and not yet free: always below FreeEntries.Length,
+    // which ReserveRecord keeps equal to Records.Length.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref long FreeAt(int index) =>
-        ref Unsafe.Add(ref Unsafe.As<FreeEntryArray, long>(ref FreeEntries), index);
+        ref Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(FreeEntries), index);
 
     // A free entry's slot is below RecordCount, which is at most Records.Length:
     // AddRecord and RemoveRecord keep every entry's slot a live record's.
@@ -277,23 +278,13 @@ internal sealed class NativePoolThreadCache
         FreeCount = count + 1;
     }
 
-    // Removes the free record that has waited longest from the cache.
-    internal NativeAllocation TakeOldestFree()
-    {
-        int slot = (int)FreeAt(0);
-        int last = --FreeCount;
-        FreeAt(0) = FreeAt(last);
-        NativeAllocation allocation = Records[slot]!;
-        RemoveRecord(allocation);
-        return allocation;
-    }
-
     // Grows the record set before a record joins it, outside any busy window.
     internal void ReserveRecord()
     {
         if (RecordCount == Records.Length)
         {
             Array.Resize(ref Records, Records.Length * 2);
+            Array.Resize(ref FreeEntries, Records.Length);
         }
     }
 
@@ -437,12 +428,6 @@ internal sealed class NativeRemoteReturns
         while (Volatile.Read(ref _gate) != 0
             || Interlocked.CompareExchange(ref _gate, 1, 0) != 0);
     }
-}
-
-[InlineArray(NativePoolThreadCache.FreeCapacity)]
-internal struct FreeEntryArray
-{
-    private long _element;
 }
 
 // The caches of the current thread, indexed by their pool's cache slot, a

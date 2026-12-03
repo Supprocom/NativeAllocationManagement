@@ -849,8 +849,7 @@ internal sealed partial class NativeOwnerKernel
         if (cache.Enter())
         {
             if (ReferenceEquals(allocation.CacheOwner, cache)
-                && allocation.Lifecycle == NativeAllocationLifecycle.Initializing
-                && cache.FreeCount < NativePoolThreadCache.FreeCapacity)
+                && allocation.Lifecycle == NativeAllocationLifecycle.Initializing)
             {
                 allocation.Lifecycle = NativeAllocationLifecycle.Returned;
                 allocation.InitializedLength = 0;
@@ -887,7 +886,7 @@ internal sealed partial class NativeOwnerKernel
         NativeAllocation allocation,
         long allocationId)
     {
-        if (cache.FreeCount < NativePoolThreadCache.FreeCapacity && cache.Enter())
+        if (cache.Enter())
         {
             if (allocation.Id == allocationId
                 && allocation.Lifecycle == NativeAllocationLifecycle.Active
@@ -950,8 +949,8 @@ internal sealed partial class NativeOwnerKernel
     }
 
     // Ends a one-shot rental's operation and returns its record in one busy
-    // window; anything else (a fold during the callback, a full free list)
-    // takes the locked paths an operation exit and a return would.
+    // window; a fold during the callback takes the locked paths an operation
+    // exit and a return would.
     internal void ExitCachedOperationAndReturn(
         NativePoolThreadCache cache,
         NativeAllocation allocation,
@@ -970,20 +969,11 @@ internal sealed partial class NativeOwnerKernel
                 // else can change the id (ids are never reused; the owner is
                 // this thread), and the record's only operation was ours,
                 // ended above. CacheOwner, Id, Lifecycle and the operation
-                // count are therefore known, and a return needs only room.
-                if (cache.FreeCount < NativePoolThreadCache.FreeCapacity)
-                {
-                    cache.DeferReturnedPayload((long)allocation.StorageBytes);
-                    allocation.Lifecycle = NativeAllocationLifecycle.Returned;
-                    cache.AddFree(allocation);
-                    cache.Exit();
-                    return;
-                }
-
-                // Full free list: the locked return spills one.
+                // count are therefore known; the free list always has room.
+                cache.DeferReturnedPayload((long)allocation.StorageBytes);
+                allocation.Lifecycle = NativeAllocationLifecycle.Returned;
+                cache.AddFree(allocation);
                 cache.Exit();
-                NativeGeneration full = allocation.GenerationState;
-                ReturnLease(full, allocation, full.Number, allocationId, "NativeConcurrentPool.Process");
                 return;
             }
 
@@ -1010,11 +1000,6 @@ internal sealed partial class NativeOwnerKernel
     {
         if (allocation.CacheOwner is NativePoolThreadCache cache)
         {
-            if (cache.FreeCount == NativePoolThreadCache.FreeCapacity)
-            {
-                SpillThreadCacheFree(cache);
-            }
-
             if (TryReturnCachedLease(cache, allocation, allocationId))
             {
                 return;
@@ -1519,41 +1504,6 @@ internal sealed partial class NativeOwnerKernel
         while (Volatile.Read(ref cache.FoldEpoch) == epoch)
         {
             spinner.SpinOnce();
-        }
-    }
-
-    // A full free list hands its oldest record to the generation under the lock.
-    private void SpillThreadCacheFree(NativePoolThreadCache cache)
-    {
-        lock (_gate)
-        {
-            NativeGeneration? generation = cache.Generation;
-            if (generation is null)
-            {
-                return;
-            }
-
-            generation.ReusableAllocations.EnsureCapacity(checked(generation.ReusableAllocations.Count + 1));
-            generation.AvailableSlabs.EnsureCapacity(checked(generation.AvailableSlabs.Count + 1));
-            if (!cache.Enter())
-            {
-                return;
-            }
-
-            NativeAllocation? allocation = null;
-            if (cache.FreeCount != 0)
-            {
-                allocation = cache.TakeOldestFree();
-                allocation.CacheOwner = null;
-            }
-
-            cache.Exit();
-            if (allocation is not null)
-            {
-                generation.ReusableAllocations.Add(allocation);
-                generation.AddAvailableSlabOrdered(allocation.Slab!);
-                generation.HotPoolAllocation = null;
-            }
         }
     }
 
