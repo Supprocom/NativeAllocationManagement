@@ -958,8 +958,6 @@ internal sealed partial class NativeOwnerKernel
         long allocationId,
         int epoch)
     {
-        NativeGeneration generation = allocation.GenerationState;
-        long generationNumber = generation.Number;
         if (cache.Enter())
         {
             if (cache.FoldEpoch == epoch)
@@ -982,16 +980,20 @@ internal sealed partial class NativeOwnerKernel
                     return;
                 }
 
+                // Full free list: the locked return spills one.
                 cache.Exit();
-                ReturnLease(generation, allocation, generationNumber, allocationId, "NativeConcurrentPool.Process");
+                NativeGeneration full = allocation.GenerationState;
+                ReturnLease(full, allocation, full.Number, allocationId, "NativeConcurrentPool.Process");
                 return;
             }
 
             cache.Exit();
         }
 
+        // Only the slow ends need the generation and its number.
+        NativeGeneration generation = allocation.GenerationState;
         ExitFoldedOperation(generation, allocation, cache, epoch);
-        ReturnLease(generation, allocation, generationNumber, allocationId, "NativeConcurrentPool.Process");
+        ReturnLease(generation, allocation, generation.Number, allocationId, "NativeConcurrentPool.Process");
     }
 
     // Returns a lease. A cached record goes back into its cache, and a stale
