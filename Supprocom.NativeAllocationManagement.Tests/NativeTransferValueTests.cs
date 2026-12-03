@@ -17,33 +17,24 @@ public sealed class NativeTransferValueTests
         binding = current;
         NativeMemoryBudgetStatistics before = budget.CaptureStatistics();
 
-        // Round 0 warms up tiering and on-stack replacement. Runtime work can still land on
-        // this thread now and then (CI saw 6-7 KB on Linux), so any later round that reads
-        // zero proves the moves themselves allocate nothing; real allocation fails them all.
-        long delta = 0;
-        for (int round = 0; round < 4; round++)
-        {
-            long allocated = GC.GetAllocatedBytesForCurrentThread();
-            for (int move = 0; move < 10_000; move++)
-            {
-                current = NativeTransfer<int>.Move(ref binding);
-                binding = current;
-            }
-
-            delta = GC.GetAllocatedBytesForCurrentThread() - allocated;
-            if (round > 0 && delta == 0)
-            {
-                break;
-            }
-        }
-
-        Assert.Equal(0, delta);
+        // AllocationAssert explains which runtime JIT work, if any, excuses a non-zero round.
+        AllocationAssert.NoManagedAllocation(() => MoveRepeatedly(ref binding, ref current));
         Assert.Same(control, current.ControlForTest);
         Assert.Equal(before.AllocationCount, budget.CaptureStatistics().AllocationCount);
         Assert.Equal(before.CommittedBytes, budget.CaptureStatistics().CommittedBytes);
         Assert.Equal(42, current.Read(static view => view[0]));
         current.Dispose();
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void MoveRepeatedly(ref NativeTransfer<int>? binding, ref NativeTransfer<int> current)
+    {
+        for (int move = 0; move < 10_000; move++)
+        {
+            current = NativeTransfer<int>.Move(ref binding);
+            binding = current;
+        }
     }
 
     [Fact]

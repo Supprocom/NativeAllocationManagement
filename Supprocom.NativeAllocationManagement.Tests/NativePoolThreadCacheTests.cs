@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 // Synchronized pools keep per-thread record caches. These tests race owner
@@ -453,26 +455,18 @@ public sealed class NativePoolThreadCacheTests
     public void CachedRentsProcessesAndReturnsAllocateNothingAfterWarmup()
     {
         using NativeConcurrentPool<int> pool = new();
-        // Round 0 warms up tiering; runtime work can still land on this thread
-        // now and then, so any later round that reads zero proves the path.
-        long delta = 0;
-        for (int round = 0; round < 4; round++)
+        // AllocationAssert explains which runtime JIT work, if any, excuses a non-zero round.
+        AllocationAssert.NoManagedAllocation(() => RentAndProcessRepeatedly(pool));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void RentAndProcessRepeatedly(NativeConcurrentPool<int> pool)
+    {
+        for (int iteration = 0; iteration < 10_000; iteration++)
         {
-            long allocated = GC.GetAllocatedBytesForCurrentThread();
-            for (int iteration = 0; iteration < 10_000; iteration++)
-            {
-                using ConcurrentPooled<int> lease = pool.Rent(16, static writer => writer.Fill(3));
-                _ = lease.Process<int, int, AllEqual>(16, 3);
-            }
-
-            delta = GC.GetAllocatedBytesForCurrentThread() - allocated;
-            if (round > 0 && delta == 0)
-            {
-                break;
-            }
+            using ConcurrentPooled<int> lease = pool.Rent(16, static writer => writer.Fill(3));
+            _ = lease.Process<int, int, AllEqual>(16, 3);
         }
-
-        Assert.Equal(0, delta);
     }
 
     [Fact]
