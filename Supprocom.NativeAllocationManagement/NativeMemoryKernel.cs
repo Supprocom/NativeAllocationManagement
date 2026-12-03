@@ -4372,7 +4372,7 @@ internal sealed partial class NativeOwnerKernel
         ArgumentNullException.ThrowIfNull(initializer);
         if (!scoped
             && length > 0
-            && ThreadCacheEligible
+            && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && FindOwnCache() is NativePoolThreadCache cache
             && cache.Enter())
@@ -4411,7 +4411,7 @@ internal sealed partial class NativeOwnerKernel
         NativeLeaseInitializer<T> initializer,
         bool transferable)
     {
-        if (!scoped && length > 0 && ThreadCacheEligible)
+        if (!scoped && length > 0 && PoolCacheable<T>())
         {
             if (!NativeMemoryTestHooks.FaultInjectionPending)
             {

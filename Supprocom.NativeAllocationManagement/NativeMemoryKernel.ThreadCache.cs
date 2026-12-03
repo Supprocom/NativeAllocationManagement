@@ -512,7 +512,7 @@ internal sealed partial class NativeOwnerKernel
         }
 
         if (length > 0
-            && ThreadCacheEligible
+            && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && FindOwnCache() is NativePoolThreadCache cache
             && cache.Enter())
@@ -538,7 +538,7 @@ internal sealed partial class NativeOwnerKernel
     private NativePoolLease RentTransferableFilled<T>(int length, T value, bool fill)
     {
         if (length > 0
-            && ThreadCacheEligible
+            && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && FindOwnCache() is NativePoolThreadCache cache
             && cache.Enter())
@@ -563,7 +563,7 @@ internal sealed partial class NativeOwnerKernel
     private NativePoolLease RentFilledSlow<T>(int length, T value, bool fill, bool transferable)
     {
         if (length > 0
-            && ThreadCacheEligible
+            && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && NativePoolThreadCaches.Find(Id, _cacheSlot) is NativePoolThreadCache cache)
         {
@@ -638,6 +638,18 @@ internal sealed partial class NativeOwnerKernel
     // A fill this small finishes inside the rent's busy window, so a revoking
     // thread waits at most that long.
     private const nuint InWindowFillBytes = 16 * 1024;
+
+    // A pool's rent may use a thread cache when its element type holds no
+    // references. Only pool rents call this (the kernel is shared with arenas,
+    // which keep ThreadCacheEligible): the pool's element type is T, so the JIT
+    // folds the test into a constant where the field is a load and a branch,
+    // and removes the cached block for reference types.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool PoolCacheable<T>()
+    {
+        System.Diagnostics.Debug.Assert(ThreadCacheEligible == !RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+        return !RuntimeHelpers.IsReferenceOrContainsReferences<T>();
+    }
 
     // The storage size of the pool's element type, which every generic rent
     // here is called with: the kernel was made with the same size, and the
@@ -889,7 +901,7 @@ internal sealed partial class NativeOwnerKernel
         out int epoch)
     {
         if (length > 0
-            && ThreadCacheEligible
+            && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && !NativeMemoryTestHooks.OperationHooksEnabled
             && FindOwnCache() is NativePoolThreadCache found
