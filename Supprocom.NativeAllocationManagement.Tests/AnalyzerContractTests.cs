@@ -150,23 +150,23 @@ public sealed class AnalyzerContractTests
 
     [Fact]
     public async Task UsingOverExistingLeaseReportsTheHiddenCopy() =>
-        Assert.Contains("NAM1002", await SiteIdsAsync("using (lease) // site\n{\n}").ConfigureAwait(false));
+        Assert.Contains("NAM1002", await SiteIdsAsync("using (lease) // site\n{\n}").ConfigureAwait(false), StringComparer.Ordinal);
 
     [Fact]
     public async Task LeaseUseAfterUsingOverExistingLeaseIsReportedAsDisposed() =>
-        Assert.Contains("NAM1004", await SiteIdsAsync("using (lease)\n{\n}\n_ = lease.Capacity; // site").ConfigureAwait(false));
+        Assert.Contains("NAM1004", await SiteIdsAsync("using (lease)\n{\n}\n_ = lease.Capacity; // site").ConfigureAwait(false), StringComparer.Ordinal);
 
     [Fact]
     public async Task IsVarPatternOverLeaseReportsTheCopy() =>
-        Assert.Contains("NAM1002", await SiteIdsAsync("if (lease is var alias) // site\n{\n_ = alias.Length;\n}").ConfigureAwait(false));
+        Assert.Contains("NAM1002", await SiteIdsAsync("if (lease is var alias) // site\n{\n_ = alias.Length;\n}").ConfigureAwait(false), StringComparer.Ordinal);
 
     [Fact]
     public async Task IsPropertyPatternVariableOverLeaseReportsTheCopy() =>
-        Assert.Contains("NAM1002", await SiteIdsAsync("if (lease is { } alias) // site\n{\n_ = alias.Length;\n}").ConfigureAwait(false));
+        Assert.Contains("NAM1002", await SiteIdsAsync("if (lease is { } alias) // site\n{\n_ = alias.Length;\n}").ConfigureAwait(false), StringComparer.Ordinal);
 
     [Fact]
     public async Task SwitchExpressionArmVariableOverLeaseReportsTheCopy() =>
-        Assert.Contains("NAM1002", await SiteIdsAsync("_ = lease switch { var alias => alias.Length }; // site").ConfigureAwait(false));
+        Assert.Contains("NAM1002", await SiteIdsAsync("_ = lease switch { var alias => alias.Length }; // site").ConfigureAwait(false), StringComparer.Ordinal);
 
     [Fact]
     public async Task ReadsAndPatternsOnNonOwnerValuesStaySilent() =>
@@ -179,30 +179,30 @@ public sealed class AnalyzerContractTests
     public async Task NestedPropertyPatternVariableOverLeaseFieldReportsTheCopy() =>
         Assert.Contains("NAM1002", await SiteIdsAsync(
             "Holder holder = new() { Lease = lease };\nif (holder is { Lease: var alias }) // site\n{\n_ = alias.Length;\n}",
-            Holder).ConfigureAwait(false));
+            Holder).ConfigureAwait(false), StringComparer.Ordinal);
 
     [Fact]
     public async Task PositionalPatternVariableOfLeaseReportsTheCopy() =>
         Assert.Contains("NAM1002", await SiteIdsAsync(
             "Holder holder = new() { Lease = lease };\nif (holder is (var alias, _)) // site\n{\n_ = alias.Length;\n}",
-            Holder).ConfigureAwait(false));
+            Holder).ConfigureAwait(false), StringComparer.Ordinal);
 
     [Fact]
     public async Task ListPatternVariableOfLeaseReportsTheCopy() =>
         Assert.Contains("NAM1002", await SiteIdsAsync(
             "if (new Bag() is [var alias]) // site\n{\n_ = alias.Length;\n}",
-            "ref struct Bag { public int Length => 1; public ConcurrentPooled<int> this[int index] => default; }").ConfigureAwait(false));
+            "ref struct Bag { public int Length => 1; public ConcurrentPooled<int> this[int index] => default; }").ConfigureAwait(false), StringComparer.Ordinal);
 
     [Fact]
     public async Task SwitchStatementCaseVariableOverLeaseReportsTheCopy() =>
         Assert.Contains("NAM1002", await SiteIdsAsync(
-            "switch (lease)\n{\ncase var alias when alias.Length > 0: // site\n_ = alias.Length;\nbreak;\n}").ConfigureAwait(false));
+            "switch (lease)\n{\ncase var alias when alias.Length > 0: // site\n_ = alias.Length;\nbreak;\n}").ConfigureAwait(false), StringComparer.Ordinal);
 
     [Fact]
     public async Task FieldCopyOutOfRefStructHoldingLeaseReportsTheCopy() =>
         Assert.Contains("NAM1002", await SiteIdsAsync(
             "Holder holder = new() { Lease = lease };\nvar alias = holder.Lease; // site\n_ = alias.Length;",
-            Holder).ConfigureAwait(false));
+            Holder).ConfigureAwait(false), StringComparer.Ordinal);
 
     [Fact]
     public async Task PropertyAndPositionalPatternsOnNonOwnerValuesStaySilent() =>
