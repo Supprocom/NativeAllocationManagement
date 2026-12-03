@@ -246,7 +246,8 @@ public sealed class NativePoolThreadCacheTests
         Assert.Equal(firstId + 1, large.AllocationIdForComposite);
         small.Dispose();
         large.Dispose();
-        using ConcurrentPooled<int> scoped = pool.LeaseScoped(2, static writer => writer.Fill(3));
+        using NativeConcurrentScope<int> scope = pool.BeginScope();
+        ConcurrentPooled<int> scoped = scope.Lease(2, static writer => writer.Fill(3));
         Assert.Equal(firstId + 2, scoped.AllocationIdForComposite);
 
         NativeOwnerStatistics statistics = pool.GetStatistics();

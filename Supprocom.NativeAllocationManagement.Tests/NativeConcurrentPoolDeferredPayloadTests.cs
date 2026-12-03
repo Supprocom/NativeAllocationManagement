@@ -63,8 +63,9 @@ public sealed class NativeConcurrentPoolDeferredPayloadTests
         pool.Rent(16, 1).Dispose();
         // A scoped lease takes the locked path, which records this thread's
         // cached peak against the generation's payload first.
-        using (ConcurrentPooled<int> scoped = pool.LeaseScoped(2, static writer => writer.Fill(3)))
+        using (NativeConcurrentScope<int> scope = pool.BeginScope())
         {
+            ConcurrentPooled<int> scoped = scope.Lease(2, static writer => writer.Fill(3));
             NativeOwnerStatistics during = pool.GetStatistics();
             Assert.Equal(8, during.InitializedPayloadBytes);
             Assert.Equal(64, during.PeakInitializedPayloadBytes);

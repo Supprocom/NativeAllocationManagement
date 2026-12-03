@@ -444,7 +444,7 @@ public sealed class RuntimeLifecycleTests
                 Assert.Equal(NativeOwnerLifecycle.Unleased, garbageReturnBeforeActivation.CurrentLifecycle);
                 Assert.Throws<NativeAllocationStateException>(pool.ReleaseLeasesToNativeMemory);
                 Assert.Throws<NativeAllocationStateException>(pool.ReleaseLeasesToGarbageCollector);
-                Assert.Throws<NativeAllocationStateException>(pool.RecycleScoped);
+                Assert.Throws<NativeAllocationStateException>(() => _ = pool.BeginScope());
                 Assert.Equal((nuint)0, pool.TrimRetainedMemory());
                 Assert.Equal((nuint)0, pool.TrimRetainedMemoryByBytes(1));
                 Assert.Equal((nuint)0, pool.TrimRetainedMemoryByLeaseSize(1));
@@ -936,12 +936,13 @@ public sealed class RuntimeLifecycleTests
         Assert.Equal(1, initial.SegmentCount);
 
         {
-            scoped ConcurrentPooled<int> lease = pool.LeaseScoped(4, static writer => writer.Fill(default!));
+            using NativeConcurrentScope<int> scope = pool.BeginScope();
+            ConcurrentPooled<int> lease = scope.Lease(4, static writer => writer.Fill(default!));
             NativeOwnerStatistics live = pool.GetStatistics();
             Assert.True(live.RequestedBytes >= 4 * sizeof(int));
             Assert.Equal(initial.RetainedBytes, live.RetainedBytes);
         }
-        pool.RecycleScoped();
+
         NativeOwnerStatistics recycled = pool.GetStatistics();
         Assert.Equal(0, recycled.RequestedBytes);
         Assert.Equal(initial.RetainedBytes, recycled.RetainedBytes);

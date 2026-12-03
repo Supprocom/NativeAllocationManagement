@@ -13,3 +13,10 @@ Supprocom.NativeAllocationManagement.NativeMemoryReturn.Free = 1 -> Supprocom.Na
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Reuse = 0 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
 Supprocom.NativeAllocationManagement.ConcurrentPooledExtensions
 static Supprocom.NativeAllocationManagement.ConcurrentPooledExtensions.AsSpan<T>(this in Supprocom.NativeAllocationManagement.ConcurrentPooled<T> lease) -> System.Span<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.LeaseScoped(int length, Supprocom.NativeAllocationManagement.NativeLeaseInitializer<T>! initializer) -> Supprocom.NativeAllocationManagement.ConcurrentPooled<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.RecycleScoped() -> void
+Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.BeginScope() -> Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>
+Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>
+Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.Dispose() -> void
+Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.Lease(int length, Supprocom.NativeAllocationManagement.NativeLeaseInitializer<T>! initializer) -> Supprocom.NativeAllocationManagement.ConcurrentPooled<T>
+Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.NativeConcurrentScope() -> void

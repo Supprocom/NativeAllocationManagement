@@ -3522,6 +3522,11 @@ internal sealed partial class NativeOwnerKernel
     };
     private const nuint DefaultBumpSegmentBytes = 4096;
     private readonly Lock _gate = new();
+
+    // A pool has at most one open scope: its scoped records share one cleanup set per
+    // generation, so a second scope's recycle would end the first scope's leases.
+    // Read and written under _gate.
+    private bool _scopeOpen;
     private readonly NativeOwnerKind _kind;
     private readonly string _ownerKind;
     private NativeMemoryBudget? _budget;
@@ -4503,7 +4508,7 @@ internal sealed partial class NativeOwnerKernel
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         lock (_gate)
         {
-            NativeGeneration generation = EnsureActiveLocked(scoped ? "LeaseScoped" : "Rent");
+            NativeGeneration generation = EnsureActiveLocked(scoped ? "Lease" : "Rent");
             if (_kind != NativeOwnerKind.Pool)
             {
                 throw CreateStateException("Rent", "This owner does not expose typed pool leases.", 0);
@@ -9022,6 +9027,25 @@ internal sealed partial class NativeOwnerKernel
         }
     }
 
+    internal void BeginScope()
+    {
+        lock (_gate)
+        {
+            NativeGeneration generation = EnsureActiveLocked("BeginScope");
+            if (_scopeOpen)
+            {
+                throw CreateInUseException(
+                    "BeginScope",
+                    generation.Number,
+                    0,
+                    0,
+                    "Another scope of this pool is still open; dispose it first. No scope was started.");
+            }
+
+            _scopeOpen = true;
+        }
+    }
+
     internal void RecycleScoped()
     {
         lock (_gate)
@@ -9032,6 +9056,7 @@ internal sealed partial class NativeOwnerKernel
                 && !generation.FastArenaScopedActive
                 && generation.ScopedTouchedSegments.Count == 0)
             {
+                _scopeOpen = false;
                 return;
             }
 
@@ -9124,6 +9149,7 @@ internal sealed partial class NativeOwnerKernel
                 generation.ScopedTouchedSegments.Clear();
                 generation.ScopeEpoch = nextScopeEpoch;
                 ResetBumpTraversal(generation);
+                _scopeOpen = false;
             }
             finally
             {

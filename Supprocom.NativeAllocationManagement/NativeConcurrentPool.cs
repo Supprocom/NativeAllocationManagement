@@ -255,16 +255,12 @@ public sealed class NativeConcurrentPool<T> : IDisposable
     public ConcurrentPooled<T> RentUninitialized(int length) =>
         new(_kernel.RentFilled(length, default(T)!, fill: System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<T>(), _cacheByBlock), length);
 
-    /// <summary>Initializes one synchronized scoped lease.</summary>
-    public ConcurrentPooled<T> LeaseScoped(
-        int length,
-        NativeLeaseInitializer<T> initializer)
+    /// <summary>Opens the pool's scope; its leases end together when the scope is disposed.</summary>
+    /// <remarks>Use it in a using declaration: <c>using var scope = pool.BeginScope();</c>. The scope and the leases it makes are bound to that variable by the compiler, so they cannot be returned, captured by a lambda or used on another thread. Only one scope per pool is open at a time. While a scope is open, the pool's ReturnMemoryToNativeMemory, ReturnMemoryToGarbageCollector, ReleaseLeasesToNativeMemory, ReleaseLeasesToGarbageCollector and Dispose throw NativeAllocationInUseException. Throws NativeAllocationInUseException when another scope of this pool is open.</remarks>
+    public NativeConcurrentScope<T> BeginScope()
     {
-        NativePoolLease lease = _kernel.RentInitialized(
-            length,
-            scoped: true,
-            initializer);
-        return new ConcurrentPooled<T>(lease, length);
+        _kernel.BeginScope();
+        return new NativeConcurrentScope<T>(_kernel);
     }
 
     /// <summary>Ends the active generation and releases its storage.</summary>
@@ -286,10 +282,6 @@ public sealed class NativeConcurrentPool<T> : IDisposable
     /// <summary>Starts the next synchronized memory generation.</summary>
     public void LeaseFromMemory() =>
         _kernel.LeaseFromMemory();
-
-    /// <summary>Recycles the analyzer-proven scoped lease set.</summary>
-    public void RecycleScoped() =>
-        _kernel.RecycleScoped();
 
     /// <summary>Frees all eligible idle storage.</summary>
     public nuint TrimRetainedMemory() =>

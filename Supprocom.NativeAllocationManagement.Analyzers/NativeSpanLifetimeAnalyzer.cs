@@ -483,6 +483,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         private readonly INamedTypeSymbol? _concurrentPooled;
         private readonly INamedTypeSymbol? _arena;
         private readonly INamedTypeSymbol? _region;
+        private readonly INamedTypeSymbol? _scope;
 
         internal Symbols(Compilation compilation)
         {
@@ -499,6 +500,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             _concurrentPooled = runtime.GetTypeByMetadataName(Namespace + "ConcurrentPooled`1");
             _arena = runtime.GetTypeByMetadataName(Namespace + "NativeArena");
             _region = runtime.GetTypeByMetadataName(Namespace + "NativeRegion");
+            _scope = runtime.GetTypeByMetadataName(Namespace + "NativeConcurrentScope`1");
         }
 
         internal bool IsAvailable => _pooled is not null;
@@ -506,7 +508,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         internal bool IsLease(ITypeSymbol? type) =>
             Is(type, _pooled) || Is(type, _preparedPooled) || Is(type, _arenaLease) || Is(type, _local) || Is(type, _concurrentPooled);
 
-        internal bool IsBumpOwner(ITypeSymbol? type) => Is(type, _arena) || Is(type, _region);
+        internal bool IsBumpOwner(ITypeSymbol? type) => Is(type, _arena) || Is(type, _region) || Is(type, _scope);
 
         // Span may be visible through several reference assemblies; match its definition by name.
         internal static bool IsSpan(ITypeSymbol? type) =>

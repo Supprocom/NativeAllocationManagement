@@ -112,6 +112,34 @@ public sealed class NativeSpanEscapeCompilerTests
         Assert.All(ids, id => Assert.True(ConstraintIds.Contains(id, StringComparer.Ordinal), id));
     }
 
+    // The scope and its leases are bound to the scope variable: a lease cannot be returned, stored in an
+    // outer ref struct or assigned to an out parameter, and the scope cannot be captured by a lambda.
+    [Theory]
+    [InlineData("public static ConcurrentPooled<int> M() { using NativeConcurrentScope<int> scope = Pool.BeginScope(); ConcurrentPooled<int> lease = scope.Lease(4, static w => w.Fill(0)); return lease; }", "CS8352,CS8347,CS8168")]
+    [InlineData("public static ConcurrentPooled<int> M() { using NativeConcurrentScope<int> scope = Pool.BeginScope(); return scope.Lease(4, static w => w.Fill(0)); }", "CS8352,CS8347,CS8168")]
+    [InlineData("public static Span<int> M() { using NativeConcurrentScope<int> scope = Pool.BeginScope(); ConcurrentPooled<int> lease = scope.Lease(4, static w => w.Fill(0)); var s = lease.AsSpan(); return s; }", "CS8352,CS8347,CS8168")]
+    [InlineData("public static void M(out ConcurrentPooled<int> o) { using NativeConcurrentScope<int> scope = Pool.BeginScope(); o = scope.Lease(4, static w => w.Fill(0)); }", "CS8352,CS8347,CS8168")]
+    [InlineData("public static void M() { ConcurrentPooled<int> outer = default; { using NativeConcurrentScope<int> scope = Pool.BeginScope(); outer = scope.Lease(4, static w => w.Fill(0)); } _ = outer.Length; }", "CS8352,CS8347,CS8168")]
+    [InlineData("public static void M() { Span<int> outer = default; { using NativeConcurrentScope<int> scope = Pool.BeginScope(); ConcurrentPooled<int> lease = scope.Lease(4, static w => w.Fill(0)); outer = lease.AsSpan(); } outer[0] = 1; }", "CS8352,CS8347,CS8168")]
+    [InlineData("public static void M(ref Holder h) { using NativeConcurrentScope<int> scope = Pool.BeginScope(); ConcurrentPooled<int> lease = scope.Lease(4, static w => w.Fill(0)); h.S = lease.AsSpan(); }", "CS8352,CS8347,CS8168")]
+    [InlineData("public static void M() { using NativeConcurrentScope<int> scope = Pool.BeginScope(); Action a = () => scope.Dispose(); a(); }", "CS8175")]
+    public void ConcurrentScopeEscapeIsACompileError(string member, string allowedIds)
+    {
+        string[] ids = ErrorIds(member);
+        Assert.NotEmpty(ids);
+        Assert.All(ids, id => Assert.True(allowedIds.Split(',').Contains(id, StringComparer.Ordinal), id));
+    }
+
+    [Theory]
+    [InlineData("public static void M() { using NativeConcurrentScope<int> scope = Pool.BeginScope(); ConcurrentPooled<int> lease = scope.Lease(4, static w => w.Fill(0)); var s = lease.AsSpan(); s[0] = 1; }")]
+    [InlineData("public static void M() { using NativeConcurrentScope<int> scope = Pool.BeginScope(); ConcurrentPooled<int> first = scope.Lease(4, static w => w.Fill(0)); ConcurrentPooled<int> second = scope.Lease(4, static w => w.Fill(1)); first.Clear(); second.Clear(); }")]
+    [InlineData("public static void M() { using (NativeConcurrentScope<int> scope = Pool.BeginScope()) { ConcurrentPooled<int> lease = scope.Lease(4, static w => w.Fill(0)); lease.Dispose(); } }")]
+    public void ConcurrentScopeUseCompiles(string member)
+    {
+        string[] ids = ErrorIds(member);
+        Assert.True(ids.Length == 0, string.Join(",", ids));
+    }
+
     private static string[] ErrorIds(string member) =>
         [.. AnalyzerContractTests.Compile(
             $$"""

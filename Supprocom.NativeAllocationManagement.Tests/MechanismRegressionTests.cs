@@ -74,9 +74,12 @@ public sealed class MechanismRegressionTests
         NativeConcurrentArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         try
         {
-            scoped ConcurrentPooled<string> pooled = pool.LeaseScoped(1, static writer => writer.Fill(default!));
-            pooled.Access(__namIndexedView => __namIndexedView[0] = "pool scoped");
-            pool.RecycleScoped();
+            using (NativeConcurrentScope<string> scope = pool.BeginScope())
+            {
+                ConcurrentPooled<string> pooled = scope.Lease(1, static writer => writer.Fill(default!));
+                pooled.Access(__namIndexedView => __namIndexedView[0] = "pool scoped");
+            }
+
             Assert.Equal(0, pool.CurrentReferenceRootCountForTest);
             ConcurrentPooled<string> pooledReuse = pool.Rent(1, static writer => writer.Fill(default!));
             Assert.Null(pooledReuse.Read(__namIndexedView => __namIndexedView[0]));
@@ -103,21 +106,22 @@ public sealed class MechanismRegressionTests
         NativeConcurrentPool<int> pool = new(preLease: 4, returnMemoryOnDispose: NativeMemoryReturn.Free);
         try
         {
-            ConcurrentPooled<int> staleFirst = pool.LeaseScoped(4, static writer => writer.Fill(default!));
-            ConcurrentPooled<int> staleSecond = pool.LeaseScoped(4, static writer => writer.Fill(default!));
+            NativeConcurrentScope<int> scope = pool.BeginScope();
+            ConcurrentPooled<int> staleFirst = scope.Lease(4, static writer => writer.Fill(default!));
+            ConcurrentPooled<int> staleSecond = scope.Lease(4, static writer => writer.Fill(default!));
             staleFirst.Access(__namIndexedView => __namIndexedView[0] = 17);
             staleSecond.Access(__namIndexedView => __namIndexedView[0] = 23);
             long[] ordinalsBeforeRecycle = pool.CurrentSegmentOrdinalsForTest;
 
             Assert.Equal(2, pool.CurrentAllocationRecordCountForTest);
-            pool.RecycleScoped();
+            scope.Dispose();
             Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
             Assert.Equal(0, pool.CurrentReferenceRootCountForTest);
 
             try
             {
                 _ = staleFirst.Read(__namIndexedView => __namIndexedView[0]);
-                Assert.Fail("A scoped handle must be stale after RecycleScoped.");
+                Assert.Fail("A scoped handle must be stale after its scope is disposed.");
             }
             catch (NativeAllocationException)
             {
@@ -248,18 +252,28 @@ public sealed class MechanismRegressionTests
         NativeConcurrentPool<string> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         try
         {
-            scoped ConcurrentPooled<string> lease = pool.LeaseScoped(1, static writer => writer.Fill(default!));
+            NativeConcurrentScope<string> scope = pool.BeginScope();
+            ConcurrentPooled<string> lease = scope.Lease(1, static writer => writer.Fill(default!));
             lease.Access(__namIndexedView => __namIndexedView[0] = "before epoch overflow");
             pool.SetScopeEpochForTest(long.MaxValue);
 
-            Assert.Throws<OverflowException>(() => pool.RecycleScoped());
+            // A ref struct scope cannot be captured by Assert.Throws.
+            try
+            {
+                scope.Dispose();
+                Assert.Fail("The scope epoch overflow must be refused.");
+            }
+            catch (OverflowException)
+            {
+            }
+
             Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
             Assert.Equal(long.MaxValue, pool.CurrentScopeEpochForTest);
             Assert.Equal(1, pool.CurrentReferenceRootCountForTest);
             Assert.Equal("before epoch overflow", lease.Read(__namIndexedView => __namIndexedView[0]));
 
             pool.SetScopeEpochForTest(0);
-            pool.RecycleScoped();
+            scope.Dispose();
             Assert.Equal(0, pool.CurrentReferenceRootCountForTest);
         }
         finally
@@ -351,13 +365,22 @@ public sealed class MechanismRegressionTests
             Assert.Equal(41, returned.Read(__namIndexedView => __namIndexedView[0]));
             returnPool.ReturnMemoryToNativeMemory();
 
-            scoped ConcurrentPooled<int> scoped = scopedPool.LeaseScoped(1, static writer => writer.Fill(default!));
+            NativeConcurrentScope<int> scope = scopedPool.BeginScope();
+            ConcurrentPooled<int> scoped = scope.Lease(1, static writer => writer.Fill(default!));
             scoped.Access(__namIndexedView => __namIndexedView[0] = 73);
             NativeMemoryTestHooks.FailAtCommitBoundary(1);
-            Assert.Throws<InvalidOperationException>(() => scopedPool.RecycleScoped());
+            try
+            {
+                scope.Dispose();
+                Assert.Fail("The commit boundary failure must be reported.");
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
             Assert.Equal(NativeOwnerLifecycle.Active, scopedPool.CurrentLifecycle);
             Assert.Equal(73, scoped.Read(__namIndexedView => __namIndexedView[0]));
-            scopedPool.RecycleScoped();
+            scope.Dispose();
         }
         finally
         {

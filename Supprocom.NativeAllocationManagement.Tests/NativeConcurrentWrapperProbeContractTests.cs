@@ -180,11 +180,12 @@ public sealed class NativeConcurrentWrapperProbeContractTests
         long generation = pool.GenerationCounterForTest;
         Assert.Equal(0, generation);
         Assert.Equal(0, pool.CurrentScopeEpochForTest);
-        scoped ConcurrentPooled<int> scopedLease = pool.LeaseScoped(1, static writer => writer.Write(23));
-        long scope = pool.CurrentScopeEpochForTest;
-        Assert.Equal(0, scope);
-        pool.RecycleScoped();
-        Assert.True(pool.CurrentScopeEpochForTest > scope);
+        NativeConcurrentScope<int> scope = pool.BeginScope();
+        ConcurrentPooled<int> scopedLease = scope.Lease(1, static writer => writer.Write(23));
+        long scopeEpoch = pool.CurrentScopeEpochForTest;
+        Assert.Equal(0, scopeEpoch);
+        scope.Dispose();
+        Assert.True(pool.CurrentScopeEpochForTest > scopeEpoch);
         Assert.Equal(generation, pool.GenerationCounterForTest);
         VerifyReturned(scopedLease);
         pool.ReturnMemoryToNativeMemory();

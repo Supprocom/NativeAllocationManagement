@@ -39,18 +39,21 @@ public sealed class NativeOwnerDiagnosticSnapshotTests
         Assert.Equal(0, reserved.ReferenceRoots);
 
         ConcurrentPooled<string> ordinary = pool.Rent(2, static writer => writer.Fill("ordinary"));
-        ConcurrentPooled<string> scoped = pool.LeaseScoped(3, static writer => writer.Fill("scoped"));
-        Assert.Equal("scoped", scoped.Read(static view => view[0]));
-        NativeOwnerDiagnosticSnapshot live = pool.CaptureDiagnosticSnapshot();
-        Assert.Equal(2, live.ActiveRecords);
-        Assert.Equal(1, live.ScopedRecords);
-        Assert.Equal(5, live.ReferenceRoots);
-        Assert.Equal(2, live.RetainedSegmentCount);
-        Assert.Equal(0, live.AvailableSegmentCount);
-        Assert.Equal(NativeMemoryTestHooks.CurrentMetricsEpoch, live.MetricsEpoch);
-        Assert.Equal(pool.GetStatistics().RetiredBytes, live.RetiredBytes);
+        NativeOwnerDiagnosticSnapshot live;
+        {
+            using NativeConcurrentScope<string> scope = pool.BeginScope();
+            ConcurrentPooled<string> scoped = scope.Lease(3, static writer => writer.Fill("scoped"));
+            Assert.Equal("scoped", scoped.Read(static view => view[0]));
+            live = pool.CaptureDiagnosticSnapshot();
+            Assert.Equal(2, live.ActiveRecords);
+            Assert.Equal(1, live.ScopedRecords);
+            Assert.Equal(5, live.ReferenceRoots);
+            Assert.Equal(2, live.RetainedSegmentCount);
+            Assert.Equal(0, live.AvailableSegmentCount);
+            Assert.Equal(NativeMemoryTestHooks.CurrentMetricsEpoch, live.MetricsEpoch);
+            Assert.Equal(pool.GetStatistics().RetiredBytes, live.RetiredBytes);
+        }
 
-        pool.RecycleScoped();
         NativeOwnerDiagnosticSnapshot recycled = pool.CaptureDiagnosticSnapshot();
         Assert.True(recycled.ScopeEpoch > live.ScopeEpoch);
         Assert.Equal(live.Generation, recycled.Generation);

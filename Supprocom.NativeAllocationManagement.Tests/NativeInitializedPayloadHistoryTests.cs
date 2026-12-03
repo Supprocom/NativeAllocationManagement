@@ -194,15 +194,16 @@ public sealed class NativeInitializedPayloadHistoryTests
             });
         });
         using ConcurrentPooled<int> ordinary = pool.Rent(4, static writer => writer.Fill(42));
-        using ConcurrentPooled<int> scoped = pool.LeaseScoped(6, writer =>
+        using (NativeConcurrentScope<int> scope = pool.BeginScope())
         {
-            writer.Fill(17);
-            AssertDemand(pool.CaptureDiagnosticSnapshot(), 16, 16);
-        });
-        AssertDemand(pool.GetStatistics(), 40, 40);
-        pool.RecycleScoped();
-        AssertDemand(pool.GetStatistics(), 16, 40);
-        scoped.Dispose();
+            ConcurrentPooled<int> scoped = scope.Lease(6, writer =>
+            {
+                writer.Fill(17);
+                AssertDemand(pool.CaptureDiagnosticSnapshot(), 16, 16);
+            });
+            AssertDemand(pool.GetStatistics(), 40, 40);
+        }
+
         AssertDemand(pool.GetStatistics(), 16, 40);
         ordinary.Dispose();
         ordinary.Dispose();
