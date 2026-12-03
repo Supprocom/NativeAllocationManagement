@@ -39,6 +39,9 @@ public sealed partial class NativeMemoryBudget
     private long _acquiredBackingBytes;
     private long _replacementBackingBytes;
     private bool _historyOverflowed;
+    private readonly object _waitGate = new();
+    private int _waiters;
+    private long _releaseVersion;
 
     /// <summary>Creates a shared domain with an immutable native extent limit.</summary>
     /// <param name="capacityBytes">The maximum admitted NAM-requested extent in bytes.</param>
@@ -173,6 +176,23 @@ public sealed partial class NativeMemoryBudget
         }
     }
 
+    // Reserves more bytes for an admission already made, without refusal history.
+    internal bool TryReserveExtra(nuint byteLength)
+    {
+        long bytes = checked((long)byteLength);
+        lock (_gate)
+        {
+            if (bytes > CapacityBytes - _committedBytes - _reservedBytes)
+            {
+                return false;
+            }
+
+            _reservedBytes += bytes;
+            _peakAdmittedBytes = Math.Max(_peakAdmittedBytes, _committedBytes + _reservedBytes);
+            return true;
+        }
+    }
+
     internal void Commit(nuint byteLength, long ownerId = 0,
         NativeMemoryTraceKind traceKind = NativeMemoryTraceKind.Allocated, long allocationOrdinal = 0)
     {
@@ -242,6 +262,8 @@ public sealed partial class NativeMemoryBudget
             IncrementHistory(ref _failedAllocationCount);
             RecordTrace(NativeMemoryTraceKind.AcquisitionFailed, ownerId, byteLength);
         }
+
+        SignalWaiters();
     }
 
     internal void Release(nuint byteLength, long ownerId = 0,
@@ -264,6 +286,26 @@ public sealed partial class NativeMemoryBudget
             _activeAllocationCount--;
             IncrementHistory(ref _freeCount);
             RecordTrace(traceKind, ownerId, byteLength, allocationOrdinal: allocationOrdinal);
+        }
+
+        SignalWaiters();
+    }
+
+    // Wakes the waiting reservers after capacity came back. A waiter registers
+    // in _waiters before it tries and reads _releaseVersion before that, so
+    // it either sees this change on its try or sees the version move before
+    // it waits. The full-fence read orders the capacity change before it.
+    private void SignalWaiters()
+    {
+        if (Interlocked.CompareExchange(ref _waiters, 0, 0) == 0)
+        {
+            return;
+        }
+
+        Interlocked.Increment(ref _releaseVersion);
+        lock (_waitGate)
+        {
+            Monitor.PulseAll(_waitGate);
         }
     }
 

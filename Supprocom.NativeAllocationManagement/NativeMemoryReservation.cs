@@ -242,7 +242,8 @@ internal class NativeMemoryReservationControl<T> : NativeTransferControl<T> wher
         try
         {
             acquired = NativeBlockAllocator.Allocate(RequiredBytes,
-                nameof(NativeMemoryReservation<T>), "NativeMemoryReservation.PrepareBacking", ownerId: Id);
+                nameof(NativeMemoryReservation<T>), "NativeMemoryReservation.PrepareBacking", ownerId: Id,
+                reuseExact: true);
             NativeBlock committed = Budget.CommitApplicationBacking(acquired, RequiredBytes, Id);
             InstallOwnedBlock(committed);
             _backingPrepared = true;

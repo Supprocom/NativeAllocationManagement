@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
@@ -38,11 +39,68 @@ public sealed partial class NativeMemoryBudget
         out NativeMemoryAdmissionExhaustionReason reason) where T : unmanaged
         => TryReserveCore(length, layout: null, out reservation, out reason);
 
+    /// <summary>Admits a reservation as <c>TryReserve</c> does, waiting up to the timeout for released capacity.</summary>
+    /// <remarks>Cancellation throws <see cref="OperationCanceledException"/>; a timeout returns false with the capacity reason.</remarks>
+    /// <typeparam name="T">The unmanaged payload element type.</typeparam>
+    /// <param name="length">The exact eventual initialized element count.</param>
+    /// <param name="timeout">The longest wait; <see cref="Timeout.InfiniteTimeSpan"/> waits without limit.</param>
+    /// <param name="cancellationToken">Ends the wait.</param>
+    /// <param name="reservation">The sole producer permission on success; null on timeout.</param>
+    /// <param name="reason">The outcome of the last attempt.</param>
+    public bool TryReserve<T>(int length, TimeSpan timeout, CancellationToken cancellationToken,
+        [NotNullWhen(true)] out NativeMemoryReservation<T>? reservation,
+        out NativeMemoryAdmissionExhaustionReason reason) where T : unmanaged
+    {
+        long timeoutMilliseconds = (long)timeout.TotalMilliseconds;
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeoutMilliseconds, -1L);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(timeoutMilliseconds, int.MaxValue);
+        long started = Stopwatch.GetTimestamp();
+        Interlocked.Increment(ref _waiters);
+        try
+        {
+            using CancellationTokenRegistration registration = cancellationToken.Register(
+                static budget => ((NativeMemoryBudget)budget!).SignalWaiters(), this);
+            while (true)
+            {
+                long seen = Volatile.Read(ref _releaseVersion);
+                cancellationToken.ThrowIfCancellationRequested();
+                int remaining = timeoutMilliseconds < 0 ? -1
+                    : (int)Math.Max(0, timeoutMilliseconds - (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                if (NativeKeptStorage.MayHoldAny)
+                {
+                    NativeEndedThreads.ReleaseKeptFor(this);
+                }
+
+                if (TryReserveCore(length, layout: null, out reservation, out reason, countRejection: remaining == 0))
+                {
+                    return true;
+                }
+
+                if (remaining == 0)
+                {
+                    return false;
+                }
+
+                lock (_waitGate)
+                {
+                    if (Volatile.Read(ref _releaseVersion) == seen)
+                    {
+                        Monitor.Wait(_waitGate, remaining);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _waiters);
+        }
+    }
+
     internal bool TryReserveLayout(NativeLayout layout, [NotNullWhen(true)] out NativeMemoryReservation<byte>? reservation,
         out NativeMemoryAdmissionExhaustionReason reason) => TryReserveCore(layout.BackingBytes, layout, out reservation, out reason);
 
     private bool TryReserveCore<T>(int length, NativeLayout? layout, [NotNullWhen(true)] out NativeMemoryReservation<T>? reservation,
-        out NativeMemoryAdmissionExhaustionReason reason) where T : unmanaged
+        out NativeMemoryAdmissionExhaustionReason reason, bool countRejection = true) where T : unmanaged
     {
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         nuint byteLength = checked((nuint)length * (nuint)Unsafe.SizeOf<T>());
@@ -51,9 +109,13 @@ public sealed partial class NativeMemoryBudget
         {
             if (bytes > CapacityBytes - _committedBytes - _reservedBytes)
             {
-                IncrementHistory(ref _applicationRejectedCount);
-                IncrementHistory(ref _rejectedAllocationCount);
-                RecordTrace(NativeMemoryTraceKind.Rejected, 0, byteLength);
+                if (countRejection)
+                {
+                    IncrementHistory(ref _applicationRejectedCount);
+                    IncrementHistory(ref _rejectedAllocationCount);
+                    RecordTrace(NativeMemoryTraceKind.Rejected, 0, byteLength);
+                }
+
                 reservation = null;
                 reason = NativeMemoryAdmissionExhaustionReason.NativeByteCapacity;
                 return false;
@@ -225,7 +287,7 @@ public sealed partial class NativeMemoryBudget
                 // The existing domain gate is reentrant. Physical free, its
                 // ordinary charge release, and reservation gauges are observed
                 // as one domain transition, not an invented second free.
-                NativeBlockAllocator.Free(block);
+                NativeBlockAllocator.FreeOrKeep(block);
                 ledger.PreparedBytes -= bytes;
             }
             else
@@ -235,6 +297,7 @@ public sealed partial class NativeMemoryBudget
                 ledger.PendingBytes -= bytes;
             }
             ledger.Outstanding--;
+            SignalWaiters();
             if (outcome == NativeMemoryReservationOutcome.Abandoned) IncrementHistory(ref ledger.Abandoned);
             else if (outcome == NativeMemoryReservationOutcome.Cancelled) IncrementHistory(ref ledger.Cancelled);
             NativeMemoryTraceKind kind = outcome switch

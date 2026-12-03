@@ -82,7 +82,43 @@ internal static unsafe class NativeLargeBlocks
     // A kept block of at least byteLength bytes and at most twice that, from
     // the current measurement epoch, or null. It is still counted as
     // outstanding in its epoch: the taker records no allocation.
-    internal static void* TryTake(nuint byteLength, out nuint blockBytes, out long metricsEpoch)
+    internal static void* TryTake(nuint byteLength, out nuint blockBytes, out long metricsEpoch) =>
+        TryTake(byteLength, byteLength, out blockBytes, out metricsEpoch);
+
+    // For a budgeted owner that has reserved byteLength: the block's extra
+    // bytes are reserved too, or it stays kept. A budget that traces takes
+    // nothing. Reservations take only blocks of exactly their length
+    // (extraBytes 0), as their charge is fixed.
+    internal static void* TryTake(
+        nuint byteLength, nuint extraBytes, NativeMemoryBudget? budget, long ownerId,
+        out nuint blockBytes, out long metricsEpoch)
+    {
+        void* block = budget?.TraceEnabled == true
+            ? null
+            : TryTake(byteLength, extraBytes, out blockBytes, out metricsEpoch);
+        if (block == null)
+        {
+            blockBytes = 0;
+            metricsEpoch = 0;
+            return null;
+        }
+
+        if (budget is null || budget.TryReserveExtra(blockBytes - byteLength))
+        {
+            return block;
+        }
+
+        if (!TryKeep(block, blockBytes, metricsEpoch))
+        {
+            NativeMemory.AlignedFree(block);
+            NativeMemoryAccounting.RecordFree(blockBytes, detached: false, metricsEpoch);
+        }
+
+        blockBytes = 0;
+        return null;
+    }
+
+    private static void* TryTake(nuint byteLength, nuint extraBytes, out nuint blockBytes, out long metricsEpoch)
     {
         blockBytes = 0;
         metricsEpoch = 0;
@@ -101,7 +137,7 @@ internal static unsafe class NativeLargeBlocks
             {
                 ref Entry entry = ref s_entries[index];
                 if (entry.Bytes >= byteLength
-                    && entry.Bytes - byteLength <= byteLength
+                    && entry.Bytes - byteLength <= extraBytes
                     && entry.MetricsEpoch == currentEpoch
                     && (best < 0 || entry.Bytes < s_entries[best].Bytes))
                 {
@@ -155,6 +191,22 @@ internal static unsafe class NativeLargeBlocks
         }
 
         Free(evicted[..evictedCount]);
+        return true;
+    }
+
+    // As above for an owner's block. A budgeted block leaves its budget as it
+    // is kept, so a kept block is charged to no budget and the taker reserves
+    // and commits afresh; a budget that traces keeps nothing.
+    internal static bool TryKeep(
+        void* block, nuint blockBytes, long metricsEpoch,
+        NativeMemoryBudget? budget, long ownerId, long allocationOrdinal)
+    {
+        if (budget?.TraceEnabled == true || !TryKeep(block, blockBytes, metricsEpoch))
+        {
+            return false;
+        }
+
+        budget?.Release(blockBytes, ownerId, allocationOrdinal: allocationOrdinal);
         return true;
     }
 
