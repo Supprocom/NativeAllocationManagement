@@ -204,7 +204,7 @@ public sealed class NativeBuilder<T> : IDisposable
         AppendChecked(value, cancellationToken);
     }
 
-    private void AppendChecked(
+    private unsafe void AppendChecked(
         T value,
         CancellationToken cancellationToken)
     {
@@ -212,8 +212,8 @@ public sealed class NativeBuilder<T> : IDisposable
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            AppendDirect(value, _count);
-            _count++;
+            EnsureCapacity(checked(_count + 1));
+            ((T*)_block.Pointer)[_count++] = value;
             cancellationToken.ThrowIfCancellationRequested();
         }
         catch (Exception failure)
@@ -251,7 +251,7 @@ public sealed class NativeBuilder<T> : IDisposable
         AppendChecked(source, cancellationToken);
     }
 
-    private void AppendChecked(
+    private unsafe void AppendChecked(
         scoped ReadOnlySpan<T> source,
         CancellationToken cancellationToken)
     {
@@ -260,7 +260,10 @@ public sealed class NativeBuilder<T> : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             int required = checked(_count + source.Length);
-            AppendDirect(source, _count, required);
+            EnsureCapacity(required);
+            Span<T> copyTarget = new((T*)_block.Pointer + _count, source.Length);
+            source.CopyTo(copyTarget);
+            NativeMemoryAccounting.RecordCopiedRange(source, copyTarget);
             _count = required;
             cancellationToken.ThrowIfCancellationRequested();
         }
@@ -608,8 +611,11 @@ public sealed class NativeBuilder<T> : IDisposable
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            NativeTransfer<T> transfer =
-                CompleteDirect(_count);
+            NativeTransfer<T> transfer = _control.Publish(
+                _block.Value,
+                _count,
+                _capacity);
+            _block.Clear();
             Volatile.Write(ref _state, Completed);
             return transfer;
         }
@@ -704,7 +710,7 @@ public sealed class NativeBuilder<T> : IDisposable
             additionalCount);
     }
 
-    private void WriteCore(
+    private unsafe void WriteCore(
         int maximumAdditionalCount,
         NativeBuilderWriteAction<T> action,
         CancellationToken cancellationToken)
@@ -717,10 +723,8 @@ public sealed class NativeBuilder<T> : IDisposable
 
         int required = checked(
             _count + maximumAdditionalCount);
-        Span<T> values = PrepareWriteDirect(
-            _count,
-            required,
-            maximumAdditionalCount);
+        EnsureCapacity(required);
+        Span<T> values = new((T*)_block.Pointer + _count, maximumAdditionalCount);
         if (canCancel)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -910,45 +914,6 @@ public sealed class NativeBuilder<T> : IDisposable
 
         throw new InvalidOperationException(
             $"NativeBuilder.{operation} cannot run during a lifetime transition.");
-    }
-
-    private unsafe void AppendDirect(T value, int index)
-    {
-        int required = checked(index + 1);
-        EnsureCapacity(required);
-        new Span<T>((void*)_block.Pointer, _capacity)[index] = value;
-    }
-
-    private unsafe void AppendDirect(
-        scoped ReadOnlySpan<T> source,
-        int start,
-        int required)
-    {
-        EnsureCapacity(required);
-        Span<T> copyTarget = new Span<T>((void*)_block.Pointer, _capacity)
-            .Slice(start, source.Length);
-        source.CopyTo(copyTarget);
-        NativeMemoryAccounting.RecordCopiedRange(source, copyTarget);
-    }
-
-    private unsafe Span<T> PrepareWriteDirect(
-        int start,
-        int required,
-        int maximumAdditionalCount)
-    {
-        EnsureCapacity(required);
-        return new Span<T>((void*)_block.Pointer, _capacity)
-            .Slice(start, maximumAdditionalCount);
-    }
-
-    private NativeTransfer<T> CompleteDirect(int length)
-    {
-        NativeTransfer<T> transfer = _control.Publish(
-            _block.Value,
-            length,
-            _capacity);
-        _block.Clear();
-        return transfer;
     }
 
     private void EnsureCapacity(int required)
