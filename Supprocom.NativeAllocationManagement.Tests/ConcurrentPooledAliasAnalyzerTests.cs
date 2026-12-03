@@ -169,7 +169,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
 
     [Fact]
     public Task CapacityAfterUsingVarScopeIsReported() => AssertSiteErrorAsync(
-        Run("{\nusing var scoped = lease;\n}\n_ = lease.Capacity; // site", dispose: false),
+        Run("{\nusing var inner = lease;\n}\n_ = lease.Capacity; // site", dispose: false),
         null);
 
     // The using-declared variable itself is out of scope after its block.
