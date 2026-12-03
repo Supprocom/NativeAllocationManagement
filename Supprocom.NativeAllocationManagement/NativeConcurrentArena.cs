@@ -352,9 +352,14 @@ public readonly ref struct ConcurrentArenaLease<T>
 
     internal long GenerationForComposite => _generation;
 
+    // A region lease carries the id it was published with, so a record that was
+    // banked and rented again in this generation no longer matches. A fast
+    // arena lease has no record: its materialized record is current by construction.
     internal long AllocationIdForComposite =>
-        GetAllocationState(
-            "NativeLeaseOperations.Access").Id;
+        _allocationState is not null
+            ? _payload
+            : GetAllocationState(
+                "NativeLeaseOperations.Access").Id;
 
     internal NativeGeneration GenerationStateForComposite =>
         GetGenerationState("NativeLeaseOperations.Access");
@@ -731,7 +736,7 @@ public readonly ref struct ConcurrentArenaLease<T>
             GetGenerationState(operation),
             allocation,
             _generation,
-            allocation.Id,
+            AllocationIdForComposite,
             operation);
     }
 
