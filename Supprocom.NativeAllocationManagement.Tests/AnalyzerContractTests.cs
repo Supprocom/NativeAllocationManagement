@@ -184,6 +184,14 @@ public sealed class AnalyzerContractTests
             + "return n switch { > 0 and var len => len, _ => 0 };\n}",
             allLines: true));
 
+    // Discriminates the earlier NAM1003: patterns on non-owner values in the lease's own method, every switch
+    // exhaustive (no implicit throw path). A NAM1003 here would be an analyzer false positive, not a test bug.
+    [Fact]
+    public async Task PatternsOnNonOwnerValuesBesideALeaseStaySilent() =>
+        Assert.Empty(await SiteIdsAsync(
+            "int n = lease.Length;\nif (n is var m && n is { } k)\n{\n_ = m + k;\n}\n_ = n switch { > 0 and var len => len, _ => 0 };",
+            allLines: true));
+
     [Fact]
     public async Task NestedPropertyPatternVariableOverLeaseFieldReportsTheCopy() =>
         Assert.Contains("NAM1002", await SiteIdsAsync(
