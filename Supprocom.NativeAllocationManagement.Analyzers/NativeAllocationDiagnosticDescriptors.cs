@@ -35,6 +35,12 @@ internal static class NativeAllocationDiagnosticDescriptors
         "Region construction must be lexical",
         "NativeRegion '{0}' must be the direct resource of a using statement or using declaration. A region is a non-transferable lexical allocation boundary.");
 
+    // Same rule as RegionMustBeUsing, worded for NativeConcurrentScope.
+    internal static readonly DiagnosticDescriptor ScopeMustBeUsing = Create(
+        "NAM1006",
+        "Scope construction must be lexical",
+        "NativeConcurrentScope '{0}' must be the direct resource of a using statement or using declaration. A scope is a non-transferable lexical lifetime for its leases.");
+
     internal static readonly DiagnosticDescriptor GenerationReturnLiveValue = Create(
         "NAM1007",
         "Native return has live generation state",
@@ -212,6 +218,7 @@ internal static class NativeAllocationDiagnosticDescriptors
         ReturnedHandle,
         ScopedLifecycle,
         RegionMustBeUsing,
+        ScopeMustBeUsing,
         GenerationReturnLiveValue,
         InvalidLifecycle,
         AcrossAsync,

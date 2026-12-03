@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 
 namespace Supprocom.NativeAllocationManagement;
 
-/// <summary>Extension members of ConcurrentPooled.</summary>
+/// <summary>Extension methods for ConcurrentPooled&lt;T&gt;.</summary>
 public static class ConcurrentPooledExtensions
 {
     /// <summary>Returns the logical range for direct use after one lease check.</summary>

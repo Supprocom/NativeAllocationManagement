@@ -667,7 +667,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 SyntaxNode syntax = parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_context.CancellationToken)
                     ?? method.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_context.CancellationToken)
                     ?? throw new InvalidOperationException("The NativeRegion parameter has no source declaration.");
-                Report(NativeAllocationDiagnosticDescriptors.RegionMustBeUsing, syntax, parameter.Name);
+                Report(LexicalDescriptor(parameter.Type), syntax, parameter.Name);
             }
         }
 
@@ -5520,7 +5520,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 if (isRegion)
                 {
                     Report(
-                        NativeAllocationDiagnosticDescriptors.RegionMustBeUsing,
+                        LexicalDescriptor(operation.Type),
                         operation.Syntax,
                         "the temporary owner");
                 }
@@ -5563,12 +5563,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (isRegion && !isUsing)
             {
-                Report(NativeAllocationDiagnosticDescriptors.RegionMustBeUsing, operation.Syntax, target.Symbol.Name);
+                Report(LexicalDescriptor(operation.Type), operation.Syntax, target.Symbol.Name);
             }
 
             if (isRegion && target.Symbol is IFieldSymbol)
             {
-                Report(NativeAllocationDiagnosticDescriptors.RegionMustBeUsing, operation.Syntax, target.Symbol.Name);
+                Report(LexicalDescriptor(operation.Type), operation.Syntax, target.Symbol.Name);
             }
 
             if (requiresDeterministicReturn
@@ -8168,6 +8168,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             return NativeSymbols.Is(type, _symbols.Region)
                 || NativeSymbols.Is(type, _symbols.ConcurrentScope);
         }
+
+        // Same NAM1006 rule; a scope gets its own wording.
+        private DiagnosticDescriptor LexicalDescriptor(ITypeSymbol? type) =>
+            NativeSymbols.Is(type, _symbols.ConcurrentScope)
+                ? NativeAllocationDiagnosticDescriptors.ScopeMustBeUsing
+                : NativeAllocationDiagnosticDescriptors.RegionMustBeUsing;
 
         private bool IsNativeArena(ITypeSymbol? type)
         {
