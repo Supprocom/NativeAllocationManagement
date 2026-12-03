@@ -111,8 +111,8 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
     [Fact]
     public Task ReturnIsReported() => AssertSiteErrorAsync(
         Run(
-            "_ = Make();",
-            "static ConcurrentPooled<int> Make() // site\n{\nNativeConcurrentPool<int> p = new();\nConcurrentPooled<int> l = p.Rent(4, 0);\nreturn l;\n}"),
+            "_ = Make(); // site: NAM1013 for the escaped lease; NAM1003 also fires on 'l' inside Make",
+            "static ConcurrentPooled<int> Make()\n{\nNativeConcurrentPool<int> p = new();\nConcurrentPooled<int> l = p.Rent(4, 0);\nreturn l;\n}"),
         "NAM1013");
 
     [Fact]
