@@ -149,104 +149,101 @@ public sealed class AnalyzerContractTests
     }
 
     [Fact]
-    public async Task UsingOverExistingLeaseReportsTheHiddenCopy() =>
-        Assert.Contains("NAM1002", await SiteIdsAsync("using (lease) // site\n{\n}"), StringComparer.Ordinal);
+    public Task UsingOverExistingLeaseReportsTheHiddenCopy() => AssertSiteIdAsync("NAM1002", "using (lease) // site\n{\n}");
 
     [Fact]
-    public async Task UsingOverExistingLeaseExplainsTheStaleHandle() =>
-        Assert.Contains(
-            "Owner-derived value 'lease' is disposed through a hidden copy made by this using statement, and 'lease' stays in scope after it as a stale handle. Declare the value in the using statement (using var lease = ...) or call lease.Dispose().",
-            await SiteMessagesAsync("using (lease) // site\n{\n}"),
-            StringComparison.Ordinal);
+    public Task UsingOverExistingLeaseExplainsTheStaleHandle() => AssertSiteMessageAsync(
+        "Owner-derived value 'lease' is disposed through a hidden copy made by this using statement, and 'lease' stays in scope after it as a stale handle. Declare the value in the using statement (using var lease = ...) or call lease.Dispose().",
+        "using (lease) // site\n{\n}");
 
     [Fact]
-    public async Task LeaseUseAfterUsingOverExistingLeaseIsReportedAsDisposed() =>
-        Assert.Contains("NAM1004", await SiteIdsAsync("using (lease)\n{\n}\n_ = lease.Capacity; // site"), StringComparer.Ordinal);
+    public Task LeaseUseAfterUsingOverExistingLeaseIsReportedAsDisposed() =>
+        AssertSiteIdAsync("NAM1004", "using (lease)\n{\n}\n_ = lease.Capacity; // site");
 
     [Fact]
-    public async Task IsVarPatternOverLeaseReportsTheCopy() =>
-        Assert.Contains("NAM1002", await SiteIdsAsync("if (lease is var alias) // site\n{\n_ = alias.Length;\n}"), StringComparer.Ordinal);
+    public Task IsVarPatternOverLeaseReportsTheCopy() =>
+        AssertSiteIdAsync("NAM1002", "if (lease is var alias) // site\n{\n_ = alias.Length;\n}");
 
     [Fact]
-    public async Task IsPropertyPatternVariableOverLeaseReportsTheCopy() =>
-        Assert.Contains("NAM1002", await SiteIdsAsync("if (lease is { } alias) // site\n{\n_ = alias.Length;\n}"), StringComparer.Ordinal);
+    public Task IsPropertyPatternVariableOverLeaseReportsTheCopy() =>
+        AssertSiteIdAsync("NAM1002", "if (lease is { } alias) // site\n{\n_ = alias.Length;\n}");
 
     [Fact]
-    public async Task SwitchExpressionArmVariableOverLeaseReportsTheCopy() =>
-        Assert.Contains("NAM1002", await SiteIdsAsync("_ = lease switch { var alias => alias.Length }; // site"), StringComparer.Ordinal);
+    public Task SwitchExpressionArmVariableOverLeaseReportsTheCopy() =>
+        AssertSiteIdAsync("NAM1002", "_ = lease switch { var alias => alias.Length }; // site");
 
     [Fact]
-    public async Task ReadsAndPatternsOnNonOwnerValuesStaySilent() =>
-        Assert.Empty(await SiteIdsAsync(
-            "if (lease.Length > 0)\n{\n}\n_ = Probe(lease.Length);",
-            // No owner lives in Probe, so its implicit throw paths cannot leave a lease undisposed.
-            "static int Probe(int n)\n{\nif (n is var m && n is { } k)\n{\n_ = m + k;\n}\n"
-            + "return n switch { > 0 and var len => len, _ => 0 };\n}",
-            allLines: true));
+    public Task ReadsAndPatternsOnNonOwnerValuesStaySilent() => AssertSilentAsync(
+        "if (lease.Length > 0)\n{\n}\nint n = lease.Length;\nif (n is var m && n is { } k)\n{\n_ = m + k;\n}\n"
+        + "_ = lease.Length switch { > 0 and var len => len, _ => 0 };");
 
     // Discriminates the earlier NAM1003: patterns on non-owner values in the lease's own method, every switch
     // exhaustive (no implicit throw path). A NAM1003 here would be an analyzer false positive, not a test bug.
     [Fact]
-    public async Task PatternsOnNonOwnerValuesBesideALeaseStaySilent() =>
-        Assert.Empty(await SiteIdsAsync(
-            "int n = lease.Length;\nif (n is var m && n is { } k)\n{\n_ = m + k;\n}\n_ = n switch { > 0 and var len => len, _ => 0 };",
-            allLines: true));
+    public Task PatternsOnNonOwnerValuesBesideALeaseStaySilent() => AssertSilentAsync(
+        "int n = lease.Length;\nif (n is var m && n is { } k)\n{\n_ = m + k;\n}\n_ = n switch { > 0 and var len => len, _ => 0 };");
 
     [Fact]
-    public async Task NestedPropertyPatternVariableOverLeaseFieldReportsTheCopy() =>
-        Assert.Contains("NAM1002", await SiteIdsAsync(
-            "Holder holder = new() { Lease = lease };\nif (holder is { Lease: var alias }) // site\n{\n_ = alias.Length;\n}",
-            Holder), StringComparer.Ordinal);
+    public Task NestedPropertyPatternVariableOverLeaseFieldReportsTheCopy() => AssertSiteIdAsync(
+        "NAM1002",
+        "Holder holder = new() { Lease = lease };\nif (holder is { Lease: var alias }) // site\n{\n_ = alias.Length;\n}",
+        Holder);
 
     [Fact]
-    public async Task PositionalPatternVariableOfLeaseReportsTheCopy() =>
-        Assert.Contains(
-            "Owner-derived value 'holder' cannot be copied to 'alias'.",
-            await SiteMessagesAsync(
-                "Holder holder = new() { Lease = lease };\nif (holder is (var alias, _)) // site\n{\n_ = alias.Length;\n}",
-                Holder),
-            StringComparison.Ordinal);
+    public Task PositionalPatternVariableOfLeaseReportsTheCopy() => AssertSiteMessageAsync(
+        "Owner-derived value 'holder' cannot be copied to 'alias'.",
+        "Holder holder = new() { Lease = lease };\nif (holder is (var alias, _)) // site\n{\n_ = alias.Length;\n}",
+        Holder);
 
     [Fact]
-    public async Task ListPatternVariableOfLeaseReportsTheCopy() =>
-        Assert.Contains(
-            "Owner-derived value 'bag' cannot be copied to 'alias'.",
-            await SiteMessagesAsync(
-                "Bag bag = new();\nif (bag is [var alias]) // site\n{\n_ = alias.Length;\n}",
-                "ref struct Bag { public int Length => 1; public ConcurrentPooled<int> this[int index] => default; }"),
-            StringComparison.Ordinal);
+    public Task ListPatternVariableOfLeaseReportsTheCopy() => AssertSiteMessageAsync(
+        "Owner-derived value 'bag' cannot be copied to 'alias'.",
+        "Bag bag = new();\nif (bag is [var alias]) // site\n{\n_ = alias.Length;\n}",
+        "ref struct Bag { public int Length => 1; public ConcurrentPooled<int> this[int index] => default; }");
 
     [Fact]
-    public async Task SwitchStatementCaseVariableOverLeaseReportsTheCopy() =>
-        Assert.Contains("NAM1002", await SiteIdsAsync(
-            "switch (lease)\n{\ncase var alias when alias.Length > 0: // site\n_ = alias.Length;\nbreak;\n}"), StringComparer.Ordinal);
+    public Task SwitchStatementCaseVariableOverLeaseReportsTheCopy() => AssertSiteIdAsync(
+        "NAM1002",
+        "switch (lease)\n{\ncase var alias when alias.Length > 0: // site\n_ = alias.Length;\nbreak;\n}");
 
     [Fact]
-    public async Task FieldCopyOutOfRefStructHoldingLeaseReportsTheCopy() =>
-        Assert.Contains("NAM1002", await SiteIdsAsync(
-            "Holder holder = new() { Lease = lease };\nvar alias = holder.Lease; // site\n_ = alias.Length;",
-            Holder), StringComparer.Ordinal);
+    public Task FieldCopyOutOfRefStructHoldingLeaseReportsTheCopy() => AssertSiteIdAsync(
+        "NAM1002",
+        "Holder holder = new() { Lease = lease };\nvar alias = holder.Lease; // site\n_ = alias.Length;",
+        Holder);
 
     [Fact]
-    public async Task PropertyAndPositionalPatternsOnNonOwnerValuesStaySilent() =>
-        Assert.Empty(await SiteIdsAsync(
-            "Plain plain = new(3, 4);\nif (plain is { X: var x } && plain is (var a, _))\n{\n_ = x + a;\n}\n"
-            + "switch (plain.X)\n{\ncase var v when v > 0:\n_ = v;\nbreak;\n}",
-            "readonly record struct Plain(int X, int Y);",
-            allLines: true));
+    public Task PropertyAndPositionalPatternsOnNonOwnerValuesStaySilent() => AssertSilentAsync(
+        "Plain plain = new(3, 4);\nif (plain is { X: var x } && plain is (var a, _))\n{\n_ = x + a;\n}\n"
+        + "switch (plain.X)\n{\ncase var v when v > 0:\n_ = v;\nbreak;\n}",
+        "readonly record struct Plain(int X, int Y);");
 
     private const string Holder =
         "ref struct Holder { public ConcurrentPooled<int> Lease; public void Deconstruct(out ConcurrentPooled<int> lease, out int tag) { lease = Lease; tag = 0; } }";
 
-    // NAM ids reported on the "// site" lines (on every line when allLines) of a method that rents one lease.
-    private static async Task<string[]> SiteIdsAsync(string body, string members = "", bool allLines = false) =>
-        (await SiteDiagnosticsAsync(body, members, allLines).ConfigureAwait(false)).Select(item => item.Id).ToArray();
+    // Each helper wraps the body in a method that rents one lease. Every failure message carries all diagnostics,
+    // compiler errors and analyzer exceptions (AD0001) included, so a failing run shows its own cause.
+    private static async Task AssertSiteIdAsync(string id, string body, string members = "")
+    {
+        (Diagnostic[] site, string all) = await SiteDiagnosticsAsync(body, members, allLines: false).ConfigureAwait(false);
+        Assert.True(site.Any(item => string.Equals(item.Id, id, StringComparison.Ordinal)), all);
+    }
 
-    // The rendered messages of those diagnostics, one per line.
-    private static async Task<string> SiteMessagesAsync(string body, string members = "") =>
-        string.Join('\n', (await SiteDiagnosticsAsync(body, members, allLines: false).ConfigureAwait(false)).Select(item => item.GetMessage(System.Globalization.CultureInfo.InvariantCulture)));
+    private static async Task AssertSiteMessageAsync(string message, string body, string members = "")
+    {
+        (Diagnostic[] site, string all) = await SiteDiagnosticsAsync(body, members, allLines: false).ConfigureAwait(false);
+        Assert.True(
+            site.Any(item => item.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains(message, StringComparison.Ordinal)),
+            all);
+    }
 
-    private static async Task<Diagnostic[]> SiteDiagnosticsAsync(string body, string members, bool allLines)
+    private static async Task AssertSilentAsync(string body, string members = "")
+    {
+        (Diagnostic[] nam, string all) = await SiteDiagnosticsAsync(body, members, allLines: true).ConfigureAwait(false);
+        Assert.True(nam.Length == 0, all);
+    }
+
+    private static async Task<(Diagnostic[] Site, string All)> SiteDiagnosticsAsync(string body, string members, bool allLines)
     {
         string source = string.Concat(
             "using System;\nusing Supprocom.NativeAllocationManagement;\nstatic class Sample\n{\n",
@@ -256,11 +253,12 @@ public sealed class AnalyzerContractTests
             body,
             "\nlease.Dispose();\npool.Dispose();\n}\n}\n");
         string[] lines = source.Split('\n');
-        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
-        return diagnostics
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source, treatWarningsAsErrors: true).ConfigureAwait(false);
+        Diagnostic[] site = diagnostics
             .Where(item => item.Id.StartsWith("NAM", StringComparison.Ordinal)
                 && (allLines || lines[item.Location.GetLineSpan().StartLinePosition.Line].Contains("// site", StringComparison.Ordinal)))
             .ToArray();
+        return (site, "All diagnostics:\n" + string.Join('\n', diagnostics.Select(item => item.ToString())));
     }
 
     [Fact]
