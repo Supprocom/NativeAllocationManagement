@@ -2029,6 +2029,137 @@ public sealed class PackageSmokeTests
         }
     }
 
+    private const string AnalyzerMisuse = """
+        using Supprocom.NativeAllocationManagement;
+
+        public static class Consumer
+        {
+            public static void Run()
+            {
+                NativeConcurrentPool<int> pool = new();
+                ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                pool.ReturnMemoryToNativeMemory();
+                pool.Dispose();
+            }
+        }
+        """;
+
+    private async Task<CommandResult> RestoreAndBuildAsync(PackageEvidence package, string root, string project, string buildArguments = "")
+    {
+        CommandResult restore = await RunDotnetAsync(
+            $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(root, ".packages")}\" --source \"{package.SourceDirectory}\"",
+            root);
+        Assert.True(restore.ExitCode == 0, restore.Output);
+        return await RunDotnetAsync($"build \"{project}\" --no-restore --nologo {buildArguments}", root);
+    }
+
+    [Theory]
+    [InlineData("<RunAnalyzers>false</RunAnalyzers>")]
+    [InlineData("<RunAnalyzersDuringBuild>false</RunAnalyzersDuringBuild>")]
+    public async Task TurningAnalyzersOffFailsWithNam9002(string setting)
+    {
+        PackageEvidence package = await GetPackageAsync();
+        WriteEvidence(package);
+        string consumerRoot = CreateConsumerRoot();
+        try
+        {
+            WriteConsumerProject(consumerRoot, package, excludeAnalyzer: false, suppressDiagnostics: false, extraProperties: setting);
+            await File.WriteAllTextAsync(Path.Combine(consumerRoot, "Consumer.cs"), AnalyzerMisuse);
+            CommandResult build = await RestoreAndBuildAsync(package, consumerRoot, Path.Combine(consumerRoot, "Consumer.csproj"));
+            Assert.True(build.ExitCode != 0, build.Output);
+            Assert.Contains("error NAM9002", build.Output, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteConsumerRoot(consumerRoot);
+        }
+    }
+
+    [Fact]
+    public async Task NamAllowAnalyzerOffLetsAnalyzersBeOffWithoutNam9002()
+    {
+        PackageEvidence package = await GetPackageAsync();
+        WriteEvidence(package);
+        string consumerRoot = CreateConsumerRoot();
+        try
+        {
+            WriteConsumerProject(
+                consumerRoot,
+                package,
+                excludeAnalyzer: false,
+                suppressDiagnostics: false,
+                extraProperties: "<RunAnalyzers>false</RunAnalyzers><NAMAllowAnalyzerOff>true</NAMAllowAnalyzerOff>");
+            await File.WriteAllTextAsync(Path.Combine(consumerRoot, "Consumer.cs"), AnalyzerMisuse);
+            CommandResult build = await RestoreAndBuildAsync(package, consumerRoot, Path.Combine(consumerRoot, "Consumer.csproj"));
+            Assert.True(build.ExitCode == 0, build.Output);
+            Assert.DoesNotContain("NAM9002", build.Output, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteConsumerRoot(consumerRoot);
+        }
+    }
+
+    [Fact]
+    public async Task ImplicitlyTriggeredBuildStillRunsTheAnalyzer()
+    {
+        PackageEvidence package = await GetPackageAsync();
+        WriteEvidence(package);
+        string consumerRoot = CreateConsumerRoot();
+        try
+        {
+            WriteConsumerProject(consumerRoot, package, excludeAnalyzer: false, suppressDiagnostics: false);
+            await File.WriteAllTextAsync(Path.Combine(consumerRoot, "Consumer.cs"), AnalyzerMisuse);
+            CommandResult build = await RestoreAndBuildAsync(
+                package, consumerRoot, Path.Combine(consumerRoot, "Consumer.csproj"), "-p:IsImplicitlyTriggeredBuild=true -p:TreatWarningsAsErrors=false");
+            Assert.True(build.ExitCode != 0, build.Output);
+            Assert.Contains("error NAM1007", build.Output, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteConsumerRoot(consumerRoot);
+        }
+    }
+
+    [Fact]
+    public async Task ProjectReferenceChainRunsTheAnalyzerInTheApp()
+    {
+        PackageEvidence package = await GetPackageAsync();
+        WriteEvidence(package);
+        string consumerRoot = CreateConsumerRoot();
+        try
+        {
+            string libRoot = Path.Combine(consumerRoot, "Lib");
+            Directory.CreateDirectory(libRoot);
+            WriteConsumerProject(consumerRoot, package, excludeAnalyzer: false, suppressDiagnostics: false);
+            File.Move(Path.Combine(consumerRoot, "Consumer.csproj"), Path.Combine(libRoot, "Lib.csproj"));
+            await File.WriteAllTextAsync(Path.Combine(libRoot, "Lib.cs"), "public static class Lib { }");
+
+            string appRoot = Path.Combine(consumerRoot, "App");
+            Directory.CreateDirectory(appRoot);
+            await File.WriteAllTextAsync(
+                Path.Combine(appRoot, "App.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <ProjectReference Include="..\Lib\Lib.csproj" />
+                  </ItemGroup>
+                </Project>
+                """);
+            await File.WriteAllTextAsync(Path.Combine(appRoot, "App.cs"), AnalyzerMisuse);
+            CommandResult build = await RestoreAndBuildAsync(package, consumerRoot, Path.Combine(appRoot, "App.csproj"));
+            Assert.True(build.ExitCode != 0, build.Output);
+            Assert.Contains("error NAM1007", build.Output, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteConsumerRoot(consumerRoot);
+        }
+    }
+
     [Fact]
     public async Task DeferredReturnWarningFollowsConsumerWarningsAsErrorsPolicy()
     {
@@ -2620,7 +2751,8 @@ public sealed class PackageSmokeTests
         bool excludeAnalyzer,
         bool suppressDiagnostics,
         bool executable = false,
-        bool treatWarningsAsErrors = false)
+        bool treatWarningsAsErrors = false,
+        string extraProperties = "")
     {
         File.WriteAllText(Path.Combine(consumerRoot, "NuGet.config"),
             PackageFixtureEvidence.RestoreConfiguration(package.SourceDirectory));
@@ -2635,6 +2767,10 @@ public sealed class PackageSmokeTests
                 <ItemGroup>
                   <Analyzer Remove="@(Analyzer)" />
                 </ItemGroup>
+                <!-- The package folder is searched for the analyzer file, so make that file missing too. -->
+                <PropertyGroup>
+                  <NAMAnalyzerAssemblyName>Missing.dll</NAMAnalyzerAssemblyName>
+                </PropertyGroup>
               </Target>
             """
             : string.Empty;
@@ -2652,6 +2788,7 @@ public sealed class PackageSmokeTests
                 <Nullable>enable</Nullable>
                 {noWarn}
                 {warningsAsErrors}
+                {extraProperties}
               </PropertyGroup>
               <ItemGroup>
                 <PackageReference Include="Supprocom.NativeAllocationManagement" Version="{package.Version}"{analyzerAssets} />
