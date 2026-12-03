@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Supprocom.NativeAllocationManagement;
 
@@ -23,6 +24,7 @@ namespace Supprocom.NativeAllocationManagement;
 // its frame is in the block, as a new thread given the exited thread's
 // recycled managed id passed the id check this replaced. Using an owner after
 // its thread has exited is a program error either way.
+[StructLayout(LayoutKind.Auto)]
 internal struct NativeOwnerThread
 {
     private const int BlockShift = 12;
