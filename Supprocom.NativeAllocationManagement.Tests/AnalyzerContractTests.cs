@@ -202,7 +202,7 @@ public sealed class AnalyzerContractTests
             "using Supprocom.NativeAllocationManagement;\npublic ref struct MetaHolder { public void Deconstruct(out ConcurrentPooled<int> lease, out int tag) { lease = default; tag = 0; } }";
         const string source =
             "using System;\nstatic class Sample\n{\nstatic void Run()\n{\nMetaHolder holder = new();\nif (holder is (var alias, _)) // site\n{\n_ = alias.Length;\n}\n}\n}\n";
-        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source, treatWarningsAsErrors: true, librarySource: library).ConfigureAwait(false);
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source, treatWarningsAsErrors: true, librarySource: library);
         Assert.True(
             diagnostics.Any(item => string.Equals(item.Id, "NAM1002", StringComparison.Ordinal)
                 && item.Location.GetLineSpan().StartLinePosition.Line == 6),
