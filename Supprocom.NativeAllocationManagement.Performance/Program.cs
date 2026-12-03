@@ -147,6 +147,11 @@ internal static class Program
             return await PooledPerformanceRegression.RunCommandAsync(args).ConfigureAwait(false);
         }
 
+        if (args is ["--concurrent-pool-held-probe"])
+        {
+            return ConcurrentPoolHeldLeaseProbe.RunCommand();
+        }
+
         if (args is ["--pool-size-class-probe"])
         {
             Console.WriteLine(JsonSerializer.Serialize(
