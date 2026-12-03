@@ -1594,6 +1594,36 @@ internal sealed class NativeAllocation
         Volatile.Write(ref _id, id);
     }
 
+    // ResetCached for a record taken from its cache's free list (TakeFree), which
+    // skips two stores the other sources need:
+    // - The zero first written to _id hides a half-reset record from a reader on
+    //   another thread. Id is read by the owner's own handle checks (this
+    //   thread, in order), by a fold (after the owner left its window), by the
+    //   transferable-lease checks (TryEnterTransferOperation,
+    //   TryEnterCachedTransferOperation) and by IsDirectHandleActive. The last
+    //   lease of a free record was an ordinary one (a record that was
+    //   transferable gets a fresh id through ResetCached before it joins the
+    //   free list), so only this thread held that id; ids are never reused, so
+    //   a stale transfer's id matches neither the old id nor the new one.
+    // - The admission reset: a record joins the free list through a return that
+    //   checked HasNoOwnerOperations (TryReturnCachedLease,
+    //   ExitCachedOperationAndReturn) or an aborted initializer, which no
+    //   operation can enter; afterwards an owner operation needs Lifecycle
+    //   Active and a matching id, so the count is still zero. A stale copy on
+    //   another thread racing a return and a rent between its two checks is the
+    //   contrived case Reset's comment already accepts.
+    // StorageBytes stays: returns, folds and transfers read it, and a free
+    // record's length need not equal the new one.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void ResetFree(long id, int length, nuint storageBytes, NativeAllocationLifecycle lifecycle)
+    {
+        Length = length;
+        StorageBytes = storageBytes;
+        Lifecycle = lifecycle;
+        InitializedLength = 0;
+        Volatile.Write(ref _id, id);
+    }
+
     internal void Reset(
         long id,
         NativeSlab? slab,
