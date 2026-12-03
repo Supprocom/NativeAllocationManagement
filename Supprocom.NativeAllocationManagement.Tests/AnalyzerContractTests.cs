@@ -153,6 +153,13 @@ public sealed class AnalyzerContractTests
         Assert.Contains("NAM1002", await SiteIdsAsync("using (lease) // site\n{\n}"), StringComparer.Ordinal);
 
     [Fact]
+    public async Task UsingOverExistingLeaseExplainsTheStaleHandle() =>
+        Assert.Contains(
+            "Owner-derived value 'lease' is disposed through a hidden copy made by this using statement, and 'lease' stays in scope after it as a stale handle. Declare the value in the using statement (using var lease = ...) or call lease.Dispose().",
+            await SiteMessagesAsync("using (lease) // site\n{\n}"),
+            StringComparison.Ordinal);
+
+    [Fact]
     public async Task LeaseUseAfterUsingOverExistingLeaseIsReportedAsDisposed() =>
         Assert.Contains("NAM1004", await SiteIdsAsync("using (lease)\n{\n}\n_ = lease.Capacity; // site"), StringComparer.Ordinal);
 

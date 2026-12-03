@@ -2382,10 +2382,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             base.VisitRecursivePattern(operation);
         }
 
-        // The compiler disposes a hidden copy of "using (lease)" while the name stays usable: same NAM1002 as
-        // "using var x = lease", with the destination phrase ReportHandleTransfer uses for an unnamed target.
+        // The compiler disposes a hidden copy of "using (lease)" while the name stays in scope as a stale handle.
         private void ReportUsingCopy(HandleState handle, SyntaxNode syntax) =>
-            Report(NativeAllocationDiagnosticDescriptors.HandleAlias, syntax, handle.DisplayName, "an escaping destination");
+            Report(NativeAllocationDiagnosticDescriptors.HandleUsingCopy, syntax, handle.DisplayName);
 
         // A pattern variable ("is var x", "is { } x", "{ Lease: var x }", switch arms and case clauses) is a second
         // owner-shaped name. A positional or list pattern has no operation for its input: the variable is reported by type.
