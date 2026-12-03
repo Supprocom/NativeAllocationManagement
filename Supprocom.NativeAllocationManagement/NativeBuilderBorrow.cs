@@ -212,7 +212,7 @@ public ref struct NativeBuilderBorrow<T>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private void WriteStateCore<TState, TInvoker, TCancellation>(
+    internal void WriteStateCore<TState, TInvoker, TCancellation>(
         int maximumAdditionalCount,
         scoped in TState state,
         NativeBuilderWriteStateAction<T, TState>? action,
@@ -260,7 +260,7 @@ public ref struct NativeBuilderBorrow<T>
         }
     }
 
-    private interface IStateWriter<TState>
+    internal interface IStateWriter<TState>
         where TState : allows ref struct
     {
         static abstract void Invoke(
@@ -269,7 +269,7 @@ public ref struct NativeBuilderBorrow<T>
             scoped in TState state);
     }
 
-    private readonly struct DelegateStateWriter<TState>
+    internal readonly struct DelegateStateWriter<TState>
         : IStateWriter<TState>
         where TState : allows ref struct
     {
@@ -283,7 +283,7 @@ public ref struct NativeBuilderBorrow<T>
         }
     }
 
-    private readonly struct CompileTimeStateWriter<TState, TAction>
+    internal readonly struct CompileTimeStateWriter<TState, TAction>
         : IStateWriter<TState>
         where TState : allows ref struct
         where TAction : struct, INativeBuilderWriteAction<T, TState>
@@ -351,12 +351,12 @@ public ref struct NativeBuilderBorrow<T>
             "The builder borrow cannot continue after an operation failure.");
     }
 
-    private interface ICancellationPolicy
+    internal interface ICancellationPolicy
     {
         static abstract void Check(CancellationToken cancellationToken);
     }
 
-    private readonly struct IgnoreCancellation : ICancellationPolicy
+    internal readonly struct IgnoreCancellation : ICancellationPolicy
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Check(CancellationToken cancellationToken)
@@ -364,7 +364,7 @@ public ref struct NativeBuilderBorrow<T>
         }
     }
 
-    private readonly struct ObserveCancellation : ICancellationPolicy
+    internal readonly struct ObserveCancellation : ICancellationPolicy
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Check(CancellationToken cancellationToken)

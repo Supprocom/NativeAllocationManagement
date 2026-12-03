@@ -306,45 +306,11 @@ public sealed class NativeBuilder<T> : IDisposable
         ArgumentOutOfRangeException.ThrowIfNegative(
             maximumAdditionalCount);
         ArgumentNullException.ThrowIfNull(action);
-        EnterOperation(nameof(Write));
-        try
-        {
-            IntPtr address = _block.Pointer;
-            int count = _count;
-            int capacity = _capacity;
-            NativeBuilderBorrow<T> borrow = new(
-                this,
-                ref address,
-                ref count,
-                ref capacity);
-            if (cancellationToken.CanBeCanceled)
-            {
-                borrow.Write(
-                    maximumAdditionalCount,
-                    in state,
-                    action,
-                    cancellationToken);
-            }
-            else
-            {
-                borrow.Write(
-                    maximumAdditionalCount,
-                    in state,
-                    action);
-            }
-
-            ThrowIfBorrowOperationFailed(count);
-            _count = count;
-        }
-        catch (Exception failure)
-        {
-            FailOperation(failure);
-            throw;
-        }
-        finally
-        {
-            ExitOperation();
-        }
+        WriteBorrowed<TState, NativeBuilderBorrow<T>.DelegateStateWriter<TState>>(
+            maximumAdditionalCount,
+            in state,
+            action,
+            cancellationToken);
     }
 
     /// <summary>Writes one bounded native range with a compile-time callback.</summary>
@@ -362,6 +328,21 @@ public sealed class NativeBuilder<T> : IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfNegative(
             maximumAdditionalCount);
+        WriteBorrowed<TState, NativeBuilderBorrow<T>.CompileTimeStateWriter<TState, TAction>>(
+            maximumAdditionalCount,
+            in state,
+            action: null,
+            cancellationToken);
+    }
+
+    private void WriteBorrowed<TState, TInvoker>(
+        int maximumAdditionalCount,
+        scoped in TState state,
+        NativeBuilderWriteStateAction<T, TState>? action,
+        CancellationToken cancellationToken)
+        where TState : allows ref struct
+        where TInvoker : struct, NativeBuilderBorrow<T>.IStateWriter<TState>
+    {
         EnterOperation(nameof(Write));
         try
         {
@@ -375,16 +356,19 @@ public sealed class NativeBuilder<T> : IDisposable
                 ref capacity);
             if (cancellationToken.CanBeCanceled)
             {
-                borrow.Write<TState, TAction>(
+                borrow.WriteStateCore<TState, TInvoker, NativeBuilderBorrow<T>.ObserveCancellation>(
                     maximumAdditionalCount,
                     in state,
+                    action,
                     cancellationToken);
             }
             else
             {
-                borrow.Write<TState, TAction>(
+                borrow.WriteStateCore<TState, TInvoker, NativeBuilderBorrow<T>.IgnoreCancellation>(
                     maximumAdditionalCount,
-                    in state);
+                    in state,
+                    action,
+                    default);
             }
 
             ThrowIfBorrowOperationFailed(count);
