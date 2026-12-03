@@ -77,6 +77,22 @@ public readonly ref struct ConcurrentPooled<T>
         }
     }
 
+    // The span behind ConcurrentPooledExtensions.AsSpan: the Capacity check (one id compare and
+    // one lifecycle compare, a stale or returned handle throws through the validated path),
+    // then the slab address the record already holds. A pool record always lives in a slab.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Span<T> CheckedSpan()
+    {
+        NativeAllocation record = GetAllocationState(nameof(ConcurrentPooledExtensions.AsSpan));
+        if (record.Id != _allocationId
+            || record.Lifecycle != NativeAllocationLifecycle.Active)
+        {
+            EnterOperation(nameof(ConcurrentPooledExtensions.AsSpan)).Dispose();
+        }
+
+        return NativeOwnerKernel.CachedSpan<T>(record, _length);
+    }
+
     /// <summary>Clears the logical range.</summary>
     public void Clear()
     {
