@@ -2044,13 +2044,13 @@ public sealed class PackageSmokeTests
         }
         """;
 
-    private async Task<CommandResult> RestoreAndBuildAsync(PackageEvidence package, string root, string project, string buildArguments = "")
+    private static async Task<CommandResult> RestoreAndBuildAsync(PackageEvidence package, string root, string project, string buildArguments = "")
     {
         CommandResult restore = await RunDotnetAsync(
             $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(root, ".packages")}\" --source \"{package.SourceDirectory}\"",
-            root);
+            root).ConfigureAwait(false);
         Assert.True(restore.ExitCode == 0, restore.Output);
-        return await RunDotnetAsync($"build \"{project}\" --no-restore --nologo {buildArguments}", root);
+        return await RunDotnetAsync($"build \"{project}\" --no-restore --nologo {buildArguments}", root).ConfigureAwait(false);
     }
 
     [Theory]
