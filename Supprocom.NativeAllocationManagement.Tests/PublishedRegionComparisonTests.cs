@@ -35,7 +35,7 @@ public sealed class PublishedRegionComparisonTests
         Directory.CreateDirectory(Path.Combine(inputs, "runtime"));
         await PrepareInputsAsync(inputs).ConfigureAwait(true);
         string build = Path.Combine(root, "build");
-        foreach (string[] command in new[] { ["restore", "--force", "--no-cache"], ["build", "--no-restore", "-c", "Release", "--disable-build-servers"] })
+        foreach (string[] command in (string[][])[["restore", "--force", "--no-cache"], ["build", "--no-restore", "-c", "Release", "--disable-build-servers"]])
         {
             await RunAsync("dotnet", [command[0], Path.Combine(inputs, "PublishedRegionWorker.csproj"), $"-p:ArtifactsPath={build}", "--nologo", "-v", "minimal", .. command[1..]],
                 inputs, null, 300_000, command[0]).ConfigureAwait(true);
@@ -49,7 +49,7 @@ public sealed class PublishedRegionComparisonTests
             Directory.CreateDirectory(directory);
             foreach (string file in Directory.EnumerateFiles(Path.Combine(build, "bin", "PublishedRegionWorker", "release")))
             {
-                bool swap = variant == "Candidate" && Path.GetFileName(file) == Dll;
+                bool swap = string.Equals(variant, "Candidate", StringComparison.Ordinal) && string.Equals(Path.GetFileName(file), Dll, StringComparison.Ordinal);
                 File.Copy(swap ? candidate : file, Path.Combine(directory, Path.GetFileName(file)));
             }
 
@@ -71,7 +71,7 @@ public sealed class PublishedRegionComparisonTests
                 foreach (string variant in pair % 2 == 0 ? variants : [.. variants.Reverse()])
                 {
                     (bool passed, double regionMilliseconds) = await RunPairMemberAsync(mode, pair, variant, root).ConfigureAwait(true);
-                    candidateFloors &= passed || variant != "Candidate";
+                    candidateFloors &= passed || !string.Equals(variant, "Candidate", StringComparison.Ordinal);
                     region[variant] = regionMilliseconds;
                 }
 
@@ -100,9 +100,9 @@ public sealed class PublishedRegionComparisonTests
 
         Assert.Equal(PackageSha256, Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(package).ConfigureAwait(true))));
         string runtime = Path.Combine(inputs, "runtime", Dll);
-        using (ZipArchive zip = ZipFile.OpenRead(package))
+        using (ZipArchive zip = await ZipFile.OpenReadAsync(package).ConfigureAwait(true))
         {
-            (zip.GetEntry(RuntimeEntry) ?? throw new FileNotFoundException(RuntimeEntry)).ExtractToFile(runtime);
+            await (zip.GetEntry(RuntimeEntry) ?? throw new FileNotFoundException(RuntimeEntry)).ExtractToFileAsync(runtime).ConfigureAwait(true);
         }
 
         Assert.Equal(RuntimeSha256, Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(runtime).ConfigureAwait(true))));
@@ -120,11 +120,11 @@ public sealed class PublishedRegionComparisonTests
         foreach (System.Collections.DictionaryEntry item in Environment.GetEnvironmentVariables())
         {
             string key = (string)item.Key;
-            if (Regex.IsMatch(key, "^(DOTNET_|COMPlus_)(Jit|Tiered|TC_)", RegexOptions.None, TimeSpan.FromSeconds(1)))
+            if (Regex.IsMatch(key, "^(DOTNET_|COMPlus_)(Jit|Tiered|TC_)", RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(1)))
                 environment[key] = null;
         }
 
-        if (mode == "Controlled")
+        if (string.Equals(mode, "Controlled", StringComparison.Ordinal))
         {
             environment["DOTNET_TieredCompilation"] = "0";
             environment["DOTNET_TieredPGO"] = "0";
@@ -137,7 +137,7 @@ public sealed class PublishedRegionComparisonTests
         JsonElement value = report.RootElement;
         Assert.Equal(512, value.GetProperty("Iterations").GetInt32());
         Assert.Equal(8, value.GetProperty("SampleCount").GetInt32());
-        Assert.Equal(mode == "Controlled" ? "0" : "unset", value.GetProperty("TieredCompilation").GetString());
+        Assert.Equal(string.Equals(mode, "Controlled", StringComparison.Ordinal) ? "0" : "unset", value.GetProperty("TieredCompilation").GetString());
         JsonElement[] pairs = [.. value.GetProperty("Pairs").EnumerateArray()];
         Assert.Equal(8, pairs.Length);
         foreach (JsonElement sample in pairs)
