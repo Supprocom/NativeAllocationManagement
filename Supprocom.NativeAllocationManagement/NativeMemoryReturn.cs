@@ -33,9 +33,6 @@ internal static class NativeMemoryReturnValidation
 {
     internal static void Validate(NativeMemoryReturn value, string parameterName)
     {
-        if (value is not NativeMemoryReturn.Reuse and not NativeMemoryReturn.Free)
-        {
-            throw new ArgumentOutOfRangeException(parameterName, value, "The native memory return policy is not recognized.");
-        }
+        if (value is not NativeMemoryReturn.Reuse and not NativeMemoryReturn.Free) throw new ArgumentOutOfRangeException(parameterName, value, "The native memory return policy is not recognized.");
     }
 }
