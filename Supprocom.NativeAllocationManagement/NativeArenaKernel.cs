@@ -603,7 +603,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         // budgeted arena is not kept when its budget traces, and an arena with
         // a retention policy never is. Without a budget, large segments go to
         // NativeLargeBlocks first.
-        if (_budget is null)
+        if (_budget?.TraceEnabled != true)
         {
             KeepLargeSegments(ref _ordinary);
             KeepLargeSegments(ref _scoped);
@@ -624,7 +624,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         {
             next = segment->Next;
             nuint allocationBytes = segment->AllocationBytes;
-            if (segment->External == 0 && NativeLargeBlocks.TryKeep(segment, allocationBytes, segment->MetricsEpoch))
+            if (segment->External == 0 && NativeLargeBlocks.TryKeep(segment, allocationBytes, segment->MetricsEpoch, _budget, Id, segment->AllocationOrdinal))
             {
                 _retainedBytes -= checked((long)allocationBytes);
                 _segmentCount--;
@@ -787,16 +787,21 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     // A plain arena's segment: freed, or kept for later owners if large.
     private void ReleaseSegment(ArenaSegmentHeader* segment)
     {
-        // A budgeted segment is freed and its charge released.
-        if (_budget is not null)
-        {
-            FreeSegment(segment);
-            return;
-        }
-
         nuint allocationBytes = segment->AllocationBytes;
         long metricsEpoch = segment->MetricsEpoch;
-        if (!NativeLargeBlocks.TryKeep(segment, allocationBytes, metricsEpoch))
+        if (_budget is not null)
+        {
+            // Freed and its charge released, unless kept for later owners.
+            if (segment->External != 0
+                || !NativeLargeBlocks.TryKeep(segment, allocationBytes, metricsEpoch, _budget, Id, segment->AllocationOrdinal))
+            {
+                FreeSegment(segment);
+                return;
+            }
+
+            RecordPolicyRelease(segment);
+        }
+        else if (!NativeLargeBlocks.TryKeep(segment, allocationBytes, metricsEpoch))
         {
             NativeMemory.AlignedFree(segment);
             NativeMemoryAccounting.RecordFree(allocationBytes, detached: false, metricsEpoch);
@@ -1037,9 +1042,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
                     generation: ReportedGeneration, operation, _lifecycle);
             }
             nuint keptBytes = 0;
-            memory = _budget is null
-                ? NativeLargeBlocks.TryTake(allocationBytes, out keptBytes, out metricsEpoch)
-                : null;
+            memory = NativeLargeBlocks.TryTake(allocationBytes, allocationBytes, _budget, Id, out keptBytes, out metricsEpoch);
             if (memory != null)
             {
                 // Still counted from when it was kept.

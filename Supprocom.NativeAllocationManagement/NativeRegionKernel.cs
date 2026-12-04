@@ -356,7 +356,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
 
     private void ReleaseSegments()
     {
-        if (_budget is null)
+        if (_budget?.TraceEnabled != true)
         {
             KeepLargeSegments();
         }
@@ -664,7 +664,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         // and no other thread can reach it. A budgeted region is not kept when
         // its budget traces, so tracing does not change whether a budget runs
         // out. Without a budget, large segments go to NativeLargeBlocks first.
-        if (_budget is null)
+        if (_budget?.TraceEnabled != true)
         {
             KeepLargeSegments();
         }
@@ -684,7 +684,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         {
             next = segment->Next;
             nuint allocationBytes = segment->AllocationBytes;
-            if (NativeLargeBlocks.TryKeep(segment, allocationBytes, segment->MetricsEpoch))
+            if (NativeLargeBlocks.TryKeep(segment, allocationBytes, segment->MetricsEpoch, _budget, Id, segment->AllocationOrdinal))
             {
                 _retainedBytes -= checked((long)allocationBytes);
                 kept = true;
@@ -842,9 +842,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
                 throw new NativeAllocationFailedException(allocationBytes, OwnerKind, generation: 0, operation, _state.Lifecycle);
             }
             nuint keptBytes = 0;
-            memory = _budget is null
-                ? NativeLargeBlocks.TryTake(allocationBytes, out keptBytes, out metricsEpoch)
-                : null;
+            memory = NativeLargeBlocks.TryTake(allocationBytes, allocationBytes, _budget, Id, out keptBytes, out metricsEpoch);
             if (memory != null)
             {
                 // Still counted from when it was kept.
@@ -933,16 +931,11 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
             {
                 nuint allocationBytes = segment->AllocationBytes;
                 long metricsEpoch = segment->MetricsEpoch;
-                if (_budget is not null)
-                {
-                    int allocationOrdinal = segment->AllocationOrdinal;
-                    NativeMemory.AlignedFree(segment);
-                    _budget.Release(allocationBytes, Id, allocationOrdinal: allocationOrdinal);
-                    NativeMemoryAccounting.RecordFree(allocationBytes, detached: false, metricsEpoch);
-                }
-                else if (!NativeLargeBlocks.TryKeep(segment, allocationBytes, metricsEpoch))
+                int allocationOrdinal = segment->AllocationOrdinal;
+                if (!NativeLargeBlocks.TryKeep(segment, allocationBytes, metricsEpoch, _budget, Id, allocationOrdinal))
                 {
                     NativeMemory.AlignedFree(segment);
+                    _budget?.Release(allocationBytes, Id, allocationOrdinal: allocationOrdinal);
                     NativeMemoryAccounting.RecordFree(allocationBytes, detached: false, metricsEpoch);
                 }
             }

@@ -70,6 +70,13 @@
       "additionalProofs": ["NativeProductionAccountingTests.SaturatedGlobalEventHistoryCannotWrapOrThrowAfterAccounting", "NativeProductionAccountingTests.PreEpochReleaseAndResizeRespectMeasurementBoundaries"]
     },
     {
+      "name": "FinalizedTransferCount", "units": "transfers", "role": "history",
+      "definition": "Undisposed transfers whose storage the finalizer returned. A disposed transfer, or one the finalizer re-registered because an operation still held it, is not counted.",
+      "implementation": ["NativeMemoryAccounting.cs#Interlocked.Increment(ref _finalizedTransferCount)", "NativeTransfer.cs#NativeMemoryAccounting.RecordFinalizedTransfer();"],
+      "overflow": "Wraps like any Int64 Interlocked increment; not part of the saturating event history and not cleared by an epoch reset.",
+      "additionalProofs": ["NativeFinalizedTransferCountTests.AnUndisposedTransferCountsOnceWhenTheFinalizerFreesIt"]
+    },
+    {
       "name": "MetricsEpoch", "units": "measurement identity", "role": "identity",
       "definition": "Process-local non-reusing internal measurement epoch. Public capture and owner lifecycle changes do not advance it or provide reset authority.",
       "implementation": ["NativeMemoryAccounting.cs#long next = checked(CurrentMetricsEpoch + 1);", "NativeMemoryAccounting.cs#MetricsEpoch = CurrentMetricsEpoch,"],
