@@ -11625,7 +11625,8 @@ internal sealed partial class NativeOwnerKernel
             : CreateInUseException(operation, generation.Number, 0, 0, prefix + tail);
     }
 
-    // Records in Allocations, less leases whose thread ended, less one-shot pool.Process
+    // Records in Allocations, less records of an ended scope (RecycleScoped leaves them in the table
+    // with an older ScopeEpoch; IsCurrentAllocation drops them), less leases whose thread ended, less one-shot pool.Process
     // rentals (cached ones rent no handle: the generation counts their operation and no record
     // does; uncached ones are records marked OneShot).
     private static int CountLeasesOutLocked(NativeGeneration generation)
@@ -11635,7 +11636,9 @@ internal sealed partial class NativeOwnerKernel
         foreach (NativeAllocation record in generation.Allocations)
         {
             recordOperations += record.ActiveOperations;
-            if (record.OneShot || (record.OwnerThread is { } owner && ThreadEnded(owner)))
+            if ((record.IsScoped && record.ScopeEpoch != generation.ScopeEpoch)
+                || record.OneShot
+                || (record.OwnerThread is { } owner && ThreadEnded(owner)))
             {
                 leases--;
             }
