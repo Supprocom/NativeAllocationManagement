@@ -1562,7 +1562,11 @@ public sealed class VoxelSharedContractTests
             (["--samples-per-profile", "3"],
                 "The sample count must be positive and even."),
             (["--profiles", ","],
-                "At least one pressure profile is required.")
+                "At least one pressure profile is required."),
+            (["--profiles", "50,1e3"], "Not an integer: 1e3"),
+            (["--absolute-fail-safe-timeout-seconds", "99999.5"], "Not an integer: 99999.5"),
+            (["--cap-bytes", "0x10000000"], "Not an integer: 0x10000000"),
+            (["--end-to-end-timeout-seconds", "60"], "Unknown option: --end-to-end-timeout-seconds")
         ];
 
         foreach ((string[] arguments, string expectedError) in cases)
@@ -1574,6 +1578,180 @@ public sealed class VoxelSharedContractTests
             Assert.Empty(output);
             Assert.Equal(expectedError + "\n", error);
         }
+    }
+
+    [VoxelBashFact]
+    public void WrapperValidationReportsTheDefaultPlan()
+    {
+        (int exitCode, string output, string error) = RunBash(WrapperScript, "--validate-timeouts-only");
+        Assert.Equal(0, exitCode);
+        Assert.Empty(error);
+        // Six profiles, 10000 among them, at six samples each: 36 pairs of 22 operations, 12 for verification.
+        Assert.Equal(
+            "{\"InactivityTimeoutSeconds\":120,\"LongestHarnessOperationSeconds\":60,\"AbsoluteFailSafeTimeoutSeconds\":48540,"
+                + "\"MinimumAbsoluteFailSafeTimeoutSeconds\":48540,\"Valid\":true}\n",
+            output);
+    }
+
+    [VoxelBashFact]
+    public void WrapperRunsTheCompileGateBeforePublishAndTheMatrixWithTheDefaultPlan()
+    {
+        (string repo, string stubs, string commit) = CreateWrapperFixture();
+        try
+        {
+            string image = "nam-voxel-pressure:" + commit[..12];
+            string harness = "dotnet ./Harness/bin/Release/net10.0/VoxelChunkPipeline.Harness.dll";
+            string[] setup =
+            [
+                "docker info --format {{.NCPU}}",
+                "dotnet build ./SharedContract/SharedContract.csproj -c Release --no-restore",
+                "dotnet build ./Supprocom.NativeAllocationManagement/Supprocom.NativeAllocationManagement.csproj -c Release --no-restore",
+                "dotnet build ./Supprocom.NativeAllocationManagement.Analyzers/Supprocom.NativeAllocationManagement.Analyzers.csproj -c Release --no-restore",
+                "dotnet build ./Harness/Harness.csproj -c Release --no-restore",
+                $"{harness} --compile-gate --repo . --output ./artifacts/voxel-compilation-{commit[..12]}.json --warmup-pairs 1 --pairs 6 --compile-timeout-ms 30000",
+                "dotnet publish ./SafeCSharp/SafeCSharp.csproj -c Release -r linux-x64 --self-contained false",
+                "dotnet publish ./NAM/NAM.csproj -c Release -r linux-x64 --self-contained false",
+                "docker build --tag " + image
+            ];
+
+            (int exitCode, string output, string error) = RunWrapper(repo, stubs, null, "--setup-only");
+            Assert.True(exitCode == 0, error);
+            Assert.Equal($"--compile-gate done\nSetup completed for image {image}. Run the matrix with --skip-build --skip-image-build.\n", output);
+            Assert.Equal(setup, ReadStubLog(stubs));
+
+            (exitCode, output, error) = RunWrapper(repo, stubs, null);
+            Assert.True(exitCode == 0, error);
+            Assert.Equal("--compile-gate done\n--pressure-matrix done\n", output);
+            string[] matrix =
+                [
+                    .. setup,
+                    $"{harness} --pressure-matrix --repo . --image {image} --output ./artifacts/voxel-pressure-{commit[..12]}.json "
+                        + $"--activity ./artifacts/voxel-pressure-{commit[..12]}.json.activity --profiles 50,100,200,500,1000,10000 "
+                        + "--safe-cpuset 0-3 --nam-cpuset 0-3 --cap-bytes 268435456 --deadline-ms 6000 --retention 20 --progress-every 4 "
+                        + "--seed 17 --pids-limit 128 --samples-per-profile 6 --inactivity-timeout-seconds 120 "
+                        + "--absolute-fail-safe-timeout-seconds 48540 --gc-hard-limit-percent 90"
+                ];
+            Assert.Equal(matrix, ReadStubLog(stubs));
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(repo)!, recursive: true);
+        }
+    }
+
+    [VoxelBashFact]
+    public void WrapperRejectsABinaryWhoseProductVersionDoesNotEndInHead()
+    {
+        // The commit is present but is not the end of the version: built from a modified tree.
+        (string repo, string stubs, string commit) = CreateWrapperFixture(".dirty");
+        try
+        {
+            (int exitCode, string output, string error) = RunWrapper(repo, stubs, null, "--skip-build", "--skip-image-build");
+            Assert.Equal(1, exitCode);
+            Assert.Equal("--compile-gate done\n", output);
+            Assert.Equal($"The binary Harness/bin/Release/net10.0/VoxelChunkPipeline.Harness.dll does not match HEAD {commit}.\n", error);
+            Assert.Equal(2, ReadStubLog(stubs).Length);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(repo)!, recursive: true);
+        }
+    }
+
+    // Takes a little over the 61-second minimum inactivity timeout: the watchdog has no shorter bound.
+    [VoxelBashFact]
+    public void WrapperWatchdogStopsTheWholeHarnessAndRecordsTheTimeoutAtomically()
+    {
+        (string repo, string stubs, string commit) = CreateWrapperFixture();
+        try
+        {
+            string hang = Path.Combine(stubs, "hang.pid");
+            (int exitCode, _, string error) = RunWrapper(repo, stubs, hang, "--skip-build", "--skip-image-build", "--inactivity-timeout-seconds", "61");
+            Assert.Equal(1, exitCode);
+            Assert.Contains("dotnet stopped at InactivityTimeout. Timeout evidence is ", error, StringComparison.Ordinal);
+            string checkpoint = Path.Combine(repo, "artifacts", $"voxel-pressure-{commit[..12]}.json");
+            string[] files = [checkpoint, checkpoint + ".timeout.json", checkpoint + ".timeout.stderr.log", checkpoint + ".timeout.stdout.log"];
+            Assert.Equal(files, Directory.GetFiles(Path.Combine(repo, "artifacts")).Order(StringComparer.Ordinal), StringComparer.Ordinal);
+            using JsonDocument timeout = JsonDocument.Parse(File.ReadAllText(checkpoint + ".timeout.json"));
+            JsonElement evidence = timeout.RootElement;
+            Assert.Equal("InactivityTimeout", evidence.GetProperty("Reason").GetString());
+            Assert.Equal(61, evidence.GetProperty("InactivityTimeoutSeconds").GetInt32());
+            Assert.Equal(48540, evidence.GetProperty("AbsoluteFailSafeTimeoutSeconds").GetInt32());
+            Assert.InRange(evidence.GetProperty("ElapsedSeconds").GetInt32(), 62, 70);
+            Assert.Equal(
+                Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(checkpoint))),
+                evidence.GetProperty("LatestCheckpointSha256").GetString());
+            if (OperatingSystem.IsLinux())
+                Assert.False(Directory.Exists("/proc/" + File.ReadAllText(hang).Trim()), "The harness's child outlived the watchdog.");
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(repo)!, recursive: true);
+        }
+    }
+
+    private static string WrapperScript => Path.Combine(FindRepositoryRoot(), ".Demos", "01-VoxelChunkPipeline", "Pressure", "run-constrained.sh");
+
+    // A one-commit repository holding the six shipped binaries with ProductVersion 1.0.0+HEAD{suffix},
+    // and stub docker and dotnet commands that log their arguments (repository path shown as ".").
+    private static (string Repo, string Stubs, string Commit) CreateWrapperFixture(string suffix = "")
+    {
+        string root = Path.Combine(Path.GetTempPath(), "nam-wrapper-" + Guid.NewGuid().ToString("N"));
+        string repo = Path.Combine(root, "repo");
+        string stubs = Path.Combine(root, "stubs");
+        Directory.CreateDirectory(repo);
+        Directory.CreateDirectory(stubs);
+        Assert.Equal(0, RunBash(new ProcessStartInfo("bash") { WorkingDirectory = repo }, "-c",
+            "git init -q && git -c user.name=nam -c user.email=nam@localhost -c commit.gpgsign=false commit -q --allow-empty -m fixture").ExitCode);
+        string commit = RunBash(new ProcessStartInfo("bash") { WorkingDirectory = repo }, "-c", "git rev-parse HEAD").StandardOutput.Trim();
+        string version = "1.0.0+" + commit + suffix;
+        foreach (string binary in (string[])[
+            "Harness/bin/Release/net10.0/VoxelChunkPipeline.Harness.dll",
+            "SafeCSharp/bin/Release/net10.0/linux-x64/publish/VoxelChunkPipeline.SafeCSharp.dll",
+            "SafeCSharp/bin/Release/net10.0/linux-x64/publish/VoxelChunkPipeline.SharedContract.dll",
+            "NAM/bin/Release/net10.0/linux-x64/publish/VoxelChunkPipeline.NAM.dll",
+            "NAM/bin/Release/net10.0/linux-x64/publish/VoxelChunkPipeline.SharedContract.dll",
+            "NAM/bin/Release/net10.0/linux-x64/publish/Supprocom.NativeAllocationManagement.dll"])
+        {
+            string path = Path.Combine(repo, binary);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            // The informational version as a custom attribute blob: prolog, length, UTF-8 text, no named arguments.
+            File.WriteAllBytes(path, [0x4D, 0x5A, 0x01, 0x00, (byte)version.Length, .. System.Text.Encoding.UTF8.GetBytes(version), 0x00, 0x00]);
+        }
+
+        WriteStub(stubs, "docker", "if [ \"$1\" = build ]; then set -- build --tag \"$5\"; fi\nprintf 'docker %s\\n' \"$*\" >>\"$STUB_LOG\"\nif [ \"$1\" = info ]; then echo 4; fi\n");
+        WriteStub(stubs, "dotnet",
+            "printf 'dotnet %s\\n' \"${*//\"$PWD\"/.}\" >>\"$STUB_LOG\"\n"
+            + "if [ \"$2\" = --pressure-matrix ] && [ -n \"${STUB_HANG:-}\" ]; then echo checkpoint >\"$8\"; sleep 300 & echo $! >\"$STUB_HANG\"; wait; fi\n"
+            + "echo \"$2 done\"\n");
+        return (repo, stubs, commit);
+    }
+
+    private static void WriteStub(string directory, string name, string body)
+    {
+        string path = Path.Combine(directory, name);
+        File.WriteAllText(path, "#!/usr/bin/env bash\n" + body);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    private static string[] ReadStubLog(string stubs)
+    {
+        string log = Path.Combine(stubs, "calls.log");
+        string[] lines = File.ReadAllLines(log);
+        File.Delete(log);
+        return lines;
+    }
+
+    private static (int ExitCode, string StandardOutput, string StandardError) RunWrapper(
+        string repo, string stubs, string? hang, params string[] arguments)
+    {
+        ProcessStartInfo start = new("bash") { WorkingDirectory = repo };
+        start.Environment["PATH"] = stubs + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+        start.Environment["STUB_LOG"] = Path.Combine(stubs, "calls.log");
+        if (hang is not null)
+            start.Environment["STUB_HANG"] = hang;
+        return RunBash(start, WrapperScript, ["--repo-root", ".", .. arguments]);
     }
 
     private static bool[] CreateProfileOrder(int profileOrdinal)
@@ -3745,14 +3923,22 @@ public sealed class VoxelSharedContractTests
         RunBash(
             string script,
             params string[] arguments)
+        => RunBash(new ProcessStartInfo("bash"), script, arguments);
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "VSTHRD002", Justification = "This synchronous subprocess fixture drains both streams after the child has exited, without a synchronization context.")]
+    private static (
+        int ExitCode,
+        string StandardOutput,
+        string StandardError)
+        RunBash(
+            ProcessStartInfo start,
+            string script,
+            params string[] arguments)
     {
-        ProcessStartInfo start = new("bash")
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
+        start.UseShellExecute = false;
+        start.RedirectStandardOutput = true;
+        start.RedirectStandardError = true;
+        start.CreateNoWindow = true;
         start.ArgumentList.Add(script);
         foreach (string argument in arguments)
         {
@@ -3764,10 +3950,10 @@ public sealed class VoxelSharedContractTests
                 "Could not start bash.");
         Task<string> output = process.StandardOutput.ReadToEndAsync();
         Task<string> error = process.StandardError.ReadToEndAsync();
-        // This bounds a validation-only CLI launcher, not a measured demo or
-        // compiler operation. Allow shared-host cold startup without relaxing
-        // any benchmark threshold or run-constrained execution deadline.
-        if (!process.WaitForExit(60_000))
+        // This bounds the wrapper with stub commands, not a measured demo or
+        // compiler operation: its watchdog test needs the 61-second minimum
+        // inactivity timeout plus shared-host cold startup.
+        if (!process.WaitForExit(120_000))
         {
             process.Kill(entireProcessTree: true);
             throw new TimeoutException(

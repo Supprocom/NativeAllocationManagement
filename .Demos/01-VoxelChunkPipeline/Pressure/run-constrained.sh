@@ -37,7 +37,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-even() { [ "$1" -gt 0 ] 2>/dev/null && [ $(($1 % 2)) -eq 0 ]; }
+# int VALUE DIGITS: a decimal integer of at most DIGITS digits (9 fits an int, 18 a long).
+int() { [[ $1 =~ ^[0-9]{1,$2}$ ]] || die "Not an integer: $1"; }
+for value in "$deadline_ms" "$retention" "$inactivity" "$compilation_timeout" "$compilation_pairs" "$samples" "$gc_percent"; do int "$value" 9; done
+int "$cap_bytes" 18; int "$absolute" 18
+even() { [ "$1" -gt 0 ] && [ $(($1 % 2)) -eq 0 ]; }
 even "$compilation_pairs" || die "The compilation pair count must be positive and even."
 even "$samples" || die "The sample count must be positive and even."
 pairs=0 count=0
@@ -45,6 +49,7 @@ IFS=, read -ra items <<<"$profiles"
 for item in "${items[@]}"; do
   item=${item//[[:space:]]/}
   [ -n "$item" ] || continue
+  int "$item" 9
   count=$((count + 1))
   pairs=$((pairs + $( [ "$item" -eq 10000 ] && echo 6 || echo "$samples")))
 done
@@ -93,7 +98,8 @@ if [ $skip_build -eq 0 ]; then
   done
 fi
 
-# Every shipped binary must carry the exact commit it was built from.
+# Every shipped binary's ProductVersion (the informational version, a NUL-terminated UTF-8 string in its
+# metadata) must end in +HEAD. Another string ending in +HEAD would also pass: nothing else embeds one.
 for binary in Harness/bin/Release/net10.0/VoxelChunkPipeline.Harness.dll \
     SafeCSharp/bin/Release/net10.0/linux-x64/publish/VoxelChunkPipeline.SafeCSharp.dll \
     SafeCSharp/bin/Release/net10.0/linux-x64/publish/VoxelChunkPipeline.SharedContract.dll \
@@ -101,7 +107,7 @@ for binary in Harness/bin/Release/net10.0/VoxelChunkPipeline.Harness.dll \
     NAM/bin/Release/net10.0/linux-x64/publish/VoxelChunkPipeline.SharedContract.dll \
     NAM/bin/Release/net10.0/linux-x64/publish/Supprocom.NativeAllocationManagement.dll; do
   [ -f "$repo/$binary" ] || die "The required binary $binary does not exist."
-  grep -aq "+$commit" "$repo/$binary" || die "The binary $binary does not match HEAD $commit."
+  [ "$(tr '\0' '\n' <"$repo/$binary" | grep -ac "+$commit\$")" -gt 0 ] || die "The binary $binary does not match HEAD $commit."
 done
 
 if [ $skip_image -eq 0 ]; then bounded 180 docker build --file "$here/Dockerfile" --tag "$image" "$here" >/dev/null; fi
@@ -123,7 +129,8 @@ mkdir -p "$(dirname "$output")"
 rm -f "$activity"
 out=$(mktemp) err=$(mktemp)
 started=$(date +%s) quiet_since=$SECONDS begin=$SECONDS latest=0 reason=
-setsid dotnet "${args[@]}" >"$out" 2>"$err" &
+set -m # the harness gets its own process group, so a timeout stops all of its children
+dotnet "${args[@]}" </dev/null >"$out" 2>"$err" &
 pid=$!
 while kill -0 "$pid" 2>/dev/null; do
   for file in "$output" "$activity"; do
@@ -143,7 +150,8 @@ if [ -n "$reason" ]; then
   hash=null
   if [ -f "$output" ] && [ "$(stat -c %Y "$output")" -ge "$started" ]; then hash=\"$(sha256sum "$output" | cut -d' ' -f1)\"; fi
   printf '{"Reason":"%s","InactivityTimeoutSeconds":%s,"AbsoluteFailSafeTimeoutSeconds":%s,"ElapsedSeconds":%s,"StandardOutput":"%s","StandardError":"%s","LatestCheckpointSha256":%s}\n' \
-    "$reason" "$inactivity" "$absolute" $((SECONDS - begin)) "$output.timeout.stdout.log" "$output.timeout.stderr.log" "$hash" >"$output.timeout.json"
+    "$reason" "$inactivity" "$absolute" $((SECONDS - begin)) "$output.timeout.stdout.log" "$output.timeout.stderr.log" "$hash" >"$output.timeout.json.tmp"
+  mv "$output.timeout.json.tmp" "$output.timeout.json" # readers never see a partial record
   rm -f "$activity"
   die "dotnet stopped at $reason. Timeout evidence is $output.timeout.json. The checkpoint was not changed."
 fi
