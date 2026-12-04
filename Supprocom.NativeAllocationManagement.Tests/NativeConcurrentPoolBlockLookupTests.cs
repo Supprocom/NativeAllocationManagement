@@ -156,13 +156,13 @@ public sealed class NativeConcurrentPoolBlockLookupTests
         NativeOwnerKernel kernel = pool.KernelForTransfer;
         (NativePoolThreadCache exited, nuint block) = RunExitedOwner(pool);
 
-        new ConcurrentPooled<int>(kernel, kernel.RentFilledAtBlockForTest(block, 4, 1)).Dispose();
+        new ConcurrentPooled<int>(kernel.RentFilledAtBlockForTest(block, 4, 1), 4).Dispose();
         _ = pool.GetStatistics();
         Assert.Equal(1, Volatile.Read(ref exited.Revoked));
 
         for (int index = 0; index < 3; index++)
         {
-            new ConcurrentPooled<int>(kernel, kernel.RentFilledAtBlockForTest(block, 4, index)).Dispose();
+            new ConcurrentPooled<int>(kernel.RentFilledAtBlockForTest(block, 4, index), 4).Dispose();
         }
 
         NativePoolThreadCache? own = kernel.ThreadCacheForTest();
