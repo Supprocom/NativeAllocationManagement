@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Supprocom.NativeAllocationManagement.Performance;
 using Xunit.Abstractions;
 
@@ -29,7 +30,7 @@ public sealed class AllocatorPerformanceRegressionTests
         Assert.Equal("0", report.TieredCompilation);
         Assert.Equal("0", report.TieredPgo);
         Assert.Equal(8, report.SampleCount);
-        Assert.Equal(AllocatorPerformanceRegression.RegionMinimumSpeedup, report.MinimumSpeedup);
+        Assert.Equal(1.10d, report.MinimumSpeedup);
         Assert.Equal(report.SampleCount, report.Pairs.Length);
         Assert.True(
             report.MedianSpeedup >= report.MinimumSpeedup,
@@ -198,6 +199,75 @@ public sealed class AllocatorPerformanceRegressionTests
         }
     }
 
+    // Code generation of the unchanged workers for diagnosis (CI prints the logs): instrumentation is not timing
+    // acceptance, so a floor miss (exit 3) passes when the report and the exit agree. CI: NAM_RUN_JIT_CAPTURE=1.
+    [EnvironmentFact("NAM_RUN_JIT_CAPTURE")]
+    public async Task InstrumentedWorkersReconcileOutputAndExit()
+    {
+        string root = Path.Combine(Environment.GetEnvironmentVariable("NAM_EVIDENCE_ROOT") ?? Path.GetTempPath(),
+            "allocator-jit-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        string worker = typeof(AllocatorPerformanceRegression).Assembly.Location;
+        bool retain = PackageFixtureEvidence.IsEnabled(Environment.GetEnvironmentVariable("NAM_RETAIN_PACKAGE_EVIDENCE"));
+        foreach (string tiering in (string[])["controlled", "default"])
+        {
+            foreach (string kind in (string[])["Probe", "Region", "Arena"])
+            {
+                string log = Path.Combine(root, $"{tiering}-{kind}.jit.log");
+                ProcessStartInfo start = new(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+                {
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+                foreach (string argument in kind is "Probe" ? [worker, "--region-jit-probe"] : (string[])[worker, "--allocator-regression-worker", "--kind", kind])
+                    start.ArgumentList.Add(argument);
+                foreach (string key in start.Environment.Keys.Where(IsJitSetting).ToArray())
+                    start.Environment.Remove(key);
+                if (tiering is "controlled")
+                {
+                    start.Environment["DOTNET_TieredCompilation"] = "0";
+                    start.Environment["DOTNET_TieredPGO"] = "0";
+                }
+
+                start.Environment["DOTNET_JitDisasm"] = "MeasureRegion MeasureArena MeasureArrayPools ProbeNewLease ProbeNewAccess LeaseInitialized Initialize EnterBorrow Read Reserve";
+                start.Environment["DOTNET_JitStdOutFile"] = log;
+                WorkerResult result = await RunWorkerProcessAsync(start, worker, $"jit-{tiering}-{kind}", retain, 120_000,
+                    directory => _output.WriteLine($"allocatorJitEvidence={directory}")).ConfigureAwait(true);
+                string evidence = $"{tiering}-{kind} exited {result.ExitCode}: {result.StandardOutput}{result.StandardError}";
+                Assert.True(result.StandardError.Length == 0, evidence);
+                Assert.Contains(kind is "Probe" ? "NativeRegionJitProbe:ProbeNewLease" : "Measure" + kind,
+                    await File.ReadAllTextAsync(log).ConfigureAwait(true), StringComparison.Ordinal);
+                if (kind is "Probe")
+                {
+                    Assert.True(result.ExitCode == 0, evidence);
+                    Assert.Equal("28", result.StandardOutput.Trim());
+                    continue;
+                }
+
+                using JsonDocument report = JsonDocument.Parse(result.StandardOutput);
+                JsonElement value = report.RootElement;
+                Assert.True(result.ExitCode == (value.GetProperty("Passed").GetBoolean() ? 0 : 3), evidence);
+                Assert.Equal(8, value.GetProperty("SampleCount").GetInt32());
+                Assert.Equal(kind is "Region" ? 1.10d : 1.50d, value.GetProperty("MinimumSpeedup").GetDouble());
+                JsonElement[] pairs = [.. value.GetProperty("Pairs").EnumerateArray()];
+                Assert.Equal(8, pairs.Length);
+                foreach (JsonElement pair in pairs)
+                {
+                    JsonElement managed = pair.GetProperty("ArrayPool");
+                    JsonElement native = pair.GetProperty(kind);
+                    Assert.Equal(managed.GetProperty("Checksum").GetInt64(), native.GetProperty("Checksum").GetInt64());
+                    Assert.Equal(managed.GetProperty("LogicalBytes").GetInt64(), native.GetProperty("LogicalBytes").GetInt64());
+                }
+            }
+        }
+    }
+
+    // A caller's JIT or tiering setting must not reach a measured child. Windows matches names case-insensitively.
+    internal static bool IsJitSetting(string name)
+        => Regex.IsMatch(name, "^(DOTNET|COMPlus)_(Jit|Tiered|TC_)", RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(1));
+
     private async Task<TReport> RunWorkerAsync<TReport>(
         string kind)
     {
@@ -225,7 +295,7 @@ public sealed class AllocatorPerformanceRegressionTests
             directory => _output.WriteLine($"allocatorWorkerEvidence={directory}")).ConfigureAwait(true);
         string evidence = result.StandardOutput + Environment.NewLine + result.StandardError;
         Assert.True(result.ExitCode == 0, evidence);
-        Assert.DoesNotContain("Unhandled exception", result.StandardError, StringComparison.Ordinal);
+        Assert.True(result.StandardError.Length == 0, evidence);
         return JsonSerializer.Deserialize<TReport>(result.StandardOutput)
             ?? throw new InvalidDataException($"The {kind} regression report was empty.");
     }

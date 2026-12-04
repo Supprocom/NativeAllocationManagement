@@ -4,7 +4,6 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Xunit.Abstractions;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
@@ -26,7 +25,7 @@ public sealed class PublishedRegionComparisonTests
         _output = output;
     }
 
-    [PublishedRegionFact]
+    [EnvironmentFact("NAM_RUN_PUBLISHED_REGION")]
     public async Task CandidateRegionIsNotMateriallySlowerThanThePublishedRuntime()
     {
         string root = Path.Combine(Environment.GetEnvironmentVariable("NAM_EVIDENCE_ROOT") ?? Path.GetTempPath(),
@@ -117,11 +116,12 @@ public sealed class PublishedRegionComparisonTests
 
     private async Task<(bool Passed, double RegionMilliseconds)> RunPairMemberAsync(string mode, int pair, string variant, string root)
     {
-        Dictionary<string, string?> environment = [];
-        foreach (System.Collections.DictionaryEntry item in Environment.GetEnvironmentVariables())
+        string name = $"{mode}-{pair}-{variant}";
+        string cpuPath = Path.Combine(root, name + ".cpu.json");
+        Dictionary<string, string?> environment = new(StringComparer.Ordinal) { ["NAM_REGION_CPU_EVIDENCE"] = cpuPath };
+        foreach (string key in Environment.GetEnvironmentVariables().Keys)
         {
-            string key = (string)item.Key;
-            if (Regex.IsMatch(key, "^(DOTNET_|COMPlus_)(Jit|Tiered|TC_)", RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(1)))
+            if (AllocatorPerformanceRegressionTests.IsJitSetting(key))
                 environment[key] = null;
         }
 
@@ -131,13 +131,19 @@ public sealed class PublishedRegionComparisonTests
             environment["DOTNET_TieredPGO"] = "0";
         }
 
-        string name = $"{mode}-{pair}-{variant}";
+        DateTimeOffset started = DateTimeOffset.UtcNow;
         (int exit, string output) = await RunAsync("dotnet", [Path.Combine(root, variant, "PublishedRegionWorker.dll")], root, environment, 10_000, name, allowedExit: 3).ConfigureAwait(true);
+        DateTimeOffset ended = DateTimeOffset.UtcNow;
         _output.WriteLine(name + ": " + output.Trim());
+        using (JsonDocument cpu = JsonDocument.Parse(await File.ReadAllTextAsync(cpuPath).ConfigureAwait(true)))
+        {
+            double processor = cpu.RootElement.GetProperty("ProcessorMilliseconds").GetDouble();
+            Assert.True(double.IsFinite(processor) && processor > 0, $"{name} recorded {processor} ms of CPU.");
+            Assert.InRange(cpu.RootElement.GetProperty("ObservedAt").GetDateTimeOffset(), started, ended);
+        }
+
         using JsonDocument report = JsonDocument.Parse(output);
         JsonElement value = report.RootElement;
-        bool passed = value.GetProperty("Passed").GetBoolean();
-        Assert.Equal(passed ? 0 : 3, exit);
         Assert.Equal(512, value.GetProperty("Iterations").GetInt32());
         Assert.Equal(8, value.GetProperty("SampleCount").GetInt32());
         Assert.Equal(1.10, value.GetProperty("MinimumSpeedup").GetDouble());
@@ -146,6 +152,8 @@ public sealed class PublishedRegionComparisonTests
         Assert.Equal(knob, value.GetProperty("TieredPgo").GetString());
         JsonElement[] pairs = [.. value.GetProperty("Pairs").EnumerateArray()];
         Assert.Equal(8, pairs.Length);
+        List<double> speedups = [];
+        double regionTotal = 0, managedTotal = 0;
         for (int index = 0; index < pairs.Length; index++)
         {
             JsonElement sample = pairs[index];
@@ -167,9 +175,34 @@ public sealed class PublishedRegionComparisonTests
                 Assert.InRange(side.GetProperty("Attempt").GetInt32(), 1, 3);
                 Assert.True(side.GetProperty("ElapsedMilliseconds").GetDouble() >= 10);
             }
+
+            double managedMilliseconds = managed.GetProperty("ElapsedMilliseconds").GetDouble();
+            double nativeMilliseconds = native.GetProperty("ElapsedMilliseconds").GetDouble();
+            AssertReported(managedMilliseconds / nativeMilliseconds, sample, "Speedup");
+            speedups.Add(managedMilliseconds / nativeMilliseconds);
+            regionTotal += nativeMilliseconds;
+            managedTotal += managedMilliseconds;
         }
 
-        return (passed, value.GetProperty("RegionElapsedMilliseconds").GetDouble());
+        // The report's arithmetic and verdict are recomputed from its samples, never trusted.
+        speedups.Sort();
+        double median = (speedups[3] + speedups[4]) / 2;
+        double aggregate = managedTotal / regionTotal;
+        AssertReported(median, value, "MedianSpeedup");
+        AssertReported(aggregate, value, "AggregateSpeedup");
+        AssertReported(regionTotal, value, "RegionElapsedMilliseconds");
+        AssertReported(managedTotal, value, "ArrayPoolElapsedMilliseconds");
+        // With tiering on, the first samples run unoptimized code and dominate the total, so Default holds only the median.
+        bool passed = median >= 1.10 && (mode is "Default" || aggregate >= 1.10);
+        Assert.Equal(passed, value.GetProperty("Passed").GetBoolean());
+        Assert.Equal(passed ? 0 : 3, exit);
+        return (passed, regionTotal);
+    }
+
+    private static void AssertReported(double expected, JsonElement report, string property)
+    {
+        double reported = report.GetProperty(property).GetDouble();
+        Assert.True(Math.Abs(reported - expected) <= 1e-12 * Math.Max(1, Math.Abs(expected)), $"{property} {reported} differs from {expected} recomputed from the samples.");
     }
 
     private static async Task<(int Exit, string Output)> RunAsync(string file, string[] arguments, string directory, Dictionary<string, string?>? environment,
@@ -194,12 +227,16 @@ public sealed class PublishedRegionComparisonTests
     }
 }
 
+// A test CI runs in its own step: it runs only when the named variable is "1".
 [AttributeUsage(AttributeTargets.Method)]
-internal sealed class PublishedRegionFactAttribute : FactAttribute
+internal sealed class EnvironmentFactAttribute : FactAttribute
 {
-    public PublishedRegionFactAttribute()
+    public EnvironmentFactAttribute(string variable)
     {
-        if (!string.Equals(Environment.GetEnvironmentVariable("NAM_RUN_PUBLISHED_REGION"), "1", StringComparison.Ordinal))
-            Skip = "Set NAM_RUN_PUBLISHED_REGION=1 to compare against the published 0.3.5 runtime (network, Release build).";
+        Variable = variable;
+        if (!string.Equals(Environment.GetEnvironmentVariable(variable), "1", StringComparison.Ordinal))
+            Skip = $"Set {variable}=1 to run this test.";
     }
+
+    public string Variable { get; }
 }

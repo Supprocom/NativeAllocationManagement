@@ -12,6 +12,13 @@ case $rid in
   win-arm64) sha=f78ecd8b48e24fd72ee604687b75f1bbb81505e8343f7d52e4baf9ea32372557eb30e88facaaad195bf2646fcce117fd941e49da0d5bdee1d60d63d836968429 ;;
   *) echo "Unknown RID: $rid" >&2; exit 1 ;;
 esac
+# The SDK must run on its native OS and architecture, never under emulation. On Windows the registry
+# names the machine's architecture even to an emulated process.
+if command -v cygpath >/dev/null; then
+  os=win arch=$(tr -d '\0' <'/proc/registry/HKEY_LOCAL_MACHINE/SYSTEM/CurrentControlSet/Control/Session Manager/Environment/PROCESSOR_ARCHITECTURE')
+else os=linux arch=$(uname -m); fi
+case $arch in AMD64 | x86_64) arch=x64 ;; ARM64 | aarch64) arch=arm64 ;; esac
+[ "$os-$arch" = "$rid" ] || { echo "The requested SDK must execute on its native OS and architecture, not $os-$arch." >&2; exit 1; }
 ext=tar.gz; [ "${rid#win-}" = "$rid" ] || ext=zip
 archive=$ev/tools/dotnet-sdk-$version-$rid.$ext
 if [ -e "$tools" ] || [ -e "$archive" ]; then echo "The SDK root and archive must be new." >&2; exit 1; fi
