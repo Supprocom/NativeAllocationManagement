@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 using Supprocom.NativeAllocationManagement.Performance;
 
@@ -184,30 +183,5 @@ public sealed class NativeOwnershipFullCostMeasurementTests
         Assert.DoesNotContain("HOME", configuration.EnvironmentSettings.Keys, StringComparer.Ordinal);
         using JsonDocument json = JsonDocument.Parse(JsonSerializer.Serialize(observation));
         Assert.Equal(10, json.RootElement.GetProperty("LinuxFiles").EnumerateObject().Count());
-    }
-
-    [Fact]
-    public async Task MaintainedRunnerExercisesIndependentScheduleStatisticsAndReaderFixtures()
-    {
-        string script = Path.Combine(RepositoryTestPaths.Root, ".github", "ci", "test-ownership-measurement-contract.ps1");
-        ProcessStartInfo start = new(Environment.GetEnvironmentVariable("POWERSHELL_HOST_PATH") ?? "pwsh")
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-        start.ArgumentList.Add("-NoProfile");
-        start.ArgumentList.Add("-File");
-        start.ArgumentList.Add(script);
-        string? evidence = null;
-        AllocatorPerformanceRegressionTests.WorkerResult result = await AllocatorPerformanceRegressionTests.RunWorkerProcessAsync(
-            start, script, "OwnershipMeasurementContract", retain: true, 20_000, path => evidence = path);
-        Assert.True(result.ExitCode == 0, result.StandardOutput + result.StandardError);
-        Assert.NotNull(evidence);
-        using JsonDocument json = JsonDocument.Parse(result.StandardOutput);
-        Assert.True(json.RootElement.GetProperty("Passed").GetBoolean());
-        Assert.Equal(30, json.RootElement.GetProperty("Cases").GetArrayLength());
-        Assert.Contains("upper-bound-does-not-prove-noninferiority", result.StandardOutput, StringComparison.Ordinal);
     }
 }

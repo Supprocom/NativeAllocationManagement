@@ -6,7 +6,7 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 
 public sealed class AllocatorWorkerEvidenceTests
 {
-    // Normal completion includes cold PowerShell startup on a shared host.
+    // Normal completion includes cold shell startup on a shared host.
     // Deliberate timeout behavior has its own short, unchanged deadline below.
     private const int NormalExitTimeoutMilliseconds = 60_000;
 
@@ -16,7 +16,7 @@ public sealed class AllocatorWorkerEvidenceTests
     public async Task ActualSuccessAndFailureKeepExactOutputAndIdentities(int exitCode)
     {
         const string output = "{\"Checksum\":9025015936285474816}";
-        string script = CreateScript($"[Console]::Out.WriteLine('{output}'); [Console]::Error.WriteLine('actual stderr'); exit {exitCode}");
+        string script = CreateScript($"echo '{output}'; echo 'actual stderr' >&2; exit {exitCode}");
         ProcessStartInfo start = Start(script);
         string? directory = null;
         AllocatorPerformanceRegressionTests.WorkerResult result =
@@ -24,8 +24,8 @@ public sealed class AllocatorWorkerEvidenceTests
                 NormalExitTimeoutMilliseconds, value => directory = value);
 
         Assert.Equal(exitCode, result.ExitCode);
-        Assert.Equal(output + Environment.NewLine, result.StandardOutput);
-        Assert.Equal("actual stderr" + Environment.NewLine, result.StandardError);
+        Assert.Equal(output + "\n", result.StandardOutput);
+        Assert.Equal("actual stderr\n", result.StandardError);
         Assert.NotNull(directory);
         Assert.Equal(result.StandardOutput, await File.ReadAllTextAsync(Path.Combine(directory, "stdout.log")));
         Assert.Equal(result.StandardError, await File.ReadAllTextAsync(Path.Combine(directory, "stderr.log")));
@@ -56,7 +56,7 @@ public sealed class AllocatorWorkerEvidenceTests
     [Fact]
     public async Task ActualTimeoutKeepsPartialStreamsAndNeverClaimsSuccess()
     {
-        string script = CreateScript("[Console]::Out.WriteLine('partial stdout'); [Console]::Error.WriteLine('partial stderr'); Start-Sleep -Seconds 30");
+        string script = CreateScript("echo 'partial stdout'; echo 'partial stderr' >&2; sleep 30");
         string? directory = null;
         await Assert.ThrowsAsync<TimeoutException>(() =>
             AllocatorPerformanceRegressionTests.RunWorkerProcessAsync(Start(script), script, "TimeoutFixture", retain: true,
@@ -66,8 +66,8 @@ public sealed class AllocatorWorkerEvidenceTests
         Assert.True(command.RootElement.GetProperty("TimedOut").GetBoolean());
         Assert.NotEqual(0, command.RootElement.GetProperty("ExitCode").GetInt32());
         Assert.Equal(5d, command.RootElement.GetProperty("DeadlineSeconds").GetDouble());
-        Assert.Equal("partial stdout" + Environment.NewLine, await File.ReadAllTextAsync(Path.Combine(directory, "stdout.log")));
-        Assert.Equal("partial stderr" + Environment.NewLine, await File.ReadAllTextAsync(Path.Combine(directory, "stderr.log")));
+        Assert.Equal("partial stdout\n", await File.ReadAllTextAsync(Path.Combine(directory, "stdout.log")));
+        Assert.Equal("partial stderr\n", await File.ReadAllTextAsync(Path.Combine(directory, "stderr.log")));
     }
 
     [Fact]
@@ -91,36 +91,34 @@ public sealed class AllocatorWorkerEvidenceTests
     [Fact]
     public async Task DisabledRetentionRunsWithoutCreatingEvidence()
     {
-        string script = CreateScript("[Console]::Out.WriteLine('not retained'); exit 0");
+        string script = CreateScript("echo 'not retained'; exit 0");
         bool created = false;
         AllocatorPerformanceRegressionTests.WorkerResult result =
             await AllocatorPerformanceRegressionTests.RunWorkerProcessAsync(Start(script), script, "DisabledFixture", retain: false,
                 NormalExitTimeoutMilliseconds, _ => created = true);
         Assert.Equal(0, result.ExitCode);
         Assert.False(created);
-        Assert.Equal("not retained" + Environment.NewLine, result.StandardOutput);
+        Assert.Equal("not retained\n", result.StandardOutput);
     }
 
     private static string CreateScript(string content)
     {
         string directory = Path.Combine(Path.GetTempPath(), "nam-allocator-evidence-fixture-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        string script = Path.Combine(directory, "worker.ps1");
+        string script = Path.Combine(directory, "worker.sh");
         File.WriteAllText(script, content);
         return script;
     }
 
     private static ProcessStartInfo Start(string script)
     {
-        ProcessStartInfo start = new(Environment.GetEnvironmentVariable("POWERSHELL_HOST_PATH") ?? "pwsh")
+        ProcessStartInfo start = new("sh")
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true
         };
-        start.ArgumentList.Add("-NoProfile");
-        start.ArgumentList.Add("-File");
         start.ArgumentList.Add(script);
         start.Environment["DOTNET_TieredCompilation"] = "0";
         start.Environment["DOTNET_TieredPGO"] = "0";
