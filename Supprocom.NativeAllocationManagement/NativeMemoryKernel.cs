@@ -9108,6 +9108,8 @@ internal sealed partial class NativeOwnerKernel
                     }
 
                     ClearReferenceStorage(allocation);
+                    // Lease handles read the lifecycle without the scope epoch (ConcurrentPooled.TryDirectView).
+                    allocation.Lifecycle = NativeAllocationLifecycle.Returned;
                     if (allocation.Slab is not null
                         && allocation.Length > 0)
                     {
@@ -11600,9 +11602,11 @@ internal sealed partial class NativeOwnerKernel
     {
         int leases = generation.Allocations.Count;
         int recordOperations = 0;
+        int cachedRecords = 0;
         foreach (NativeAllocation record in generation.Allocations)
         {
             recordOperations += record.ActiveOperations;
+            cachedRecords += record.OwnerThread is null ? 0 : 1;
             if ((record.IsScoped && record.ScopeEpoch != generation.ScopeEpoch)
                 || record.OneShot
                 || (record.OwnerThread is { } owner && ThreadEnded(owner)))
@@ -11611,7 +11615,10 @@ internal sealed partial class NativeOwnerKernel
             }
         }
 
-        return leases - Math.Max(0, generation.ActiveOperations - recordOperations);
+        // A transferable lease's cached operation is counted in the generation too, but its
+        // lease stays out. The fold clears OwnerThread on a transferable record, so only records
+        // that still name their thread can be one-shot rentals.
+        return leases - Math.Min(cachedRecords, Math.Max(0, generation.ActiveOperations - recordOperations));
     }
 
     private void EnsureOwnerWideIdleLocked(string operation, string reason)
