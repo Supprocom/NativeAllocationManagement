@@ -5,7 +5,8 @@ namespace Supprocom.NativeAllocationManagement;
 /// <summary>Adds a <see cref="MemoryPool{T}"/> view to byte pools.</summary>
 public static class NativeConcurrentPoolExtensions
 {
-    /// <summary>Gets a <see cref="MemoryPool{T}"/> view of this pool.</summary>
+    /// <summary>Gets a <see cref="MemoryPool{T}"/> whose buffers are rented from this pool, for System.IO.Pipelines, sockets and streams.</summary>
+    /// <remarks>Each rent is a lease from this pool, returned when its owner is disposed, on any thread. The pool's budget, statistics and trimming cover these leases. Disposing the view does nothing; dispose the pool itself.</remarks>
     /// <param name="pool">The pool whose storage the view rents.</param>
     /// <returns>The same view on every call for one pool.</returns>
     [NativeReceiverBorrow]
