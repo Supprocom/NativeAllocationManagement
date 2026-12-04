@@ -6799,8 +6799,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             // A positional pattern variable ("is (var alias, _)") has no pattern or Deconstruct operation after lowering: its
             // first read finds the copy here. It is reported once and does not own, so it adds no NAM1003.
-            if (symbol is ILocalSymbol { DeclaringSyntaxReferences: [var declaration] }
-                && declaration.GetSyntax(_context.CancellationToken) is SingleVariableDesignationSyntax { Parent.Parent: SubpatternSyntax { Parent: PositionalPatternClauseSyntax } } designation)
+            if (symbol is ILocalSymbol { DeclaringSyntaxReferences.Length: 1 } local
+                && local.DeclaringSyntaxReferences[0].GetSyntax(_context.CancellationToken) is SingleVariableDesignationSyntax { Parent.Parent: SubpatternSyntax { Parent: PositionalPatternClauseSyntax } } designation)
             {
                 handle.IsBorrowed = true;
                 ExpressionSyntax? input = null;
