@@ -289,6 +289,9 @@ public readonly record struct NativeMemoryStatistics(
     /// <summary>Gets actual physical free calls accounted in this epoch.</summary>
     public long FreeCount { get; init; }
 
+    /// <summary>Gets transfers whose storage the finalizer freed because they were never disposed.</summary>
+    public long FinalizedTransferCount { get; init; }
+
     /// <summary>Gets the accounting epoch; only internal quiescent measurement resets advance it.</summary>
     public long MetricsEpoch { get; init; }
 
@@ -1539,6 +1542,11 @@ internal sealed class NativeAllocation
         NativeOperationAdmission.Count(ref _operationAdmission);
 
     internal int InitializedLength { get; set; }
+
+    // The memory manager of the lease this record last served through
+    // ConcurrentPooled.AsMemory; it decides whether a return waits for pins.
+    // Null for a record no lease asked memory of.
+    internal INativeLeaseMemory? LeaseMemory;
 
     // The thread cache that holds this record, free or leased; see NativePoolThreadCache.
     internal NativePoolThreadCache? CacheOwner;
@@ -8755,6 +8763,11 @@ internal sealed partial class NativeOwnerKernel
 
         ExitGenerationOperation(generation);
     }
+
+    // Ends one operation a pinned Memory<T> held on the generation; the same
+    // exit an operation token makes.
+    internal void ExitPinnedOperation(NativeGeneration generation) =>
+        ExitGenerationOperation(generation);
 
     private void ExitGenerationOperation(NativeGeneration generation)
     {

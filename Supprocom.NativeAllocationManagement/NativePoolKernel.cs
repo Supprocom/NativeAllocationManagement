@@ -111,7 +111,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     // rest to native memory, releasing their budget charges.
     private void ReleaseKeptSlabs()
     {
-        if (_budget is null)
+        if (_budget?.TraceEnabled != true)
         {
             KeepLargeSlabs();
         }
@@ -716,7 +716,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
         // Large slabs go to NativeLargeBlocks first, so a pool that grew past
         // the reuse limit can still be kept with the rest.
-        if (_budget is null && _retainedBytes > ReuseLimitBytes)
+        if (_budget?.TraceEnabled != true && _retainedBytes > ReuseLimitBytes)
         {
             KeepLargeSlabs();
         }
@@ -730,7 +730,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         // region's is: disposal refused live leases, so no lease can reach
         // these slabs. A budgeted pool is not kept when its budget traces.
         // Without a budget, large slabs go to NativeLargeBlocks first.
-        if (_budget is null)
+        if (_budget?.TraceEnabled != true)
         {
             KeepLargeSlabs();
         }
@@ -749,7 +749,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             Slab slab = _slabs[index];
             nuint bytes = slab.AllocationBytes;
             if (slab.State != SlabState.Free
-                || !NativeLargeBlocks.TryKeep((void*)slab.Pointer, bytes, slab.MetricsEpoch))
+                || !NativeLargeBlocks.TryKeep((void*)slab.Pointer, bytes, slab.MetricsEpoch, _budget, Id, slab.Ordinal))
             {
                 continue;
             }
@@ -1148,9 +1148,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
                 }
 
                 nuint keptBytes = 0;
-                memory = _budget is null
-                    ? NativeLargeBlocks.TryTake(backingBytes, out keptBytes, out metricsEpoch)
-                    : null;
+                memory = NativeLargeBlocks.TryTake(backingBytes, backingBytes, _budget, Id, out keptBytes, out metricsEpoch);
                 if (memory != null)
                 {
                     // Still counted from when it was kept.
