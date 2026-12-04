@@ -450,7 +450,7 @@ internal sealed class NativeLeaseMemoryManager<T> : MemoryManager<T>, INativeLea
     // Rents a transferable lease, so any thread can return it, and publishes a manager that owns it.
     internal static NativeLeaseMemoryManager<T> RentOwned(NativeOwnerKernel kernel, int length)
     {
-        NativePoolLease lease = kernel.RentFilled(length, default(T)!, fill: false, transferable: true);
+        NativePoolLease lease = kernel.RentTransferableFilled(length, default(T)!, fill: false);
         NativeLeaseMemoryManager<T> manager = new(kernel, lease.AllocationState, lease.AllocationId, lease.AllocationState.Length);
         manager._memory = manager.Memory;
         manager._ownsLease = true;
