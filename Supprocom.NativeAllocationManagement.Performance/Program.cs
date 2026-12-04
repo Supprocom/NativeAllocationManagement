@@ -40,6 +40,16 @@ internal static class Program
             return await NativeAnalyzerCancellationWorker.RunAsync(cancellationResponse, projectDirectory).ConfigureAwait(false);
         }
 
+        if (args is ["--stress-pool", string poolThreads, string poolSeconds, string poolScenario])
+        {
+            return PoolStress.Run(int.Parse(poolThreads, CultureInfo.InvariantCulture), int.Parse(poolSeconds, CultureInfo.InvariantCulture), poolScenario);
+        }
+
+        if (args is ["--stress-arena", string arenaThreads, string arenaSeconds, string arenaScenario])
+        {
+            return ArenaStress.Run(int.Parse(arenaThreads, CultureInfo.InvariantCulture), int.Parse(arenaSeconds, CultureInfo.InvariantCulture), arenaScenario);
+        }
+
         if (args is ["--allocator-regression-worker", "--kind", "Region"])
         {
             RegionRegressionReport report =
