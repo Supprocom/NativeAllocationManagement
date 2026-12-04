@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 public sealed class NativeFastOwnerDiagnosticTests
@@ -120,6 +122,7 @@ public sealed class NativeFastOwnerDiagnosticTests
     }
 
     [Fact]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void RepeatedFastCaptureDoesNotAllocateOrChangeMeasurementEpoch()
     {
         using NativePool<int> pool = new(preLease: 4, returnMemoryOnDispose: NativeMemoryReturn.Free);
@@ -128,24 +131,20 @@ public sealed class NativeFastOwnerDiagnosticTests
         long epoch = pool.CaptureDiagnosticSnapshot().MetricsEpoch;
         _ = arena.CaptureDiagnosticSnapshot();
         _ = region.CaptureDiagnosticSnapshot();
-        // As in NativeTransferValueTests: round 0 warms up; runtime work can land on this thread
-        // now and then (CI saw 7.7 KB on win-arm64), so a later zero round proves capture
-        // allocates nothing; real allocation fails every round.
-        long delta = 0;
-        for (int round = 0; round < 4 && (round == 0 || delta != 0); round++)
+        // AllocationAssert explains which runtime JIT work, if any, excuses a non-zero round.
+        using AllocationAssert.Probe probe = AllocationAssert.Start();
+        do
         {
-            long before = GC.GetAllocatedBytesForCurrentThread();
+            probe.BeginRound();
             for (int iteration = 0; iteration < 1024; iteration++)
             {
                 _ = pool.CaptureDiagnosticSnapshot();
                 _ = arena.CaptureDiagnosticSnapshot();
                 _ = region.CaptureDiagnosticSnapshot();
             }
-
-            delta = GC.GetAllocatedBytesForCurrentThread() - before;
         }
+        while (probe.EndRound());
 
-        Assert.Equal(0, delta);
         Assert.Equal(epoch, pool.CaptureDiagnosticSnapshot().MetricsEpoch);
         Assert.Equal(epoch, arena.CaptureDiagnosticSnapshot().MetricsEpoch);
         Assert.Equal(epoch, region.CaptureDiagnosticSnapshot().MetricsEpoch);

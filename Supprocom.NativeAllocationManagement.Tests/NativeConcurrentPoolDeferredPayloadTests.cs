@@ -1,8 +1,7 @@
 namespace Supprocom.NativeAllocationManagement.Tests;
 
-// A cached return leaves its payload in the thread cache until the owner's
-// next rent takes its place or a fold reads the cache; the pool's statistics
-// must still be exact.
+// Cached rents and returns keep their payload in the thread cache until a fold
+// reads it; the pool's requested bytes must still be exact.
 public sealed class NativeConcurrentPoolDeferredPayloadTests
 {
     [Fact]
@@ -13,8 +12,7 @@ public sealed class NativeConcurrentPoolDeferredPayloadTests
         pool.Rent(32, 2).Dispose();
         pool.Rent(4, 3).Dispose();
         NativeOwnerStatistics statistics = pool.GetStatistics();
-        Assert.Equal(0, statistics.InitializedPayloadBytes);
-        Assert.Equal(128, statistics.PeakInitializedPayloadBytes);
+        Assert.Equal(0, statistics.RequestedBytes);
     }
 
     [Fact]
@@ -26,8 +24,7 @@ public sealed class NativeConcurrentPoolDeferredPayloadTests
         first.Dispose();
         second.Dispose();
         NativeOwnerStatistics statistics = pool.GetStatistics();
-        Assert.Equal(0, statistics.InitializedPayloadBytes);
-        Assert.Equal(96, statistics.PeakInitializedPayloadBytes);
+        Assert.Equal(0, statistics.RequestedBytes);
     }
 
     [Fact]
@@ -41,19 +38,17 @@ public sealed class NativeConcurrentPoolDeferredPayloadTests
         }
 
         NativeOwnerStatistics statistics = pool.GetStatistics();
-        Assert.Equal(0, statistics.InitializedPayloadBytes);
-        Assert.Equal(256, statistics.PeakInitializedPayloadBytes);
+        Assert.Equal(0, statistics.RequestedBytes);
     }
 
     [Fact]
-    public void AOneShotProcessAfterAReturnTakesItsPeakFromExactPayload()
+    public void AOneShotProcessAfterAReturnLeavesExactRequestedBytes()
     {
         using NativeConcurrentPool<int> pool = new();
         pool.Rent(64, 1).Dispose();
         Assert.Equal(5, pool.Process(4, 5, 0, static (span, _) => span[3]));
         NativeOwnerStatistics statistics = pool.GetStatistics();
-        Assert.Equal(0, statistics.InitializedPayloadBytes);
-        Assert.Equal(256, statistics.PeakInitializedPayloadBytes);
+        Assert.Equal(0, statistics.RequestedBytes);
     }
 
     [Fact]
@@ -61,13 +56,12 @@ public sealed class NativeConcurrentPoolDeferredPayloadTests
     {
         using NativeConcurrentPool<int> pool = new();
         pool.Rent(16, 1).Dispose();
-        // A scoped lease takes the locked path, which records this thread's
-        // cached peak against the generation's payload first.
+        // A scoped lease takes the locked path, which reads the generation's
+        // payload after folding this thread's cache.
         using (ConcurrentPooled<int> scoped = pool.LeaseScoped(2, static writer => writer.Fill(3)))
         {
             NativeOwnerStatistics during = pool.GetStatistics();
-            Assert.Equal(8, during.InitializedPayloadBytes);
-            Assert.Equal(64, during.PeakInitializedPayloadBytes);
+            Assert.Equal(8, during.RequestedBytes);
         }
     }
 }
