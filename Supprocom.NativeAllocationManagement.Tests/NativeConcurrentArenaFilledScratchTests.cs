@@ -22,7 +22,7 @@ public sealed class NativeConcurrentArenaFilledScratchTests
 
             return total;
         }));
-        Assert.Equal(64 + 64, arena.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(64 + 64, arena.GetStatistics().RequestedBytes);
         arena.ReleaseLeasesToNativeMemory();
         bool refused = false;
         try
@@ -85,7 +85,7 @@ public sealed class NativeConcurrentArenaFilledScratchTests
 
             Assert.All(failures, Assert.Null);
             arena.ReleaseLeasesToNativeMemory();
-            Assert.Equal(0, arena.GetStatistics().InitializedPayloadBytes);
+            Assert.Equal(0, arena.GetStatistics().RequestedBytes);
         }
     }
 
