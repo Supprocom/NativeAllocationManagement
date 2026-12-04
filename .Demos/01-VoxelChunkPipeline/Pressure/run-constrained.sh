@@ -72,10 +72,13 @@ image=${image:-nam-voxel-pressure:$short}
 output=${output:-$repo/artifacts/voxel-pressure-$short.json}
 compilation_output=${compilation_output:-$repo/artifacts/voxel-compilation-$short.json}
 
-# bounded SECONDS COMMAND...: stdout on success; the full streams and a failure on error or timeout.
+# bounded SECONDS COMMAND...: stdout on success (a warning on stderr is not a value); both streams and a failure on
+# error or timeout.
 bounded() {
-  local seconds=$1 result; shift
-  result=$(timeout -k 5 "$seconds" "$@" 2>&1) || { echo "$* failed or exceeded ${seconds}s." >&2; echo "$result" >&2; exit 1; }
+  local seconds=$1 result err; shift
+  err=$(mktemp)
+  result=$(timeout -k 5 "$seconds" "$@" 2>"$err") || { echo "$* failed or exceeded ${seconds}s." >&2; echo "$result" >&2; cat "$err" >&2; rm -f "$err"; exit 1; }
+  rm -f "$err"
   printf '%s\n' "$result"
 }
 

@@ -59,6 +59,8 @@ public sealed class PublishedRegionComparisonTests
             Assert.Equal(".NET 10.0.14", actual.GetProperty("Framework").GetString());
             Assert.Equal(RuntimeInformation.RuntimeIdentifier, actual.GetProperty("Rid").GetString());
             Assert.Equal(Path.Combine(directory, Dll), actual.GetProperty("RuntimePath").GetString());
+            if (string.Equals(variant, "Published", StringComparison.Ordinal))
+                Assert.Equal(RuntimeSha256, Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(Path.Combine(directory, Dll)).ConfigureAwait(true))));
         }
 
         bool candidateFloors = true;

@@ -286,6 +286,8 @@ public sealed class AllocatorPerformanceRegressionTests
         start.ArgumentList.Add("--allocator-regression-worker");
         start.ArgumentList.Add("--kind");
         start.ArgumentList.Add(kind);
+        foreach (string key in start.Environment.Keys.Where(IsJitSetting).ToArray())
+            start.Environment.Remove(key);
         start.Environment["DOTNET_TieredCompilation"] = "0";
         start.Environment["DOTNET_TieredPGO"] = "0";
 
