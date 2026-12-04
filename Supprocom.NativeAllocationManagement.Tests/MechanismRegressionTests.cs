@@ -335,11 +335,39 @@ public sealed class MechanismRegressionTests
             first.Dispose();
             second.Dispose();
 
-            // With every lease disposed the release has no lease record to clear, so it has no
-            // commit boundary to fail; a failure here is only reachable through RecycleScoped.
+            // With every lease disposed the rollover still moves each slab behind a pre-publication boundary.
+            NativeMemoryTestHooks.FailAtCommitBoundary(1);
+            InvalidOperationException failure = Assert.Throws<InvalidOperationException>(pool.ReleaseLeasesToNativeMemory);
+            Assert.Contains("slab transfer commit boundary 1", failure.Message, StringComparison.Ordinal);
+            Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
             pool.ReleaseLeasesToNativeMemory();
             Assert.Equal(0, pool.CurrentReferenceRootCountForTest);
             Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
+        }
+        finally
+        {
+            NativeMemoryTestHooks.Reset();
+            pool.Dispose();
+        }
+    }
+
+    [Fact]
+    public void ReturnCommitBoundaryFailureOverAnEndedThreadsLeaseLeavesThePoolActive()
+    {
+        NativeMemoryTestHooks.Reset();
+        NativeConcurrentPool<int> pool = new(preLease: 1, returnMemoryOnDispose: NativeMemoryReturn.Free);
+        try
+        {
+            // A lease of an ended thread is not counted out, but the return still clears its record.
+            Thread leaker = new(() => _ = pool.Rent(1, 41));
+            leaker.Start();
+            Assert.True(leaker.Join(TimeSpan.FromSeconds(10)));
+            NativeMemoryTestHooks.FailAtCommitBoundary(1);
+            InvalidOperationException failure = Assert.Throws<InvalidOperationException>(pool.ReturnMemoryToNativeMemory);
+            Assert.Contains("clear commit boundary 1", failure.Message, StringComparison.Ordinal);
+            Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
+            pool.ReturnMemoryToNativeMemory();
+            Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
         }
         finally
         {
@@ -390,7 +418,7 @@ public sealed class MechanismRegressionTests
     }
 
     [Fact]
-    public async Task TolerantLeaseReleaseDoesNotClearAReusedSlabUnderAnEnteredOperation()
+    public async Task TolerantLeaseReleaseIsRefusedWhileALeaseIsEnteredAndKeepsItsData()
     {
         NativeMemoryTestHooks.Reset();
         NativeConcurrentPool<string> pool = new(preLease: 1, returnMemoryOnDispose: NativeMemoryReturn.Free);
@@ -437,7 +465,7 @@ public sealed class MechanismRegressionTests
     }
 
     [Fact]
-    public async Task TolerantMemoryReturnKeepsEnteredDataUntilTheOperationExits()
+    public async Task TolerantMemoryReturnIsRefusedWhileALeaseIsEnteredAndKeepsItsData()
     {
         NativeMemoryTestHooks.Reset();
         NativeConcurrentPool<string> pool = new(preLease: 1, returnMemoryOnDispose: NativeMemoryReturn.Free);

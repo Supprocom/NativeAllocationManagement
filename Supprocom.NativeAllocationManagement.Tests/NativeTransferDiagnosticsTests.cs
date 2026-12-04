@@ -301,10 +301,14 @@ public sealed class NativeTransferDiagnosticsTests
         long extent = owner.CaptureSnapshot().OwnedBackingBytes;
         Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
         NativeTransferStatistics live = owner.CaptureSnapshot();
+        Assert.True(live.BindingIsActive);
+        Assert.Equal(1, live.LiveUniqueOwnerCount);
         Assert.Equal(extent, live.OwnedBackingBytes);
         Assert.True(live.HasReturnObligation);
         Assert.Equal(0, live.PayloadReturnCount);
         owner.Dispose();
+        Assert.False(owner.CaptureSnapshot().BindingIsActive);
+        Assert.Equal(0, owner.CaptureSnapshot().LiveUniqueOwnerCount);
         pool.ReturnMemoryToNativeMemory();
         Assert.Equal(NativeTransferLifecycle.Returned, owner.CaptureSnapshot().Lifecycle);
         Assert.Equal(extent, owner.CaptureSnapshot().PeakOwnedBackingBytes);

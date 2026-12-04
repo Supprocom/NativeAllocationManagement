@@ -321,6 +321,7 @@ public sealed class NativeSharingCustodyTests
         Assert.Equal(1, stale.CaptureSnapshot().PayloadReturnCount);
         pool.Dispose();
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+        Assert.Equal(0, stale.CaptureSnapshot().OwnedBackingBytes);
     }
 
     [Theory]

@@ -337,7 +337,7 @@ public readonly ref struct ConcurrentPooled<T>
     // pool-wide call frees, moves or reuses its storage (each refuses, see
     // NativeOwnerKernel.EnsureNoLeasesOutLocked), and a fold only moves its record. The
     // checks that remain are the default handle (null record) and the stale handle (id and
-    // lifecycle). References and hooked runs take the admitted path.
+    // lifecycle). References take the admitted path; operation hooks never see a direct view.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryDirectView(out NativeLeaseView<T> view)
     {
