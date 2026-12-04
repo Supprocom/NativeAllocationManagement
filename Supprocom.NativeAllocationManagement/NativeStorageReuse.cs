@@ -8,8 +8,6 @@ internal static class NativeStorageReuse
 {
     private static int s_sharedEpoch;
 
-    internal static int CurrentEpoch => NativeThreadState.Current.ReuseEpoch;
-
     internal static int SharedEpoch => Volatile.Read(ref s_sharedEpoch);
 
     internal static void InvalidateCurrentThreadForTest()
