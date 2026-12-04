@@ -241,9 +241,11 @@ public readonly ref struct ConcurrentPooled<T>
         return ProcessThroughToken<TState, TResult, TProcessor>(length, in state);
     }
 
-    // Out of line, so a caller inlining Process inlines the processor once.
+    // Out of line, so a caller inlining Process inlines the processor once. Internal for the
+    // pool's uncached one-shot Process, whose callback must keep the admission a strict release
+    // refuses on (the direct view above takes none).
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private TResult ProcessThroughToken<TState, TResult, TProcessor>(
+    internal TResult ProcessThroughToken<TState, TResult, TProcessor>(
         int length,
         scoped in TState state)
         where TState : allows ref struct

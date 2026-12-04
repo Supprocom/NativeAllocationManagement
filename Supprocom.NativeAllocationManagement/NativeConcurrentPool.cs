@@ -237,7 +237,7 @@ public sealed class NativeConcurrentPool<T> : IDisposable
         record.OneShot = true;
         try
         {
-            return lease.Process<TState, TResult, TProcessor>(length, in state);
+            return lease.ProcessThroughToken<TState, TResult, TProcessor>(length, in state);
         }
         finally
         {
