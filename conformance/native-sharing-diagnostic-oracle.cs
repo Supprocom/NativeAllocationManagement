@@ -16,7 +16,7 @@ internal static class NativeSharingDiagnosticOracle
         builder.Append(29);
         NativeTransfer<int>? source = builder.Complete();
         NativeShared<int> owner = NativeShared<int>.Create(ref source, new(3, 2));
-        Expected expected = Expected.Initial(owner.Id, builder.Id, 16, 8, new(3, 2));
+        Expected expected = Expected.Initial(owner.Id, builder.Id, 16, new(3, 2));
         Verify(owner.CaptureSnapshot(), expected, "initial");
         Check("source-consumed", source.HasValue, false, "initial");
         if (!owner.TryDowngrade(out NativeWeak<int> weak, out _))
@@ -157,8 +157,6 @@ internal static class NativeSharingDiagnosticOracle
         Check(nameof(actual.PayloadReleased), actual.PayloadReleased, expected.PayloadReleased, stage);
         Check(nameof(actual.OwnedBackingBytes), actual.OwnedBackingBytes, expected.OwnedBackingBytes, stage);
         Check(nameof(actual.BorrowedBackingBytes), actual.BorrowedBackingBytes, expected.BorrowedBackingBytes, stage);
-        Check(nameof(actual.InitializedPayloadBytes), actual.InitializedPayloadBytes, expected.InitializedPayloadBytes, stage);
-        Check(nameof(actual.PeakInitializedPayloadBytes), actual.PeakInitializedPayloadBytes, expected.PeakInitializedPayloadBytes, stage);
         Check(nameof(actual.ManagedBankBytes), actual.ManagedBankBytes, expected.ManagedBankBytes, stage);
         Check(nameof(actual.ShareCount), actual.ShareCount, expected.ShareCount, stage);
         Check(nameof(actual.WeakCreationCount), actual.WeakCreationCount, expected.WeakCreationCount, stage);
@@ -187,15 +185,15 @@ internal static class NativeSharingDiagnosticOracle
         long Id, long OwnerId, NativeSharingPreparation Preparation,
         int StrongBindingCount, int WeakBindingCount, int ActiveReadCount,
         int PeakStrongBindingCount, int PeakWeakBindingCount, bool Expired, bool PayloadReleased,
-        long OwnedBackingBytes, long BorrowedBackingBytes, long InitializedPayloadBytes,
-        long PeakInitializedPayloadBytes, long ManagedBankBytes, long ShareCount, long WeakCreationCount,
+        long OwnedBackingBytes, long BorrowedBackingBytes,
+        long ManagedBankBytes, long ShareCount, long WeakCreationCount,
         long SuccessfulUpgradeCount, long RejectedStrongCount, long RejectedWeakCount,
         long ExpiredUpgradeCount, long PayloadReturnCount, long DetachCount, long RejectedDetachCount,
         long PayloadReturnFailureCount, bool HistoryOverflowed)
     {
-        internal static Expected Initial(long id, long ownerId, long ownedBytes, long initializedBytes, NativeSharingPreparation preparation) =>
+        internal static Expected Initial(long id, long ownerId, long ownedBytes, NativeSharingPreparation preparation) =>
             new(id, ownerId, preparation, 1, 0, 0, 1, 0, false, false, ownedBytes, 0,
-                initializedBytes, initializedBytes, ((long)preparation.StrongBindingCount + preparation.WeakBindingCount) * BindingSlotBytes,
+                ((long)preparation.StrongBindingCount + preparation.WeakBindingCount) * BindingSlotBytes,
                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false);
 
         internal Expected AfterPayloadReturn() => this with
@@ -205,7 +203,6 @@ internal static class NativeSharingDiagnosticOracle
             PayloadReleased = true,
             OwnedBackingBytes = 0,
             BorrowedBackingBytes = 0,
-            InitializedPayloadBytes = 0,
             ManagedBankBytes = WeakBindingCount == 0 ? 0 : (long)Preparation.WeakBindingCount * BindingSlotBytes,
             PayloadReturnCount = 1
         };

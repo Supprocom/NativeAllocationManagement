@@ -25,7 +25,7 @@ public sealed class NativeStackBlockReuseTests
         }
 
         Assert.Equal(stashed + 1, exited.StashCount);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         Assert.Equal(1, Volatile.Read(ref exited.Revoked));
 
         // The revocation dropped the exited thread's cache: the same block now
@@ -41,7 +41,7 @@ public sealed class NativeStackBlockReuseTests
             next.Dispose();
         }
 
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -65,7 +65,7 @@ public sealed class NativeStackBlockReuseTests
         Assert.Equal(1, during);
         Assert.Equal(0, exited.ActiveOperations);
         held.Dispose();
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -111,7 +111,7 @@ public sealed class NativeStackBlockReuseTests
             }
 
             arena.ReleaseLeasesToNativeMemory();
-            Assert.Equal(0, arena.GetStatistics().InitializedPayloadBytes);
+            Assert.Equal(0, arena.GetStatistics().RequestedBytes);
         }
     }
 

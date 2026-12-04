@@ -11,3 +11,15 @@ Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Process<TState, TRe
 Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Process<TState, TResult>(int length, T value, TState state, Supprocom.NativeAllocationManagement.NativeSpanStateProcessor<T, TState, TResult>! processor) -> TResult
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Free = 1 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Reuse = 0 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.InitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.PeakInitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.InitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot.InitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot.InitializedPayloadBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot.PeakInitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot.PeakInitializedPayloadBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.InitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.InitializedPayloadBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.PeakInitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.PeakInitializedPayloadBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.PeakInitializedPayloadBytes.get -> long

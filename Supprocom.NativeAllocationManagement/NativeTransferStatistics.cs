@@ -51,10 +51,6 @@ public readonly record struct NativeTransferStatistics
     public int LiveUniqueOwnerCount { get; internal init; }
     /// <summary>Gets whether this control's cleanup obligation remains uncompleted, including an invalidated, retiring or shared payload; it does not grant unique access.</summary>
     public bool HasReturnObligation { get; internal init; }
-    /// <summary>Gets the initialized logical extent while payload custody remains live; shared and unique lineage observations are not additive.</summary>
-    public long InitializedPayloadBytes { get; internal init; }
-    /// <summary>Gets the initial initialized logical extent, retained as a lifetime peak after return.</summary>
-    public long PeakInitializedPayloadBytes { get; internal init; }
     /// <summary>Gets complete associated NAM-owned backing still retained through this control's uncompleted obligation, not a domain aggregate or free event.</summary>
     public long OwnedBackingBytes { get; internal init; }
     /// <summary>Gets complete associated provider-owned backing still registered through the uncompleted obligation, separate from owned storage.</summary>
