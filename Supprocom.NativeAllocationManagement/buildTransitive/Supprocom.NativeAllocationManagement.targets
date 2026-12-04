@@ -12,10 +12,6 @@
     <ItemGroup>
       <_NAMBundledAnalyzer Include="@(Analyzer)"
                            Condition="$([System.String]::Copy('%(Analyzer.Identity)').ToLowerInvariant().Contains('supprocom.nativeallocationmanagement.analyzers.dll'))" />
-      <!-- A project that reaches NAM through a ProjectReference gets the package's build targets but not its private analyzer asset. -->
-      <_NAMBundledAnalyzer Include="$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', 'analyzers', 'dotnet', 'cs', '$(NAMAnalyzerAssemblyName)'))"
-                           Condition="'@(_NAMBundledAnalyzer)' == '' and Exists($([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', 'analyzers', 'dotnet', 'cs', '$(NAMAnalyzerAssemblyName)')))" />
-      <Analyzer Include="@(_NAMBundledAnalyzer)" Exclude="@(Analyzer)" />
     </ItemGroup>
     <Error Condition="'@(_NAMBundledAnalyzer)' == ''"
            Code="NAM9001"
