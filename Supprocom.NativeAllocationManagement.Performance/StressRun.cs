@@ -3,9 +3,11 @@ global using StressState = (long Base, long Step, System.Collections.Concurrent.
 #pragma warning disable CA1031 // A stress harness must report every worker failure, whatever its type.
 #pragma warning disable CS0649 // The static origin byte is only an address reference.
 using System.Diagnostics;
+using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Supprocom.NativeAllocationManagement.Performance;
 
@@ -118,11 +120,46 @@ internal readonly struct StressCheck<T> : INativeSpanProcessor<T, StressState, i
             }
         }
 
+        if (bad != 0)
+        {
+            Report(values, state);
+        }
+
         if (state.Release && state.Marks is not null)
         {
             state.Marks.TryRemove(StressRun.Address(values), out _);
         }
 
         return bad;
+    }
+
+    // A failed check prints its pattern: the block's address and length, then each run of wrong elements with the
+    // expected and found values at its ends, so a foreign writer (another lease's base and step) can be told apart.
+    private static void Report(scoped Span<T> values, scoped in StressState state)
+    {
+        StringBuilder line = new();
+        line.Append(CultureInfo.InvariantCulture, $"mismatch {typeof(T).Name} address={StressRun.Address(values)} length={values.Length} base={state.Base} step={state.Step}:");
+        int i = 0;
+        int runs = 0;
+        while (i < values.Length && runs < 16)
+        {
+            if (values[i] == T.CreateTruncating(state.Base + (state.Step * i)))
+            {
+                i++;
+                continue;
+            }
+
+            int end = i;
+            while (end + 1 < values.Length && values[end + 1] != T.CreateTruncating(state.Base + (state.Step * (end + 1))))
+            {
+                end++;
+            }
+
+            line.Append(CultureInfo.InvariantCulture, $" [{i}..{end}] want {T.CreateTruncating(state.Base + (state.Step * i))}..{T.CreateTruncating(state.Base + (state.Step * end))} found {values[i]}..{values[end]}");
+            i = end + 1;
+            runs++;
+        }
+
+        Console.Error.WriteLine(line.ToString());
     }
 }
