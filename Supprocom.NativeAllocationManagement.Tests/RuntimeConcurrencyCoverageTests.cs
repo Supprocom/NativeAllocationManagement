@@ -24,7 +24,7 @@ public sealed class RuntimeConcurrencyCoverageTests
         string[] operations = ["Clear", "CopyFrom", "CopyTo", "Access", "Read"];
         foreach (NativeMemoryReturn policy in Enum.GetValues<NativeMemoryReturn>())
         {
-            NativeConcurrentPool<int> pool = new();
+            NativeConcurrentPool<string> pool = new();
             try
             {
                 foreach (string operation in operations)
@@ -87,13 +87,13 @@ public sealed class RuntimeConcurrencyCoverageTests
     {
         foreach (NativeMemoryReturn policy in Enum.GetValues<NativeMemoryReturn>())
         {
-            NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: policy);
+            NativeConcurrentPool<string> pool = new(returnMemoryOnDispose: policy);
             using ManualResetEventSlim entered = new();
             using ManualResetEventSlim release = new();
             Exception? disposeException = null;
             NativeMemoryTestHooks.SetOperationEntered(operation =>
             {
-                if (!string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
+                if (!string.Equals(operation, nameof(ConcurrentPooled<string>.Access), StringComparison.Ordinal))
                 {
                     return;
                 }
@@ -115,10 +115,10 @@ public sealed class RuntimeConcurrencyCoverageTests
             {
                 Task worker = Task.Run(() =>
                 {
-                    ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
+                    ConcurrentPooled<string> lease = pool.Rent(1, static writer => writer.Fill(default!));
                     try
                     {
-                        lease.Access(static span => span[0] = 5);
+                        lease.Access(static span => span[0] = "5");
                     }
                     finally
                     {
@@ -148,12 +148,12 @@ public sealed class RuntimeConcurrencyCoverageTests
         {
             for (int trimKind = 0; trimKind < 3; trimKind++)
             {
-                using NativeConcurrentPool<int> pool = new(preLease: 16, returnMemoryOnDispose: policy);
+                using NativeConcurrentPool<string> pool = new(preLease: 16, returnMemoryOnDispose: policy);
                 using ManualResetEventSlim entered = new();
                 using ManualResetEventSlim release = new();
                 NativeMemoryTestHooks.SetOperationEntered(operation =>
                 {
-                    if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
+                    if (string.Equals(operation, nameof(ConcurrentPooled<string>.Access), StringComparison.Ordinal))
                     {
                         entered.Set();
                         release.Wait(TimeSpan.FromSeconds(10));
@@ -164,10 +164,10 @@ public sealed class RuntimeConcurrencyCoverageTests
                 {
                     Task worker = Task.Run(() =>
                     {
-                        ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(default!));
+                        ConcurrentPooled<string> lease = pool.Rent(4, static writer => writer.Fill(default!));
                         try
                         {
-                            lease.Access(static span => span[0] = 1);
+                            lease.Access(static span => span[0] = "1");
                         }
                         finally
                         {
@@ -420,7 +420,7 @@ public sealed class RuntimeConcurrencyCoverageTests
     }
 
     private static async Task RaceReturnAgainstOperationAsync(
-        NativeConcurrentPool<int> pool,
+        NativeConcurrentPool<string> pool,
         NativeMemoryReturn policy,
         string operation)
     {
@@ -452,9 +452,9 @@ public sealed class RuntimeConcurrencyCoverageTests
             Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
             Assert.Throws<NativeAllocationReturnedException>(() => pool.Rent(1, static writer => writer.Fill(default!)));
             pool.LeaseFromMemory();
-            ConcurrentPooled<int> current = pool.Rent(1, static writer => writer.Fill(default!));
-            current.Access(__namIndexedView => __namIndexedView[0] = 17);
-            Assert.Equal(17, current.Read(__namIndexedView => __namIndexedView[0]));
+            ConcurrentPooled<string> current = pool.Rent(1, static writer => writer.Fill(default!));
+            current.Access(__namIndexedView => __namIndexedView[0] = "17");
+            Assert.Equal("17", current.Read(__namIndexedView => __namIndexedView[0]));
             current.Dispose();
         }
         finally
@@ -634,7 +634,7 @@ public sealed class RuntimeConcurrencyCoverageTests
         }
     }
 
-    private static void Return(NativeConcurrentPool<int> pool, NativeMemoryReturn policy)
+    private static void Return<T>(NativeConcurrentPool<T> pool, NativeMemoryReturn policy)
     {
         if (policy == NativeMemoryReturn.Free)
         {
@@ -646,7 +646,7 @@ public sealed class RuntimeConcurrencyCoverageTests
         }
     }
 
-    private static nuint TrimPool(NativeConcurrentPool<int> pool, int trimKind) => trimKind switch
+    private static nuint TrimPool<T>(NativeConcurrentPool<T> pool, int trimKind) => trimKind switch
     {
         0 => pool.TrimRetainedMemory(),
         1 => pool.TrimRetainedMemoryByBytes(1),
@@ -660,9 +660,9 @@ public sealed class RuntimeConcurrencyCoverageTests
         _ => arena.TrimRetainedMemoryByLeaseSize<int>(1)
     };
 
-    private static void ExecuteOperation(NativeConcurrentPool<int> pool, string operation)
+    private static void ExecuteOperation(NativeConcurrentPool<string> pool, string operation)
     {
-        ConcurrentPooled<int> lease = pool.Rent(2, static writer => writer.Fill(default!));
+        ConcurrentPooled<string> lease = pool.Rent(2, static writer => writer.Fill(default!));
         try
         {
             switch (operation)
@@ -671,13 +671,13 @@ public sealed class RuntimeConcurrencyCoverageTests
                     lease.Clear();
                     break;
                 case "CopyFrom":
-                    lease.CopyFrom(new int[2]);
+                    lease.CopyFrom(new string[2]);
                     break;
                 case "CopyTo":
-                    lease.CopyTo(new int[2]);
+                    lease.CopyTo(new string[2]);
                     break;
                 case "Access":
-                    lease.Access(static span => span[0] = 1);
+                    lease.Access(static span => span[0] = "1");
                     break;
                 case "Read":
                     _ = lease.Read(static span => span[0]);
@@ -705,7 +705,7 @@ public sealed class RuntimeConcurrencyCoverageTests
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures arbitrary callback or worker failures for lifecycle assertions.")]
     private static async Task RaceReturnIsRefusedBeforeOperationEntryAsync(NativeMemoryReturn policy, string operation)
     {
-        NativeConcurrentPool<int> pool = new();
+        NativeConcurrentPool<string> pool = new();
         using ManualResetEventSlim beforeEntry = new();
         using ManualResetEventSlim release = new();
         NativeMemoryTestHooks.SetBeforeOperationEntry(name =>
@@ -721,7 +721,7 @@ public sealed class RuntimeConcurrencyCoverageTests
         {
             Task<Exception?> worker = Task.Run(() =>
             {
-                ConcurrentPooled<int> lease = pool.Rent(2, static writer => writer.Fill(default!));
+                ConcurrentPooled<string> lease = pool.Rent(2, static writer => writer.Fill(default!));
                 try
                 {
                     ExecuteOperation(pool, operation);

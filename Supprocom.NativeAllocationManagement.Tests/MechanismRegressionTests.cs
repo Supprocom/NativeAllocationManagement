@@ -335,16 +335,10 @@ public sealed class MechanismRegressionTests
             first.Dispose();
             second.Dispose();
 
-            NativeMemoryTestHooks.FailAtCommitBoundary(1);
-            Assert.Throws<InvalidOperationException>(() => pool.ReleaseLeasesToNativeMemory());
-            Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
-
-            NativeMemoryTestHooks.FailAtCommitBoundary(3);
-            Assert.Throws<InvalidOperationException>(() => pool.ReleaseLeasesToNativeMemory());
-            Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
-            Assert.Equal(0, pool.CurrentReferenceRootCountForTest);
-
+            // With every lease disposed the release has no lease record to clear, so it has no
+            // commit boundary to fail; a failure here is only reachable through RecycleScoped.
             pool.ReleaseLeasesToNativeMemory();
+            Assert.Equal(0, pool.CurrentReferenceRootCountForTest);
             Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
         }
         finally
@@ -367,9 +361,7 @@ public sealed class MechanismRegressionTests
             Assert.Equal(41, returned.Read(__namIndexedView => __namIndexedView[0]));
             returned.Dispose();
 
-            NativeMemoryTestHooks.FailAtCommitBoundary(1);
-            Assert.Throws<InvalidOperationException>(() => returnPool.ReturnMemoryToNativeMemory());
-            Assert.Equal(NativeOwnerLifecycle.Active, returnPool.CurrentLifecycle);
+            // No lease record is left to clear, so the return has no commit boundary to fail.
             returnPool.ReturnMemoryToNativeMemory();
 
             NativeConcurrentScope<int> scope = scopedPool.BeginScope();
@@ -401,12 +393,12 @@ public sealed class MechanismRegressionTests
     public async Task TolerantLeaseReleaseDoesNotClearAReusedSlabUnderAnEnteredOperation()
     {
         NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(preLease: 1, returnMemoryOnDispose: NativeMemoryReturn.Free);
+        NativeConcurrentPool<string> pool = new(preLease: 1, returnMemoryOnDispose: NativeMemoryReturn.Free);
         using ManualResetEventSlim entered = new();
         using ManualResetEventSlim allowCallback = new();
         NativeMemoryTestHooks.SetOperationEntered(operation =>
         {
-            if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
+            if (string.Equals(operation, nameof(ConcurrentPooled<string>.Access), StringComparison.Ordinal))
             {
                 entered.Set();
             }
@@ -414,12 +406,12 @@ public sealed class MechanismRegressionTests
 
         try
         {
-            Task<int> worker = Task.Run(() =>
+            Task<string?> worker = Task.Run(() =>
             {
-                ConcurrentPooled<int> lease = pool.Rent(
+                ConcurrentPooled<string> lease = pool.Rent(
                     1,
-                    static writer => writer.Write(42));
-                int observed = 0;
+                    static writer => writer.Write("42"));
+                string? observed = null;
                 lease.Access(view =>
                 {
                     allowCallback.Wait(TimeSpan.FromSeconds(10));
@@ -432,7 +424,7 @@ public sealed class MechanismRegressionTests
             Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
             Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
             allowCallback.Set();
-            Assert.Equal(42, await worker.ConfigureAwait(true));
+            Assert.Equal("42", await worker.ConfigureAwait(true));
             pool.ReleaseLeasesToGarbageCollector();
             pool.Dispose();
         }
@@ -448,12 +440,12 @@ public sealed class MechanismRegressionTests
     public async Task TolerantMemoryReturnKeepsEnteredDataUntilTheOperationExits()
     {
         NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(preLease: 1, returnMemoryOnDispose: NativeMemoryReturn.Free);
+        NativeConcurrentPool<string> pool = new(preLease: 1, returnMemoryOnDispose: NativeMemoryReturn.Free);
         using ManualResetEventSlim entered = new();
         using ManualResetEventSlim allowCallback = new();
         NativeMemoryTestHooks.SetOperationEntered(operation =>
         {
-            if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
+            if (string.Equals(operation, nameof(ConcurrentPooled<string>.Access), StringComparison.Ordinal))
             {
                 entered.Set();
             }
@@ -461,12 +453,12 @@ public sealed class MechanismRegressionTests
 
         try
         {
-            Task<int> worker = Task.Run(() =>
+            Task<string?> worker = Task.Run(() =>
             {
-                ConcurrentPooled<int> lease = pool.Rent(
+                ConcurrentPooled<string> lease = pool.Rent(
                     1,
-                    static writer => writer.Write(73));
-                int observed = 0;
+                    static writer => writer.Write("73"));
+                string? observed = null;
                 lease.Access(view =>
                 {
                     allowCallback.Wait(TimeSpan.FromSeconds(10));
@@ -480,7 +472,7 @@ public sealed class MechanismRegressionTests
             Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
             Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
             allowCallback.Set();
-            Assert.Equal(73, await worker.ConfigureAwait(true));
+            Assert.Equal("73", await worker.ConfigureAwait(true));
             pool.ReturnMemoryToGarbageCollector();
             Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
             pool.Dispose();

@@ -103,20 +103,20 @@ public sealed class NativeEventDiagnosticContractTests
         long owner = pool.Id;
         try
         {
-            ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Write(42));
             NativeAllocationQuarantinedException? failure = null;
             try
             {
-                value.Access(view =>
+                // A free cached record makes Process a one-shot, which is not a lease: its entered
+                // operation is what a pool-wide release retires the generation around.
+                pool.Rent(1, 0).Dispose();
+                _ = pool.Process(1, 42, 0, (view, _) =>
                 {
-                    // A pool-wide release is refused while the lease is out.
-                    Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
+                    pool.ReleaseLeasesToGarbageCollector();
                     Assert.Equal(42, view[0]);
                     Assert.Equal((long)extent, budget.CaptureStatistics().CommittedBytes);
+                    if (quarantine) NativeMemoryTestHooks.FailAfterCommitBoundary(1);
+                    return 0;
                 });
-                value.Dispose();
-                if (quarantine) NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-                pool.ReleaseLeasesToGarbageCollector();
             }
             catch (NativeAllocationQuarantinedException exception) { failure = exception; }
             if (quarantine) Assert.IsType<NativeAllocationQuarantinedException>(failure);

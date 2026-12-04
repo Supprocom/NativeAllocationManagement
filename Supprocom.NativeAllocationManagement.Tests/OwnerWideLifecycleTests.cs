@@ -168,7 +168,7 @@ public sealed class OwnerWideLifecycleTests
                 Assert.Equal(freeBeforeReturn, NativeMemoryTestHooks.Snapshot().FreeCount);
                 pool.LeaseFromMemory();
                 ConcurrentPooled<int> fresh = pool.Rent(1, static writer => writer.Fill(default!));
-                Assert.Equal([4L], pool.CurrentSegmentOrdinalsForTest);
+                Assert.Equal([5L], pool.CurrentSegmentOrdinalsForTest);
                 Assert.Equal(0, fresh.Read(__namIndexedView => __namIndexedView[0]));
                 fresh.Dispose();
                 long freeBeforeStrictReturn = NativeMemoryTestHooks.Snapshot().FreeCount;

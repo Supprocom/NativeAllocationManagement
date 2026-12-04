@@ -525,16 +525,17 @@ public sealed class NativeMemoryTraceTests
         NativeGenerationOwner? retainedOwner = null;
         NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner((operation, owner) =>
         {
-            if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
+            if (string.Equals(operation, nameof(ConcurrentPooled<string>.Access), StringComparison.Ordinal))
             {
                 retainedOwner = owner;
             }
         });
         try
         {
-            using NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
-            using ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Write(42));
-            lease.Access(static view => Assert.Equal(42, view[0]));
+            // Reference storage keeps the admitted operation path, which reports the generation owner.
+            using NativeConcurrentPool<string> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
+            using ConcurrentPooled<string> lease = pool.Rent(1, static writer => writer.Write("42"));
+            lease.Access(static view => Assert.Equal("42", view[0]));
             Assert.NotNull(retainedOwner);
             long id = pool.Id;
             lease.Dispose();

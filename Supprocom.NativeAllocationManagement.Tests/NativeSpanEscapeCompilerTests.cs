@@ -79,7 +79,7 @@ public sealed class NativeSpanEscapeCompilerTests
     [InlineData("public static void M(out Span<int> o) { using ConcurrentPooled<int> lease = Pool.Rent(4, 0); o = lease.AsSpan(); }")]
     [InlineData("public static void M(ref Holder h) { using ConcurrentPooled<int> lease = Pool.Rent(4, 0); h.S = lease.AsSpan(); }")]
     [InlineData("public static Span<int> M() { scoped ConcurrentPooled<int> lease = Pool.Rent(4, 0); var s = lease.AsSpan(); return s; }")]
-    [InlineData("public static void M() { var s = Pool.Rent(4, 0).AsSpan(); s[0] = 1; }")]
+    [InlineData("public static Span<int> M() { return Pool.Rent(4, 0).AsSpan(); }")]
     public void ConcurrentAsSpanEscapeIsACompileError(string member)
     {
         string[] ids = ErrorIds(member);
@@ -93,6 +93,8 @@ public sealed class NativeSpanEscapeCompilerTests
     [InlineData("public static void M() { scoped ConcurrentPooled<int> lease = Pool.Rent(4, 0); var s = lease.AsSpan(); s[0] = 1; lease.Dispose(); }")]
     [InlineData("public static void M() { using ConcurrentPooled<int> lease = Pool.Rent(4, 0); scoped Span<int> s = lease.AsSpan(); s[0] = 1; }")]
     [InlineData("public static void M() { Pool.Rent(4, 0).AsSpan()[0] = 1; }")]
+    // The compiler gives the rvalue receiver a method-wide temporary, so storing the span in a local is accepted.
+    [InlineData("public static void M() { var s = Pool.Rent(4, 0).AsSpan(); s[0] = 1; }")]
     public void ConcurrentAsSpanInMethodUseCompiles(string member)
     {
         string[] ids = ErrorIds(member);

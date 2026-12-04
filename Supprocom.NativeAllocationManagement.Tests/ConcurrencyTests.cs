@@ -7,12 +7,12 @@ public sealed class ConcurrencyTests
     [Fact]
     public async Task ReturnFailsAfterAnOperationTokenWinsAndLeavesGenerationUsable()
     {
-        NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        NativeConcurrentPool<string> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         using ManualResetEventSlim entered = new();
         using ManualResetEventSlim release = new();
         NativeMemoryTestHooks.SetOperationEntered(operation =>
         {
-            if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
+            if (string.Equals(operation, nameof(ConcurrentPooled<string>.Access), StringComparison.Ordinal))
             {
                 entered.Set();
                 release.Wait(TimeSpan.FromSeconds(10));
@@ -23,8 +23,8 @@ public sealed class ConcurrencyTests
         {
             Task worker = Task.Run(() =>
             {
-                ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
-                lease.Access(static span => span[0] = 42);
+                ConcurrentPooled<string> lease = pool.Rent(1, static writer => writer.Fill(default!));
+                lease.Access(static span => span[0] = "42");
                 lease.Dispose();
             });
 
@@ -35,8 +35,8 @@ public sealed class ConcurrencyTests
             release.Set();
             await worker.ConfigureAwait(true);
 
-            ConcurrentPooled<int> usable = pool.Rent(1, static writer => writer.Fill(default!));
-            Assert.Equal(0, usable.Read(__namIndexedView => __namIndexedView[0]));
+            ConcurrentPooled<string> usable = pool.Rent(1, static writer => writer.Fill(default!));
+            Assert.Null(usable.Read(__namIndexedView => __namIndexedView[0]));
             usable.Dispose();
             pool.Dispose();
         }
@@ -55,14 +55,14 @@ public sealed class ConcurrencyTests
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         NativeMemoryTestHooks.Reset();
 
-        NativeConcurrentPool<int> pool = new(
+        NativeConcurrentPool<string> pool = new(
             preLease: 1,
             returnMemoryOnDispose: NativeMemoryReturn.Free);
         using ManualResetEventSlim entered = new();
         using ManualResetEventSlim release = new();
         NativeMemoryTestHooks.SetOperationEntered(operation =>
         {
-            if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
+            if (string.Equals(operation, nameof(ConcurrentPooled<string>.Access), StringComparison.Ordinal))
             {
                 entered.Set();
                 release.Wait(TimeSpan.FromSeconds(10));
@@ -73,8 +73,8 @@ public sealed class ConcurrencyTests
         {
             Task worker = Task.Run(() =>
             {
-                ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
-                lease.Access(static span => span[0] = 42);
+                ConcurrentPooled<string> lease = pool.Rent(1, static writer => writer.Fill(default!));
+                lease.Access(static span => span[0] = "42");
                 lease.Dispose();
             });
 
@@ -94,9 +94,9 @@ public sealed class ConcurrencyTests
             Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
 
             pool.LeaseFromMemory();
-            ConcurrentPooled<int> current = pool.Rent(1, static writer => writer.Fill(default!));
-            current.Access(__namIndexedView => __namIndexedView[0] = 7);
-            Assert.Equal(7, current.Read(__namIndexedView => __namIndexedView[0]));
+            ConcurrentPooled<string> current = pool.Rent(1, static writer => writer.Fill(default!));
+            current.Access(__namIndexedView => __namIndexedView[0] = "7");
+            Assert.Equal("7", current.Read(__namIndexedView => __namIndexedView[0]));
             current.Dispose();
 
             for (int attempt = 0;
@@ -109,8 +109,8 @@ public sealed class ConcurrencyTests
             }
 
             Assert.Equal(0, NativeMemoryTestHooks.Snapshot().DetachedNativeBytes);
-            ConcurrentPooled<int> verified = pool.Rent(1, static writer => writer.Fill(default!));
-            Assert.Equal(0, verified.Read(__namIndexedView => __namIndexedView[0]));
+            ConcurrentPooled<string> verified = pool.Rent(1, static writer => writer.Fill(default!));
+            Assert.Null(verified.Read(__namIndexedView => __namIndexedView[0]));
             verified.Dispose();
             pool.Dispose();
         }
@@ -157,12 +157,12 @@ public sealed class ConcurrencyTests
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures arbitrary callback or worker failures for lifecycle assertions.")]
     public async Task IndividualLeaseDisposalDoesNotReuseAStagingSlabDuringActiveAccess()
     {
-        NativeConcurrentPool<int> pool = new();
+        NativeConcurrentPool<string> pool = new();
         using ManualResetEventSlim entered = new();
         NativeAllocationInUseException? returnException = null;
         NativeMemoryTestHooks.SetOperationEnteredWithAllocation((operation, kernel, generation, allocationId) =>
         {
-            if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
+            if (string.Equals(operation, nameof(ConcurrentPooled<string>.Access), StringComparison.Ordinal))
             {
                 entered.Set();
                 try
@@ -180,10 +180,10 @@ public sealed class ConcurrencyTests
         {
             Task<Exception?> worker = Task.Run(() =>
             {
-                ConcurrentPooled<int> lease = pool.Rent(2, static writer => writer.Fill(default!));
+                ConcurrentPooled<string> lease = pool.Rent(2, static writer => writer.Fill(default!));
                 try
                 {
-                    lease.Access(static span => span[0] = 1);
+                    lease.Access(static span => span[0] = "1");
                     return (Exception?)null;
                 }
                 catch (Exception exception)
@@ -199,8 +199,8 @@ public sealed class ConcurrencyTests
             Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
             Assert.Null(await worker.ConfigureAwait(true));
             Assert.NotNull(returnException);
-            ConcurrentPooled<int> reused = pool.Rent(2, static writer => writer.Fill(default!));
-            Assert.Equal(0, reused.Read(__namIndexedView => __namIndexedView[0]));
+            ConcurrentPooled<string> reused = pool.Rent(2, static writer => writer.Fill(default!));
+            Assert.Null(reused.Read(__namIndexedView => __namIndexedView[0]));
             reused.Dispose();
             pool.Dispose();
         }

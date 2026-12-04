@@ -359,7 +359,7 @@ public sealed class NativeOwnerBackingHistoryTests
     public void DetachedOldGenerationAndFreshStorageShareOneLifetimePeakUntilRealFree()
     {
         NativeMemoryBudget budget = new(256);
-        using NativeConcurrentPool<byte> pool = new(budget, 0, 64, NativeMemoryReturn.Free, false);
+        using NativeConcurrentPool<string> pool = new(budget, 0, 64, NativeMemoryReturn.Free, false);
         NativeGenerationOwner old = CaptureAndDetach(pool);
         try
         {
@@ -381,7 +381,7 @@ public sealed class NativeOwnerBackingHistoryTests
     public void DetachedSegmentFinalizersCanDebitWhileTheOwnerAndFreshGenerationStayAlive()
     {
         NativeMemoryBudget budget = new(256);
-        using NativeConcurrentPool<byte> pool = new(budget, 0, 64, NativeMemoryReturn.Free, false);
+        using NativeConcurrentPool<string> pool = new(budget, 0, 64, NativeMemoryReturn.Free, false);
         WeakReference old = AbandonDetachedGeneration(pool);
         for (int attempt = 0; attempt < 8 && pool.CaptureDiagnosticSnapshot().DetachedNativeBytes != 0; attempt++)
         {
@@ -392,27 +392,27 @@ public sealed class NativeOwnerBackingHistoryTests
         Assert.False(old.IsAlive);
         AssertBacking(pool.CaptureDiagnosticSnapshot(), 64, 0, 128);
         Assert.Equal(64, budget.CaptureStatistics().CommittedBytes);
-        using ConcurrentPooled<byte> fresh = pool.Rent(1, static writer => writer.Write(42));
-        Assert.Equal(42, fresh.Read(static view => view[0]));
+        using ConcurrentPooled<string> fresh = pool.Rent(1, static writer => writer.Write("42"));
+        Assert.Equal("42", fresh.Read(static view => view[0]));
         GC.KeepAlive(pool);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference AbandonDetachedGeneration(NativeConcurrentPool<byte> pool) =>
+    private static WeakReference AbandonDetachedGeneration(NativeConcurrentPool<string> pool) =>
         new(CaptureAndDetach(pool));
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeGenerationOwner CaptureAndDetach(NativeConcurrentPool<byte> pool)
+    private static NativeGenerationOwner CaptureAndDetach(NativeConcurrentPool<string> pool)
     {
         NativeGenerationOwner? owner = null;
         NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner((operation, entered) =>
         {
-            if (string.Equals(operation, nameof(ConcurrentPooled<byte>.Access), StringComparison.Ordinal)) { owner = entered; }
+            if (string.Equals(operation, nameof(ConcurrentPooled<string>.Access), StringComparison.Ordinal)) { owner = entered; }
         });
         try
         {
-            using ConcurrentPooled<byte> lease = pool.Rent(1, static writer => writer.Write(7));
-            lease.Access(static view => Assert.Equal(7, view[0]));
+            using ConcurrentPooled<string> lease = pool.Rent(1, static writer => writer.Write("7"));
+            lease.Access(static view => Assert.Equal("7", view[0]));
             Assert.NotNull(owner);
             lease.Dispose();
             pool.ReturnMemoryToGarbageCollector();

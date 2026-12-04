@@ -384,6 +384,9 @@ public sealed class NativeTransferTests
                 () => pool.Dispose());
             releaseMove.Set();
             await move.ConfigureAwait(true);
+            // Before the destination is disposed: the move invalidated the alias, not the pool.
+            Assert.Throws<InvalidOperationException>(
+                () => alias.Access(static _ => { }));
         }
         finally
         {
@@ -396,8 +399,6 @@ public sealed class NativeTransferTests
         Assert.Null(moveFailure);
         Assert.Null(source);
         Assert.NotNull(destination);
-        Assert.Throws<InvalidOperationException>(
-            () => alias.Access(static _ => { }));
     }
 
     [Fact]
