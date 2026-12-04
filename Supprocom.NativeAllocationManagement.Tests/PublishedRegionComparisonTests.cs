@@ -1,0 +1,185 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Xunit.Abstractions;
+
+namespace Supprocom.NativeAllocationManagement.Tests;
+
+// The published 0.3.5 runtime and the candidate run one compiled Region workload, eight balanced
+// process pairs per compilation mode. Needs the network and a Release build: NAM_RUN_PUBLISHED_REGION=1.
+[Collection(PerformanceRegressionGroup.Name)]
+public sealed class PublishedRegionComparisonTests
+{
+    private const string PackageSha256 = "BD6D943B658C5496984FA9D3B384316F2445E90B9E4677FA08D69B750052A9F3";
+    private const string RuntimeSha256 = "B18804B08BAC92FDDC78687F131D88F89D9D22455308F008337B54F16EECA8D8";
+    private const string PackageUrl = "https://api.nuget.org/v3-flatcontainer/supprocom.nativeallocationmanagement/0.3.5/supprocom.nativeallocationmanagement.0.3.5.nupkg";
+    private const string RuntimeEntry = "lib/net10.0/Supprocom.NativeAllocationManagement.dll";
+    private const string Dll = "Supprocom.NativeAllocationManagement.dll";
+    private readonly ITestOutputHelper _output;
+
+    public PublishedRegionComparisonTests(ITestOutputHelper output)
+    {
+        _output = output;
+    }
+
+    [PublishedRegionFact]
+    public async Task CandidateRegionIsNotMateriallySlowerThanThePublishedRuntime()
+    {
+        string root = Path.Combine(Environment.GetEnvironmentVariable("NAM_EVIDENCE_ROOT") ?? Path.GetTempPath(),
+            "published-region-" + Guid.NewGuid().ToString("N"));
+        string inputs = Path.Combine(root, "inputs");
+        Directory.CreateDirectory(Path.Combine(inputs, "runtime"));
+        await PrepareInputsAsync(inputs).ConfigureAwait(true);
+        string build = Path.Combine(root, "build");
+        foreach (string[] command in new[] { ["restore", "--force", "--no-cache"], ["build", "--no-restore", "-c", "Release", "--disable-build-servers"] })
+        {
+            await RunAsync("dotnet", [command[0], Path.Combine(inputs, "PublishedRegionWorker.csproj"), $"-p:ArtifactsPath={build}", "--nologo", "-v", "minimal", .. command[1..]],
+                inputs, null, 300_000, command[0]).ConfigureAwait(true);
+        }
+
+        string candidate = typeof(NativeRegion).Assembly.Location;
+        string[] variants = ["Published", "Candidate"];
+        foreach (string variant in variants)
+        {
+            string directory = Path.Combine(root, variant);
+            Directory.CreateDirectory(directory);
+            foreach (string file in Directory.EnumerateFiles(Path.Combine(build, "bin", "PublishedRegionWorker", "release")))
+            {
+                bool swap = variant == "Candidate" && Path.GetFileName(file) == Dll;
+                File.Copy(swap ? candidate : file, Path.Combine(directory, Path.GetFileName(file)));
+            }
+
+            using JsonDocument identity = JsonDocument.Parse(await RunAsync("dotnet", [Path.Combine(directory, "PublishedRegionWorker.dll"), "--identity"],
+                inputs, null, 10_000, "identity-" + variant).ConfigureAwait(true));
+            JsonElement actual = identity.RootElement;
+            Assert.Equal(".NET 10.0.14", actual.GetProperty("Framework").GetString());
+            Assert.Equal(RuntimeInformation.RuntimeIdentifier, actual.GetProperty("Rid").GetString());
+            Assert.Equal(Path.Combine(directory, Dll), actual.GetProperty("RuntimePath").GetString());
+        }
+
+        bool candidateFloors = true;
+        foreach ((string mode, double ceiling, bool useMedian) in new[] { ("Controlled", 1.10, true), ("Default", 1.25, false) })
+        {
+            List<double> ratios = [];
+            for (int pair = 0; pair < 8; pair++)
+            {
+                Dictionary<string, double> region = [];
+                foreach (string variant in pair % 2 == 0 ? variants : [.. variants.Reverse()])
+                {
+                    (bool passed, double regionMilliseconds) = await RunPairMemberAsync(mode, pair, variant, root).ConfigureAwait(true);
+                    candidateFloors &= passed || variant != "Candidate";
+                    region[variant] = regionMilliseconds;
+                }
+
+                ratios.Add(region["Candidate"] / region["Published"]);
+            }
+
+            ratios.Sort();
+            double statistic = useMedian
+                ? (ratios[3] + ratios[4]) / 2
+                : Math.Exp(ratios.Average(Math.Log));
+            _output.WriteLine($"{mode}: candidate/published Region time {statistic:F3} ({(useMedian ? "median" : "geometric mean")}), ceiling {ceiling:F2}; ratios {string.Join(' ', ratios.Select(static r => r.ToString("F3", CultureInfo.InvariantCulture)))}");
+            Assert.True(statistic <= ceiling, $"{mode} candidate/published time ratio {statistic} exceeds {ceiling}.");
+        }
+
+        Assert.True(candidateFloors, "A candidate worker missed the Region floor.");
+    }
+
+    private static async Task PrepareInputsAsync(string inputs)
+    {
+        string source = RepositoryTestPaths.Root;
+        string package = Path.Combine(inputs, "published.nupkg");
+        using (HttpClient client = new())
+        {
+            await File.WriteAllBytesAsync(package, await client.GetByteArrayAsync(new Uri(PackageUrl)).ConfigureAwait(true)).ConfigureAwait(true);
+        }
+
+        Assert.Equal(PackageSha256, Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(package).ConfigureAwait(true))));
+        string runtime = Path.Combine(inputs, "runtime", Dll);
+        using (ZipArchive zip = ZipFile.OpenRead(package))
+        {
+            (zip.GetEntry(RuntimeEntry) ?? throw new FileNotFoundException(RuntimeEntry)).ExtractToFile(runtime);
+        }
+
+        Assert.Equal(RuntimeSha256, Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(runtime).ConfigureAwait(true))));
+        foreach (string file in new[] { "Directory.Build.props", "BannedSymbols.txt", ".editorconfig" })
+            File.Copy(Path.Combine(source, file), Path.Combine(inputs, file));
+        File.Copy(Path.Combine(source, "Supprocom.NativeAllocationManagement.Performance", "AllocatorPerformanceRegression.cs"), Path.Combine(inputs, "AllocatorPerformanceRegression.cs"));
+        string worker = Path.Combine(source, ".github", "ci", "published-region");
+        File.Copy(Path.Combine(worker, "Program.cs"), Path.Combine(inputs, "Program.cs"));
+        File.Copy(Path.Combine(worker, "PublishedRegionWorker.csproj.in"), Path.Combine(inputs, "PublishedRegionWorker.csproj"));
+    }
+
+    private async Task<(bool Passed, double RegionMilliseconds)> RunPairMemberAsync(string mode, int pair, string variant, string root)
+    {
+        Dictionary<string, string?> environment = [];
+        foreach (System.Collections.DictionaryEntry item in Environment.GetEnvironmentVariables())
+        {
+            string key = (string)item.Key;
+            if (Regex.IsMatch(key, "^(DOTNET_|COMPlus_)(Jit|Tiered|TC_)", RegexOptions.None, TimeSpan.FromSeconds(1)))
+                environment[key] = null;
+        }
+
+        if (mode == "Controlled")
+        {
+            environment["DOTNET_TieredCompilation"] = "0";
+            environment["DOTNET_TieredPGO"] = "0";
+        }
+
+        string name = $"{mode}-{pair}-{variant}";
+        string output = await RunAsync("dotnet", [Path.Combine(root, variant, "PublishedRegionWorker.dll")], root, environment, 10_000, name, allowedExit: 3).ConfigureAwait(true);
+        _output.WriteLine(name + ": " + output.Trim());
+        using JsonDocument report = JsonDocument.Parse(output);
+        JsonElement value = report.RootElement;
+        Assert.Equal(512, value.GetProperty("Iterations").GetInt32());
+        Assert.Equal(8, value.GetProperty("SampleCount").GetInt32());
+        Assert.Equal(mode == "Controlled" ? "0" : "unset", value.GetProperty("TieredCompilation").GetString());
+        JsonElement[] pairs = [.. value.GetProperty("Pairs").EnumerateArray()];
+        Assert.Equal(8, pairs.Length);
+        foreach (JsonElement sample in pairs)
+        {
+            JsonElement managed = sample.GetProperty("ArrayPool");
+            JsonElement native = sample.GetProperty("Region");
+            Assert.Equal(managed.GetProperty("Checksum").GetInt64(), native.GetProperty("Checksum").GetInt64());
+            Assert.Equal(managed.GetProperty("LogicalBytes").GetInt64(), native.GetProperty("LogicalBytes").GetInt64());
+            Assert.Equal(0, native.GetProperty("FreshSegmentCount").GetInt32());
+        }
+
+        return (value.GetProperty("Passed").GetBoolean(), value.GetProperty("RegionElapsedMilliseconds").GetDouble());
+    }
+
+    private static async Task<string> RunAsync(string file, string[] arguments, string directory, Dictionary<string, string?>? environment,
+        int timeoutMilliseconds, string name, int allowedExit = 0)
+    {
+        ProcessStartInfo start = new(file) { WorkingDirectory = directory, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (string argument in arguments)
+            start.ArgumentList.Add(argument);
+        foreach ((string key, string? value) in environment ?? [])
+        {
+            if (value is null)
+                start.Environment.Remove(key);
+            else
+                start.Environment[key] = value;
+        }
+
+        AllocatorPerformanceRegressionTests.WorkerResult result = await AllocatorPerformanceRegressionTests.RunWorkerProcessAsync(
+            start, arguments[0], name, retain: false, timeoutMilliseconds, _ => { }).ConfigureAwait(true);
+        Assert.True(result.ExitCode == 0 || result.ExitCode == allowedExit, $"{name} exited {result.ExitCode}: {result.StandardOutput}{result.StandardError}");
+        Assert.Empty(result.StandardError);
+        return result.StandardOutput;
+    }
+}
+
+[AttributeUsage(AttributeTargets.Method)]
+internal sealed class PublishedRegionFactAttribute : FactAttribute
+{
+    public PublishedRegionFactAttribute()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("NAM_RUN_PUBLISHED_REGION"), "1", StringComparison.Ordinal))
+            Skip = "Set NAM_RUN_PUBLISHED_REGION=1 to compare against the published 0.3.5 runtime (network, Release build).";
+    }
+}
