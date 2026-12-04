@@ -751,9 +751,12 @@ public readonly ref struct ConcurrentArenaLease<T>
         [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out NativePoolThreadCache? cache,
         out int epoch)
     {
-        if (IsArenaFast && !RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+        // Only a range from a lane carries a lane cache. A range the arena's own
+        // fast thread scratched has none, and that thread has no lane, so the
+        // lookup it took here could only miss.
+        if (_laneCache is NativePoolThreadCache lane && !RuntimeHelpers.IsReferenceOrContainsReferences<T>())
         {
-            return kernel.TryEnterArenaLaneOperation(_laneCache, CreateArenaAllocation(), out cache, out epoch);
+            return kernel.TryEnterArenaLaneOperation(lane, CreateArenaAllocation(), out cache, out epoch);
         }
 
         cache = null;
