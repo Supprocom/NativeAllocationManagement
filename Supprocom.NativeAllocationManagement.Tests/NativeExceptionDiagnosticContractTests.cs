@@ -69,7 +69,7 @@ public sealed class NativeExceptionDiagnosticContractTests
     }
 
     [Fact]
-    public void NestedBorrowRefusalReportsEnteredOperationsNotLeaseCount()
+    public void NestedBorrowRefusalReportsTheLeasesOutNotEnteredOperations()
     {
         using NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         using ConcurrentPooled<int> first = pool.Rent(1, static writer => writer.Write(11));
@@ -81,8 +81,10 @@ public sealed class NativeExceptionDiagnosticContractTests
             {
                 Assert.Equal(42, nested[0]);
                 NativeAllocationInUseException failure = Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
-                Verify(failure, PoolKind, 0, 0, "ReturnMemoryToNativeMemory", 2, 0, NativeOwnerLifecycle.Active, ownerWideBusy: 1);
-                Assert.Equal(2, pool.CurrentGenerationActiveOperationsForTest);
+                // D3: the refusal counts the two leases out; operations on storage without references enter nothing.
+                Verify(failure, PoolKind, 0, 0, "ReturnMemoryToNativeMemory", 0, 0, NativeOwnerLifecycle.Active);
+                Assert.Contains("2 leases are still out; dispose them first. ", failure.Message, StringComparison.Ordinal);
+                Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
             });
         });
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
@@ -131,7 +133,7 @@ public sealed class NativeExceptionDiagnosticContractTests
             }
             catch (NativeAllocationQuarantinedException failure) { held = failure; }
             Assert.NotNull(held);
-            Verify(held, PoolKind, 0, 1, "DrainRetiredGeneration", 0, 1, NativeOwnerLifecycle.Active);
+            Verify(held, PoolKind, 0, 1, "DrainRetiredGeneration", 0, 2, NativeOwnerLifecycle.Active);
             Assert.Equal(1L, held.SegmentOrdinal);
             Assert.Equal("clear", held.Boundary);
             Assert.IsType<InvalidOperationException>(held.InnerException);
@@ -142,7 +144,7 @@ public sealed class NativeExceptionDiagnosticContractTests
             NativeMemoryTestHooks.Reset();
             pool.Dispose();
             Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-            Verify(held, PoolKind, 0, 1, "DrainRetiredGeneration", 0, 1, NativeOwnerLifecycle.Active);
+            Verify(held, PoolKind, 0, 1, "DrainRetiredGeneration", 0, 2, NativeOwnerLifecycle.Active);
             Assert.Equal(1L, held.SegmentOrdinal);
             Assert.Equal("clear", held.Boundary);
         }

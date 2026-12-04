@@ -92,7 +92,7 @@ public sealed class NativePoolThreadCacheTests
         Assert.True(entered.Wait(Timeout));
 
         Assert.Equal(16, pool.GetStatistics().InitializedPayloadBytes);
-        Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
+        Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
         release.Set();
         Assert.True(owner.Join(Timeout));
@@ -295,7 +295,7 @@ public sealed class NativePoolThreadCacheTests
         first.Dispose();
         second.Dispose();
 
-        using NativeTransfer<int> transfer = pool.RentTransferable(2, static writer => writer.Fill(3));
+        NativeTransfer<int> transfer = pool.RentTransferable(2, static writer => writer.Fill(3));
         Assert.Contains("1 lease is still out; dispose it first. ", Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory).Message, StringComparison.Ordinal);
         transfer.Dispose();
         pool.ReleaseLeasesToNativeMemory();
@@ -732,7 +732,7 @@ public sealed class NativePoolThreadCacheTests
         owner.Start();
         Assert.True(BlockingProcessor.Entered.Wait(Timeout));
 
-        Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
+        Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
         BlockingProcessor.Release.Set();
         Assert.True(owner.Join(Timeout));
@@ -797,7 +797,7 @@ public sealed class NativePoolThreadCacheTests
         int nested = 0;
         lease.Access(_ =>
         {
-            Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
+            Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
             using ConcurrentPooled<int> again = pool.Rent(2, static writer => writer.Fill(3));
             nested = again.Read(static view => view[1]);
         });
@@ -848,7 +848,7 @@ public sealed class NativePoolThreadCacheTests
 
         // Both operations are folded into their generations, then their owners'
         // locks are held while the operations end.
-        Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
+        Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Equal(1, arena.CurrentGenerationActiveOperationsForTest);
         using ManualResetEventSlim held = new(false);
         using ManualResetEventSlim unlock = new(false);

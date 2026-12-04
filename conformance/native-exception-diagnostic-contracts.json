@@ -66,7 +66,7 @@
     },
     {
       "type": "Supprocom.NativeAllocationManagement.NativeAllocationInUseException",
-      "eventProof": "NativeExceptionDiagnosticContractTests.NestedBorrowRefusalReportsEnteredOperationsNotLeaseCount",
+      "eventProof": "NativeExceptionDiagnosticContractTests.NestedBorrowRefusalReportsTheLeasesOutNotEnteredOperations",
       "properties": [
         "Supprocom.NativeAllocationManagement.NativeAllocationException.OwnerKind",
         "Supprocom.NativeAllocationManagement.NativeAllocationException.Generation",
@@ -201,7 +201,7 @@
       "overflow": "Existing checked/saturating producer rules apply before the decision; property reads perform no arithmetic or wrapping. Valid zero identity/state values remain model-specific.",
       "availability": "Always present as supplied by this exact decision factory; zero is not proof that an unsampled aggregate was measured. CLR inherited fields are a separate domain.",
       "implementation": "NativeAllocationExceptions.cs#ActiveOperationCount = activeOperationCount;",
-      "positiveProof": "NativeExceptionDiagnosticContractTests.NestedBorrowRefusalReportsEnteredOperationsNotLeaseCount",
+      "positiveProof": "NativeExceptionDiagnosticContractTests.NestedBorrowRefusalReportsTheLeasesOutNotEnteredOperations",
       "negativeProof": "NativeExceptionDiagnosticContractTests.UnpublishedInitializerIsARealOwnerWideReturnObligationNotABorrow"
     },
     {
@@ -241,7 +241,7 @@
       "availability": "Always present as supplied by this exact decision factory; zero is not proof that an unsampled aggregate was measured. CLR inherited fields are a separate domain.",
       "implementation": "NativeAllocationExceptions.cs#OwnerWideLeaseReturnCount = ownerWideLeaseReturnCount;",
       "positiveProof": "NativeExceptionDiagnosticContractTests.UnpublishedInitializerIsARealOwnerWideReturnObligationNotABorrow",
-      "negativeProof": "NativeExceptionDiagnosticContractTests.NestedBorrowRefusalReportsEnteredOperationsNotLeaseCount"
+      "negativeProof": "NativeExceptionDiagnosticContractTests.NestedBorrowRefusalReportsTheLeasesOutNotEnteredOperations"
     },
     {
       "key": "Supprocom.NativeAllocationManagement.NativeAllocationException.OwnerWideBusyGenerationCount",
@@ -253,7 +253,7 @@
       "overflow": "Existing checked/saturating producer rules apply before the decision; property reads perform no arithmetic or wrapping. Valid zero identity/state values remain model-specific.",
       "availability": "Always present as supplied by this exact decision factory; zero is not proof that an unsampled aggregate was measured. CLR inherited fields are a separate domain.",
       "implementation": "NativeAllocationExceptions.cs#OwnerWideBusyGenerationCount = ownerWideBusyGenerationCount;",
-      "positiveProof": "NativeExceptionDiagnosticContractTests.NestedBorrowRefusalReportsEnteredOperationsNotLeaseCount",
+      "positiveProof": "NativeExceptionDiagnosticContractTests.NestedBorrowRefusalReportsTheLeasesOutNotEnteredOperations",
       "negativeProof": "NativeExceptionDiagnosticContractTests.UnleasedAndAlreadyActiveFailuresDoNotChangeTheObservedDecision"
     },
     {

@@ -54,7 +54,7 @@ public sealed class ConcurrentPooledStateProcessTests
     }
 
     [Fact]
-    public void ProcessValidatesPrefixBoundsInsideOneOperation()
+    public void ProcessValidatesPrefixBoundsWithoutEnteringAnOperation()
     {
         using NativeConcurrentPool<int> pool = new();
         using ConcurrentPooled<int> lease = pool.Rent(
@@ -79,7 +79,8 @@ public sealed class ConcurrentPooledStateProcessTests
                 in state,
                 static (view, _) => view[0]);
             Assert.Equal(1, value);
-            Assert.Equal(3, entries);
+            // A lease of storage without references keeps no admission (D3): no operation is entered.
+            Assert.Equal(0, entries);
         }
         finally
         {
