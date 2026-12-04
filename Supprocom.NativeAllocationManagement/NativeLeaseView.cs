@@ -39,9 +39,9 @@ public readonly ref struct NativeLeaseView<T>
         if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
         {
             // A slab record keeps its storage address (NativeAllocation.CachedAddress),
-            // valid while its lease is out: every caller has passed the lease's id and
-            // lifecycle check or holds an operation token, and pool-wide frees refuse
-            // while a lease is out. Two loads from the record, where AsSpan walks
+            // set with the record's slab and offset (Reset) and never moved: every caller
+            // holds an admitted operation, and a pool-wide free requires no operation in
+            // flight. Two loads from the record, where AsSpan walks
             // record, slab, segment and pointer. A bump record keeps none.
             Span<T> values;
             nint address = allocation.CachedAddress;
