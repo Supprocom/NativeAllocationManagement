@@ -37,13 +37,8 @@ internal sealed class NativeFinalizationGuard
     internal void Release(NativeThreadState thread)
     {
         Target = null;
-        if (thread.SpareFinalizationGuard is null)
-        {
-            thread.SpareFinalizationGuard = this;
-            return;
-        }
-
-        GC.SuppressFinalize(this);
+        if (thread.SpareFinalizationGuard is null) thread.SpareFinalizationGuard = this;
+        else GC.SuppressFinalize(this);
     }
 
     // The owner's storage is returned for a thread that ended, which needs no

@@ -78,7 +78,7 @@ public sealed class NativeWorkspaceTests
     public void FailedAndCanceledInitializationPublishNothingAndPermitReuse()
     {
         using NativeWorkspace<int> workspace = new(preLease: 16);
-        object state = workspace.StateForTest;
+        object state = workspace;
 
         InvalidOperationException failure = Assert.Throws<
             InvalidOperationException>(() => InitializeAndFail(
@@ -125,7 +125,7 @@ public sealed class NativeWorkspaceTests
         workspace.Initialize(
             4,
             static writer => writer.Fill(7));
-        object state = workspace.StateForTest;
+        object state = workspace;
 
         InvalidOperationException failure = Assert.Throws<
             InvalidOperationException>(() => AccessAndFail(
@@ -145,7 +145,7 @@ public sealed class NativeWorkspaceTests
             static writer => writer.Fill(13));
         NativeWorkspace<int> state =
             Assert.IsType<NativeWorkspace<int>>(
-                workspace.StateForTest);
+                workspace);
 
         Exception? exception = RunOnThread(state.Reset);
         InvalidOperationException invalid =
@@ -187,7 +187,7 @@ public sealed class NativeWorkspaceTests
         workspace.Initialize(
             8,
             static writer => writer.Fill(17));
-        object state = workspace.StateForTest;
+        object state = workspace;
 
         InvalidOperationException exception = Assert.Throws<
             InvalidOperationException>(() => RunStateProcess(
@@ -211,7 +211,7 @@ public sealed class NativeWorkspaceTests
     public void ProcessFailureAndCancellationPermitReuse()
     {
         using NativeWorkspace<int> workspace = new(preLease: 8);
-        object state = workspace.StateForTest;
+        object state = workspace;
 
         InvalidOperationException failure = Assert.Throws<
             InvalidOperationException>(() => ProcessAndFail(
@@ -255,7 +255,7 @@ public sealed class NativeWorkspaceTests
     public void ExplicitStateFailureAndCancellationPermitReuse()
     {
         using NativeWorkspace<int> workspace = new(preLease: 8);
-        object state = workspace.StateForTest;
+        object state = workspace;
 
         InvalidOperationException failure = Assert.Throws<
             InvalidOperationException>(() => ProcessStateAndFail(
@@ -289,7 +289,7 @@ public sealed class NativeWorkspaceTests
             NativeWorkspace<int> workspace = new(preLease: 8);
             NativeWorkspace<int> state =
                 Assert.IsType<NativeWorkspace<int>>(
-                    workspace.StateForTest);
+                    workspace);
 
             workspace.Dispose();
             workspace.Dispose();
@@ -519,7 +519,7 @@ public sealed class NativeWorkspaceTests
     private static WeakReference InitializeWithForcedCollection()
     {
         NativeWorkspace<int> workspace = new(preLease: 8);
-        WeakReference state = new(workspace.StateForTest);
+        WeakReference state = new(workspace);
         workspace.Initialize(
             8,
             writer =>
@@ -539,7 +539,7 @@ public sealed class NativeWorkspaceTests
     private static WeakReference AccessAndReadWithForcedCollections()
     {
         NativeWorkspace<int> workspace = new(preLease: 8);
-        WeakReference state = new(workspace.StateForTest);
+        WeakReference state = new(workspace);
         workspace.Initialize(
             8,
             static writer => writer.Fill(13));
@@ -566,7 +566,7 @@ public sealed class NativeWorkspaceTests
     private static WeakReference ProcessWithForcedCollections()
     {
         NativeWorkspace<int> workspace = new(preLease: 8);
-        WeakReference state = new(workspace.StateForTest);
+        WeakReference state = new(workspace);
 
         int result = workspace.Process(
             8,
@@ -593,7 +593,7 @@ public sealed class NativeWorkspaceTests
     {
         NativeWorkspace<int> workspace = new(preLease: 8);
         ProcessLifetimeState state = new(
-            new WeakReference(workspace.StateForTest),
+            new WeakReference(workspace),
             Value: 19);
 
         int result = workspace.Process(
@@ -659,7 +659,7 @@ public sealed class NativeWorkspaceTests
         workspace.Initialize(
             8,
             static writer => writer.Fill(17));
-        return new WeakReference(workspace.StateForTest);
+        return new WeakReference(workspace);
     }
 
     private static void CreateWorkspaceAfterInjectedFailure()

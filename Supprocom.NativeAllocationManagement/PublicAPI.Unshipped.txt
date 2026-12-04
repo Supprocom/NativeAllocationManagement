@@ -32,3 +32,12 @@ Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.NativeConcurrentSc
 *REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.PeakInitializedPayloadBytes.get -> long
 *REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.PeakInitializedPayloadBytes.init -> void
 *REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.PeakInitializedPayloadBytes.get -> long
+Supprocom.NativeAllocationManagement.NativeMemoryBudget.TryReserve<T>(int length, System.TimeSpan timeout, System.Threading.CancellationToken cancellationToken, out Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>? reservation, out Supprocom.NativeAllocationManagement.NativeMemoryAdmissionExhaustionReason reason) -> bool
+static Supprocom.NativeAllocationManagement.NativeTransferPoolExtensions.RentTransferableUninitialized<T>(this Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>! pool, int length) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
+Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCount.get -> long
+Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCount.init -> void
+Supprocom.NativeAllocationManagement.NativeTransfer<T>.AsMemory() -> System.Memory<T>
+Supprocom.NativeAllocationManagement.NativeShared<T>.AsMemory() -> System.ReadOnlyMemory<T>
+Supprocom.NativeAllocationManagement.ConcurrentPooled<T>.AsMemory() -> System.Memory<T>
+Supprocom.NativeAllocationManagement.NativeConcurrentPoolExtensions
+static Supprocom.NativeAllocationManagement.NativeConcurrentPoolExtensions.AsMemoryPool(this Supprocom.NativeAllocationManagement.NativeConcurrentPool<byte>! pool) -> System.Buffers.MemoryPool<byte>!
