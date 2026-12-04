@@ -2979,7 +2979,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             if (value is not null && value is not IObjectCreationOperation
-                && !IsHandleCreatingInvocation(value) && !IsPooledMoveInvocation(value))
+                && !IsScopeCreation(value) && !IsHandleCreatingInvocation(value) && !IsPooledMoveInvocation(value))
             {
                 Target target = GetTarget(operation.Target);
                 if (IsHandleType(value.Type) && GetHandle(value) is HandleState handle)
@@ -3031,7 +3031,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             if (value is not null && value is not IObjectCreationOperation
-                && !IsHandleCreatingInvocation(value) && !IsPooledMoveInvocation(value))
+                && !IsScopeCreation(value) && !IsHandleCreatingInvocation(value) && !IsPooledMoveInvocation(value))
             {
                 Target target = new(operation.Symbol, operation.Syntax);
                 if (IsHandleType(value.Type) && GetHandle(value) is HandleState handle)
@@ -6667,6 +6667,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
         }
 
+        // pool.BeginScope() creates the scope owner; it is not an alias of the pool.
+        private bool IsScopeCreation(IOperation value) =>
+            value is IInvocationOperation invocation
+            && string.Equals(invocation.TargetMethod.Name, "BeginScope", StringComparison.Ordinal)
+            && NativeSymbols.Is(value.Type, _symbols.ConcurrentScope);
+
         private OwnerState? GetOwner(IOperation? operation)
         {
             if (operation is null)
@@ -8102,8 +8108,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         };
 
         private bool IsNonRetainingCompositeLeaseOperation(IInvocationOperation operation) =>
-            (operation.TargetMethod.Name is "Access" or "InitializeScoped" or "TryInitializeScoped")
-            && NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.LeaseOperations);
+            ((operation.TargetMethod.Name is "Access" or "InitializeScoped" or "TryInitializeScoped")
+                && NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.LeaseOperations))
+            // The AsSpan extension takes the lease by in and keeps nothing.
+            || (string.Equals(operation.TargetMethod.Name, "AsSpan", StringComparison.Ordinal)
+                && string.Equals(operation.TargetMethod.ContainingType.Name, "ConcurrentPooledExtensions", StringComparison.Ordinal)
+                && string.Equals(operation.TargetMethod.ContainingNamespace.ToDisplayString(), "Supprocom.NativeAllocationManagement", StringComparison.Ordinal));
 
         private bool IsScopedGroupInitialization(IInvocationOperation operation) =>
             string.Equals(operation.TargetMethod.Name, "InitializeScoped", StringComparison.Ordinal)
