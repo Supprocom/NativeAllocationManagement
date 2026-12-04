@@ -53,8 +53,9 @@ public sealed class PublishedRegionComparisonTests
                 File.Copy(swap ? candidate : file, Path.Combine(directory, Path.GetFileName(file)));
             }
 
-            using JsonDocument identity = JsonDocument.Parse(await RunAsync("dotnet", [Path.Combine(directory, "PublishedRegionWorker.dll"), "--identity"],
-                inputs, null, 10_000, "identity-" + variant).ConfigureAwait(true));
+            (_, string identityOutput) = await RunAsync("dotnet", [Path.Combine(directory, "PublishedRegionWorker.dll"), "--identity"],
+                inputs, null, 10_000, "identity-" + variant).ConfigureAwait(true);
+            using JsonDocument identity = JsonDocument.Parse(identityOutput);
             JsonElement actual = identity.RootElement;
             Assert.Equal(".NET 10.0.14", actual.GetProperty("Framework").GetString());
             Assert.Equal(RuntimeInformation.RuntimeIdentifier, actual.GetProperty("Rid").GetString());
@@ -131,28 +132,47 @@ public sealed class PublishedRegionComparisonTests
         }
 
         string name = $"{mode}-{pair}-{variant}";
-        string output = await RunAsync("dotnet", [Path.Combine(root, variant, "PublishedRegionWorker.dll")], root, environment, 10_000, name, allowedExit: 3).ConfigureAwait(true);
+        (int exit, string output) = await RunAsync("dotnet", [Path.Combine(root, variant, "PublishedRegionWorker.dll")], root, environment, 10_000, name, allowedExit: 3).ConfigureAwait(true);
         _output.WriteLine(name + ": " + output.Trim());
         using JsonDocument report = JsonDocument.Parse(output);
         JsonElement value = report.RootElement;
+        bool passed = value.GetProperty("Passed").GetBoolean();
+        Assert.Equal(passed ? 0 : 3, exit);
         Assert.Equal(512, value.GetProperty("Iterations").GetInt32());
         Assert.Equal(8, value.GetProperty("SampleCount").GetInt32());
-        Assert.Equal(string.Equals(mode, "Controlled", StringComparison.Ordinal) ? "0" : "unset", value.GetProperty("TieredCompilation").GetString());
+        Assert.Equal(1.10, value.GetProperty("MinimumSpeedup").GetDouble());
+        string knob = string.Equals(mode, "Controlled", StringComparison.Ordinal) ? "0" : "unset";
+        Assert.Equal(knob, value.GetProperty("TieredCompilation").GetString());
+        Assert.Equal(knob, value.GetProperty("TieredPgo").GetString());
         JsonElement[] pairs = [.. value.GetProperty("Pairs").EnumerateArray()];
         Assert.Equal(8, pairs.Length);
-        foreach (JsonElement sample in pairs)
+        for (int index = 0; index < pairs.Length; index++)
         {
+            JsonElement sample = pairs[index];
+            Assert.Equal(index, sample.GetProperty("Sample").GetInt32());
+            Assert.Equal(index % 2 == 0 ? "ArrayPool-Region" : "Region-ArrayPool", sample.GetProperty("Order").GetString());
             JsonElement managed = sample.GetProperty("ArrayPool");
             JsonElement native = sample.GetProperty("Region");
-            Assert.Equal(managed.GetProperty("Checksum").GetInt64(), native.GetProperty("Checksum").GetInt64());
-            Assert.Equal(managed.GetProperty("LogicalBytes").GetInt64(), native.GetProperty("LogicalBytes").GetInt64());
-            Assert.Equal(0, native.GetProperty("FreshSegmentCount").GetInt32());
+            Assert.Equal("NativeRegion", native.GetProperty("Implementation").GetString());
+            Assert.Equal("ArrayPool", managed.GetProperty("Implementation").GetString());
+            Assert.Equal(0, native.GetProperty("ManagedAllocatedBytes").GetInt64());
+            Assert.Equal(0, native.GetProperty("FreshSegmentCount").GetInt64());
+            foreach (JsonElement side in new[] { managed, native })
+            {
+                Assert.Equal(9_025_015_936_285_474_816, side.GetProperty("Checksum").GetInt64());
+                Assert.Equal(18_612_224, side.GetProperty("LogicalBytes").GetInt64());
+                Assert.Equal(0, side.GetProperty("Gen0Collections").GetInt32());
+                Assert.Equal(0, side.GetProperty("Gen1Collections").GetInt32());
+                Assert.Equal(0, side.GetProperty("Gen2Collections").GetInt32());
+                Assert.InRange(side.GetProperty("Attempt").GetInt32(), 1, 3);
+                Assert.True(side.GetProperty("ElapsedMilliseconds").GetDouble() >= 10);
+            }
         }
 
-        return (value.GetProperty("Passed").GetBoolean(), value.GetProperty("RegionElapsedMilliseconds").GetDouble());
+        return (passed, value.GetProperty("RegionElapsedMilliseconds").GetDouble());
     }
 
-    private static async Task<string> RunAsync(string file, string[] arguments, string directory, Dictionary<string, string?>? environment,
+    private static async Task<(int Exit, string Output)> RunAsync(string file, string[] arguments, string directory, Dictionary<string, string?>? environment,
         int timeoutMilliseconds, string name, int allowedExit = 0)
     {
         ProcessStartInfo start = new(file) { WorkingDirectory = directory, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
@@ -170,7 +190,7 @@ public sealed class PublishedRegionComparisonTests
             start, arguments[0], name, retain: false, timeoutMilliseconds, _ => { }).ConfigureAwait(true);
         Assert.True(result.ExitCode == 0 || result.ExitCode == allowedExit, $"{name} exited {result.ExitCode}: {result.StandardOutput}{result.StandardError}");
         Assert.Empty(result.StandardError);
-        return result.StandardOutput;
+        return (result.ExitCode, result.StandardOutput);
     }
 }
 

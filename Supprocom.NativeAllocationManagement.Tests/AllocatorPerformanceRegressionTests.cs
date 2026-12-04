@@ -28,7 +28,8 @@ public sealed class AllocatorPerformanceRegressionTests
         Assert.True(report.Passed, evidence);
         Assert.Equal("0", report.TieredCompilation);
         Assert.Equal("0", report.TieredPgo);
-        Assert.True(report.SampleCount >= 7, evidence);
+        Assert.Equal(8, report.SampleCount);
+        Assert.Equal(AllocatorPerformanceRegression.RegionMinimumSpeedup, report.MinimumSpeedup);
         Assert.Equal(report.SampleCount, report.Pairs.Length);
         Assert.True(
             report.MedianSpeedup >= report.MinimumSpeedup,
@@ -85,7 +86,8 @@ public sealed class AllocatorPerformanceRegressionTests
         Assert.True(report.Passed, evidence);
         Assert.Equal("0", report.TieredCompilation);
         Assert.Equal("0", report.TieredPgo);
-        Assert.True(report.SampleCount >= 7, evidence);
+        Assert.Equal(8, report.SampleCount);
+        Assert.Equal(1.50d, report.MinimumSpeedup);
         Assert.Equal(report.SampleCount, report.Pairs.Length);
         Assert.True(
             report.MedianSpeedup >= report.MinimumSpeedup,
@@ -121,6 +123,12 @@ public sealed class AllocatorPerformanceRegressionTests
                 evidence);
             Assert.True(pair.ArrayPool.Accepted, evidence);
             Assert.True(pair.Arena.Accepted, evidence);
+            Assert.Equal(0, pair.ArrayPool.Gen0Collections);
+            Assert.Equal(0, pair.ArrayPool.Gen1Collections);
+            Assert.Equal(0, pair.ArrayPool.Gen2Collections);
+            Assert.Equal(0, pair.Arena.Gen0Collections);
+            Assert.Equal(0, pair.Arena.Gen1Collections);
+            Assert.Equal(0, pair.Arena.Gen2Collections);
             Assert.Equal(0, pair.Arena.FreshSegmentCount);
             Assert.InRange(pair.ArrayPool.Attempt, 1, 3);
             Assert.InRange(pair.Arena.Attempt, 1, 3);
@@ -140,7 +148,8 @@ public sealed class AllocatorPerformanceRegressionTests
         Assert.True(report.Passed, evidence);
         Assert.Equal("0", report.TieredCompilation);
         Assert.Equal("0", report.TieredPgo);
-        Assert.True(report.SampleCount >= 7, evidence);
+        Assert.Equal(10, report.SampleCount);
+        Assert.Equal(1.50d, report.MinimumSpeedup);
         Assert.Equal(report.SampleCount, report.Pairs.Length);
         Assert.True(
             report.MedianSpeedup >= report.MinimumSpeedup,
@@ -176,6 +185,12 @@ public sealed class AllocatorPerformanceRegressionTests
                 evidence);
             Assert.True(pair.ArrayPool.Accepted, evidence);
             Assert.True(pair.Arena.Accepted, evidence);
+            Assert.Equal(0, pair.ArrayPool.Gen0Collections);
+            Assert.Equal(0, pair.ArrayPool.Gen1Collections);
+            Assert.Equal(0, pair.ArrayPool.Gen2Collections);
+            Assert.Equal(0, pair.Arena.Gen0Collections);
+            Assert.Equal(0, pair.Arena.Gen1Collections);
+            Assert.Equal(0, pair.Arena.Gen2Collections);
             Assert.Equal(0, pair.Arena.ManagedAllocatedBytes);
             Assert.Equal(0, pair.Arena.FreshSegmentCount);
             Assert.InRange(pair.ArrayPool.Attempt, 1, 3);

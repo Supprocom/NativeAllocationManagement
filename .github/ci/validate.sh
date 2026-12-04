@@ -13,6 +13,9 @@ export UseSharedCompilation=false ContinuousIntegrationBuild=true UseArtifactsOu
 export NUGET_PACKAGES=$ev/restore-cache NAM_RUN_VOXEL_DEMO=1 NAM_RETAIN_PACKAGE_EVIDENCE=1 NAM_EVIDENCE_ROOT=$ev
 export TMPDIR=$ev/tmp TMP=$ev/tmp TEMP=$ev/tmp
 
+# A runner or caller must not steer JIT or tiering: the gates set their own.
+for name in $(compgen -e | grep -E '^(DOTNET|COMPlus)_(Tiered|Jit|TC_)' || true); do unset "$name"; done
+
 passed=false
 trap 'printf "{\"Passed\":%s,\"RequiredRid\":\"%s\",\"ExactRequestedCommit\":\"%s\"}\n" "$passed" "$rid" "$commit" >"$ev/disposition.json"' EXIT
 
@@ -41,6 +44,15 @@ if git ls-files --eol | grep -q 'w/crlf'; then echo "Checkout bytes differ from 
 git archive --format=tar.gz --output="$ev/source.tar.gz" "$commit"
 must dotnet-identity 120 dotnet --info
 grep -Eq "^[[:space:]]*RID:[[:space:]]+${rid}[[:space:]]*$" "$ev/logs/dotnet-identity.stdout.log" || { echo "The SDK did not run with RID $rid." >&2; exit 1; }
+[ "$(dotnet --version)" = 10.0.403 ] || { echo "Exact SDK 10.0.403 is required." >&2; exit 1; }
+# Exactly the canonical runtimes: no other framework or version may be selectable.
+frameworks=(Microsoft.NETCore.App Microsoft.AspNetCore.App)
+if [ "${rid#win-}" != "$rid" ]; then frameworks+=(Microsoft.WindowsDesktop.App); fi
+dotnet --list-runtimes | tee "$ev/runtimes.txt"
+[ "$(grep -c . "$ev/runtimes.txt")" -eq "${#frameworks[@]}" ] || { echo "Unexpected framework inventory." >&2; exit 1; }
+for framework in "${frameworks[@]}"; do
+  [ "$(grep -c "^$framework 10\.0\.14 \[" "$ev/runtimes.txt")" -eq 1 ] || { echo "Missing or noncanonical runtime: $framework" >&2; exit 1; }
+done
 if [ "${rid#win-}" = "$rid" ]; then
   must linux-native-toolchain 120 clang --version
   cp /proc/cpuinfo "$ev/processor-identity.txt"
@@ -68,14 +80,18 @@ for tiering in controlled default; do
     tier=()
     if [ "$tiering" = controlled ]; then tier=(DOTNET_TieredCompilation=0 DOTNET_TieredPGO=0); fi
     run "$name" 120 env "${tier[@]}" DOTNET_JitDisasm="$jit" DOTNET_JitStdOutFile="$log" dotnet "$worker" "${args[@]}"
-    if { [ "$code" -ne 0 ] && { [ "$kind" = Probe ] || [ "$code" -ne 3 ]; }; } || [ -s "$ev/logs/$name.stderr.log" ] || ! grep -q "$method" "$log"; then fail "$name"; fi
+    stdout=$ev/logs/$name.stdout.log
+    if [ "$kind" = Probe ]; then expected=0; [ "$(tr -d '[:space:]' <"$stdout")" = 28 ] || fail "$name"
+    elif grep -q '"Passed":true' "$stdout"; then expected=0; else expected=3; fi
+    if [ "$code" -ne "$expected" ] || [ -s "$ev/logs/$name.stderr.log" ] || ! grep -q "$method" "$log"; then fail "$name"; fi
     cat "$log"
   done
 done
 
 # Published 0.3.5 against the candidate, alone on the host, before the other test gates.
 NAM_RUN_PUBLISHED_REGION=1 must published-region 1800 dotnet test $tests -c Release --no-build --no-restore --nologo -v normal \
-  --filter FullyQualifiedName~PublishedRegionComparisonTests --disable-build-servers
+  --filter FullyQualifiedName~PublishedRegionComparisonTests --logger 'trx;LogFileName=published-region.trx' --results-directory "$ev/trx" --disable-build-servers
+trx_clean "$ev/trx/published-region.trx"
 cat "$ev/logs/published-region.stdout.log"
 must package-consumers 2400 dotnet test $tests -c Release --no-build --no-restore --nologo -v normal \
   --filter FullyQualifiedName~PackageSmokeTests --logger 'trx;LogFileName=package.trx' --results-directory "$ev/trx" --disable-build-servers

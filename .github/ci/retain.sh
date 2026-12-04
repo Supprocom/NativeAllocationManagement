@@ -9,6 +9,9 @@ case $ev/ in "$PWD"/*) echo "Evidence must stay outside the source checkout." >&
 mkdir -p "$ev" "$upload"
 git archive --format=tar.gz --output="$ev/retention-source.tar.gz" "$commit"
 git status --porcelain >"$ev/retention-source-status.txt"
+if [ -n "$(find "$ev" \( -type l -o ! \( -type f -o -type d -o -type p -o -type s \) \) -print -quit)" ]; then
+  echo "Evidence must not contain links or unexpected special files." >&2; exit 1
+fi
 # Regular files only: hashing a runtime pipe left by a killed process would block.
 (cd "$ev" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum) >"$ev.manifest"
 mv "$ev.manifest" "$ev/MANIFEST.sha256"

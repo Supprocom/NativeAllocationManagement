@@ -39,15 +39,15 @@ jobs:
         run: |
           {
             echo "NAM_EVIDENCE_ROOT=$RUNNER_TEMP/nam-evidence/${{ matrix.rid }}"
+            echo "NAM_TOOL_ROOT=$RUNNER_TEMP/nam-tools/${{ matrix.rid }}/dotnet"
             echo "NAM_UPLOAD_ROOT=$RUNNER_TEMP/nam-upload/${{ matrix.rid }}"
           } >> "$GITHUB_ENV"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
-        with:
-          global-json-file: global.json
+      - name: Install isolated canonical SDK
+        run: ./.github/ci/install-dotnet.sh '${{ matrix.rid }}' "$NAM_EVIDENCE_ROOT" "$NAM_TOOL_ROOT"
       - name: Install Linux native prerequisites
         if: runner.os == 'Linux'
         run: |
