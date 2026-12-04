@@ -59,8 +59,6 @@ public sealed partial class NativeMemoryBudget
                 return false;
             }
 
-            if (_applicationAdmission?.Outstanding == long.MaxValue)
-                throw new OverflowException("Outstanding reservation identity cannot wrap.");
             NativeAdmissionLedger ledger;
             NativeMemoryReservationControl<T> control;
             try

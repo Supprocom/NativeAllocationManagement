@@ -562,8 +562,6 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
             OutstandingNativeBytes = _retainedBytes,
             DetachedNativeBytes = 0,
             PeakOutstandingNativeBytes = _peakRetainedBytes,
-            InitializedPayloadBytes = _state.Lifecycle == NativeOwnerLifecycle.Active ? _requestedBytes : 0,
-            PeakInitializedPayloadBytes = _requestedBytes,
             UsableCapacityBytes = usableCapacityBytes
         };
     }
@@ -598,9 +596,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
             OutstandingNativeBytes = _retainedBytes,
             // A disposed region kept its storage for reuse or freed it.
             DetachedNativeBytes = 0,
-            PeakOutstandingNativeBytes = _peakRetainedBytes,
-            InitializedPayloadBytes = _state.Lifecycle == NativeOwnerLifecycle.Active ? _requestedBytes : 0,
-            PeakInitializedPayloadBytes = _requestedBytes
+            PeakOutstandingNativeBytes = _peakRetainedBytes
         };
         GC.KeepAlive(this);
         return snapshot;

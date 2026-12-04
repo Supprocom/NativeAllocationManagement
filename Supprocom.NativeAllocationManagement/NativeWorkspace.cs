@@ -62,9 +62,7 @@ public sealed class NativeWorkspace<T> : IDisposable
     public NativeOwnerStatistics GetStatistics()
     {
         ValidateOwnerThread(nameof(GetStatistics));
-        NativeOwnerStatistics statistics = CaptureDirectStatistics();
-        GC.KeepAlive(this);
-        return statistics;
+        return CaptureDirectStatistics();
     }
 
     /// <summary>Captures the direct block control and its lifetime histories without borrowing payload.</summary>
@@ -73,7 +71,7 @@ public sealed class NativeWorkspace<T> : IDisposable
     {
         ValidateOwnerThread(nameof(CaptureDiagnosticSnapshot));
         NativeOwnerStatistics statistics = CaptureDirectStatistics();
-        NativeOwnerDiagnosticSnapshot snapshot = new(statistics.Lifecycle, 0, 0,
+        return new(statistics.Lifecycle, 0, 0,
             NativeMemoryAccounting.CurrentMetricsEpoch, statistics.SegmentCount, 0, 0,
             -1, -1, statistics.SegmentCount, statistics.AvailableSegmentCount,
             0, 0, 0, 0, 0, false)
@@ -81,12 +79,8 @@ public sealed class NativeWorkspace<T> : IDisposable
             OwnerId = _id,
             Model = NativeOwnerModel.ThreadConfinedWorkspace,
             OutstandingNativeBytes = statistics.OutstandingNativeBytes,
-            PeakOutstandingNativeBytes = statistics.PeakOutstandingNativeBytes,
-            InitializedPayloadBytes = statistics.InitializedPayloadBytes,
-            PeakInitializedPayloadBytes = statistics.PeakInitializedPayloadBytes
+            PeakOutstandingNativeBytes = statistics.PeakOutstandingNativeBytes
         };
-        GC.KeepAlive(this);
-        return snapshot;
     }
 
     private NativeOwnerStatistics CaptureDirectStatistics()
@@ -111,9 +105,7 @@ public sealed class NativeWorkspace<T> : IDisposable
             Model = NativeOwnerModel.ThreadConfinedWorkspace,
             UsableCapacityBytes = backingBytes,
             OutstandingNativeBytes = backingBytes,
-            PeakOutstandingNativeBytes = (long)_capacity * Unsafe.SizeOf<T>(),
-            InitializedPayloadBytes = initializedBytes,
-            PeakInitializedPayloadBytes = (long)_peakInitializedLength * Unsafe.SizeOf<T>()
+            PeakOutstandingNativeBytes = (long)_capacity * Unsafe.SizeOf<T>()
         };
     }
 
@@ -336,34 +328,10 @@ public sealed class NativeWorkspace<T> : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    internal object StateForTest => this;
-
-    // Teardown-only attribution. An owner-thread Dispose failure propagates to
-    // the caller; a successful release leaves no native backing representation.
-    internal static bool IsBackingReleasedForDiagnostics(object state)
-    {
-        var workspace = (NativeWorkspace<T>)state;
-        return workspace._state == Released
-            && workspace._block.Pointer == IntPtr.Zero
-            && workspace._block.ByteLength == 0
-            && workspace._activeUse == 0;
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void EnterUse(string operation)
     {
-        ValidateOwnerThread(operation);
-        if (_state != Active)
-        {
-            ThrowDisposed();
-        }
-
-        if (_activeUse != 0)
-        {
-            throw new InvalidOperationException(
-                $"NativeWorkspace.{operation} cannot nest inside an active callback.");
-        }
-
+        ValidateAvailable(operation);
         _activeUse = 1;
     }
 

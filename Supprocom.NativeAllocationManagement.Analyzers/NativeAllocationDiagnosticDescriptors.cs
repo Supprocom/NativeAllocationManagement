@@ -15,6 +15,12 @@ internal static class NativeAllocationDiagnosticDescriptors
         "Owner-derived handle cannot be copied",
         "Owner-derived value '{0}' cannot be copied to '{1}'. Use its bounded Access or Read callback instead of creating a second owner-shaped name.");
 
+    // Same rule as HandleAlias; "using (lease)" over an existing value disposes a compiler-made copy.
+    internal static readonly DiagnosticDescriptor HandleUsingCopy = Create(
+        "NAM1002",
+        "Owner-derived handle cannot be copied",
+        "Owner-derived value '{0}' is disposed through a hidden copy made by this using statement, and '{0}' stays in scope after it as a stale handle. Declare the value in the using statement (using var {0} = ...) or call {0}.Dispose().");
+
     internal static readonly DiagnosticDescriptor LifetimeEscape = Create(
         "NAM1003",
         "Native ownership must end before lexical exit",
@@ -208,6 +214,7 @@ internal static class NativeAllocationDiagnosticDescriptors
     internal static ImmutableArray<DiagnosticDescriptor> All { get; } = ImmutableArray.Create(
         OwnerAlias,
         HandleAlias,
+        HandleUsingCopy,
         LifetimeEscape,
         ReturnedHandle,
         ScopedLifecycle,

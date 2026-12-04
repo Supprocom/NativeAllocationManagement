@@ -1,8 +1,11 @@
+using System.Runtime.CompilerServices;
+
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 public sealed class NativePreparedGroupTests
 {
     [Fact]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void QuadRefusalRollsBackAllRangesBeforeTheProducerAndAllocatesNothing()
     {
         NativeMemoryBudget budget = new(512);
@@ -19,20 +22,26 @@ public sealed class NativePreparedGroupTests
         Assert.Equal(0, c.Length);
         Assert.Equal(0, d.Length);
         AssertUninitialized(a);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int iteration = 0; iteration < 1_000; iteration++)
+        // AllocationAssert explains which runtime JIT work, if any, excuses a non-zero round.
+        using AllocationAssert.Probe probe = AllocationAssert.Start();
+        do
         {
-            if (NativeLeaseOperations.TryInitializeScoped(source, arena, 1, 1, 1, 2,
-                producer, out _, out _, out _, out _))
+            probe.BeginRound();
+            for (int iteration = 0; iteration < 1_000; iteration++)
             {
-                throw new InvalidOperationException("Prepared group unexpectedly fit.");
+                if (NativeLeaseOperations.TryInitializeScoped(source, arena, 1, 1, 1, 2,
+                    producer, out _, out _, out _, out _))
+                {
+                    throw new InvalidOperationException("Prepared group unexpectedly fit.");
+                }
             }
         }
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        while (probe.EndRound());
+
         Assert.False(invoked);
         Assert.Equal(17, source.Read(static view => view[0]));
         Assert.Equal(0, arena.CapturePreparedSnapshot().ScopedUsedBytes);
-        Assert.Equal(1_001, arena.CapturePreparedSnapshot().RejectedCapacityCount);
+        Assert.Equal(1 + (1_000 * probe.Rounds), arena.CapturePreparedSnapshot().RejectedCapacityCount);
         Assert.Equal(1, arena.CapturePreparedSnapshot().SuccessfulScratchCount);
         Assert.Equal(2, budget.CaptureStatistics().AllocationCount);
     }

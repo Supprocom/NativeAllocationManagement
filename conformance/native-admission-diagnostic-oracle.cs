@@ -95,7 +95,7 @@ internal static class NativeAdmissionDiagnosticOracle
                 Verify(moved.Value.CaptureSnapshot(), reservation, "prepared");
                 Verify(budget.CaptureAdmissionStatistics(), expected, "prepared");
                 NativeTransfer<int> unique = NativeMemoryReservation<int>.Activate(ref moved, static writer => writer.Fill(42));
-                Unique uniqueExpected = Unique.Initial(ownerId, 12, 12) with
+                Unique uniqueExpected = Unique.Initial(ownerId, 12) with
                 { BindingVersion = 2, AuthorityVersion = 2, ControlFieldBytes = ReservationControlFieldBytes };
                 try
                 {
@@ -124,7 +124,7 @@ internal static class NativeAdmissionDiagnosticOracle
         using NativeBuilder<int> builder = new(budget, 4);
         builder.Append(42);
         NativeTransfer<int>? source = builder.Complete();
-        Unique expected = Unique.InitialFromBuilder(builder.Id, 16, 4);
+        Unique expected = Unique.InitialFromBuilder(builder.Id, 16);
         Verify(source.Value.CaptureSnapshot(), expected, "ordinary-initial");
         try
         {
@@ -236,8 +236,6 @@ internal static class NativeAdmissionDiagnosticOracle
         public long MoveCount { get; init; }
         public int LiveUniqueOwnerCount { get; init; }
         public bool HasReturnObligation { get; init; }
-        public long InitializedPayloadBytes { get; init; }
-        public long PeakInitializedPayloadBytes { get; init; }
         public long OwnedBackingBytes { get; init; }
         public long BorrowedBackingBytes { get; init; }
         public long PeakOwnedBackingBytes { get; init; }
@@ -245,7 +243,7 @@ internal static class NativeAdmissionDiagnosticOracle
         public long PayloadReturnFailureCount { get; init; }
         public bool HistoryOverflowed { get; init; }
         public long ControlFieldBytes { get; init; }
-        internal static Unique Initial(long ownerId, long backingBytes, long initializedBytes) => new()
+        internal static Unique Initial(long ownerId, long backingBytes) => new()
         {
             OwnerId = ownerId,
             AllocationId = ownerId,
@@ -255,14 +253,12 @@ internal static class NativeAdmissionDiagnosticOracle
             Lifecycle = NativeTransferLifecycle.Active,
             LiveUniqueOwnerCount = 1,
             HasReturnObligation = true,
-            InitializedPayloadBytes = initializedBytes,
-            PeakInitializedPayloadBytes = initializedBytes,
             OwnedBackingBytes = backingBytes,
             PeakOwnedBackingBytes = backingBytes,
             ControlFieldBytes = UniqueControlFieldBytes
         };
-        internal static Unique InitialFromBuilder(long ownerId, long backingBytes, long initializedBytes) =>
-            Initial(ownerId, backingBytes, initializedBytes) with { ControlFieldBytes = BuilderUniqueControlFieldBytes };
+        internal static Unique InitialFromBuilder(long ownerId, long backingBytes) =>
+            Initial(ownerId, backingBytes) with { ControlFieldBytes = BuilderUniqueControlFieldBytes };
 
         internal Unique Returned() => this with
         {
@@ -270,7 +266,6 @@ internal static class NativeAdmissionDiagnosticOracle
             Lifecycle = NativeTransferLifecycle.Returned,
             LiveUniqueOwnerCount = 0,
             HasReturnObligation = false,
-            InitializedPayloadBytes = 0,
             OwnedBackingBytes = 0,
             BorrowedBackingBytes = 0,
             PayloadReturnCount = 1

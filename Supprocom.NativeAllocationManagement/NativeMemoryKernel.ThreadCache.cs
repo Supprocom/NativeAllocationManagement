@@ -50,10 +50,16 @@ internal sealed partial class NativeOwnerKernel
 
     // Only a kernel with a table calls this (see _cacheByBlock).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private NativePoolThreadCache? FindOwnCache(nuint block)
+    private NativePoolThreadCache? FindOwnCache(nuint block) =>
+        FindOwnCache(_cacheByBlock!, block);
+
+    // The pool passes its own copy of the table (NativeConcurrentPool), so a
+    // rent reads the table from the pool object instead of through the kernel.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private NativePoolThreadCache? FindOwnCache(NativePoolThreadCache?[] table, nuint block)
     {
         NativePoolThreadCache? cache = Unsafe.Add(
-            ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_cacheByBlock!),
+            ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(table),
             (nint)(block & (CacheBlockTableSize - 1)));
         return cache is not null && cache.OwnerBlock == block && Volatile.Read(ref cache.Revoked) == 0
             ? cache
@@ -90,7 +96,7 @@ internal sealed partial class NativeOwnerKernel
         {
             if (cache.NextId <= cache.LastId && cache.TakeFree(length) is NativeAllocation allocation)
             {
-                long allocationId = PublishCachedLease(cache, allocation, length, value, fill: true);
+                long allocationId = PublishCachedLease(cache, allocation, length, value, fill: true, fromFree: true);
                 cache.Exit();
                 return new NativePoolLease(allocationId, allocation);
             }
@@ -241,7 +247,7 @@ internal sealed partial class NativeOwnerKernel
     {
         for (int index = 0; index < cache.FreeCount; index++)
         {
-            if (cache.FreeCapacities[index] >= length)
+            if ((int)(cache.FreeAt(index) >> 32) >= length)
             {
                 return true;
             }
@@ -341,13 +347,13 @@ internal sealed partial class NativeOwnerKernel
         remote.Exit();
         int last = first + count;
         cache.StashCount = last;
-        long payload = cache.PayloadDelta;
+        long payload = cache.RequestedDelta;
         for (int index = first; index < last; index++)
         {
             payload -= (long)cache.Stash[index]!.StorageBytes;
         }
 
-        cache.PayloadDelta = payload;
+        cache.RequestedDelta = payload;
         return cache.TakeStashed(length);
     }
 
@@ -448,7 +454,7 @@ internal sealed partial class NativeOwnerKernel
                 }
 
                 allocation.InitializedLength = 0;
-                cache.AddPayload((long)allocation.StorageBytes);
+                cache.RequestedDelta += (long)allocation.StorageBytes;
 
                 allocation.Lifecycle = NativeAllocationLifecycle.Active;
                 cache.Initializing--;
@@ -503,25 +509,21 @@ internal sealed partial class NativeOwnerKernel
     // Elements that are or contain references are always written.
     // The common case, a small cached lease that stays on this thread, is kept
     // short so callers' loops can still inline their lease operations.
-    internal NativePoolLease RentFilled<T>(int length, T value, bool fill, bool transferable = false)
+    internal NativePoolLease RentFilled<T>(int length, T value, bool fill, NativePoolThreadCache?[]? blocks)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
-        if (transferable)
-        {
-            return RentTransferableFilled(length, value, fill);
-        }
-
-        if (length > 0
-            && ThreadCacheEligible
+        // One unsigned compare for "0 < length, and a fill fits the window": a
+        // negative length, zero and an oversized fill all fail it and reach
+        // RentFilledSlow, which throws for a negative length.
+        if (unchecked((uint)(length - 1)) < FastLengthLimit<T>(fill)
+            && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
-            && FindOwnCache() is NativePoolThreadCache cache
+            && FindOwnCache(blocks!, NativeStackBlockForTest.Current()) is NativePoolThreadCache cache
             && cache.Enter())
         {
             if (cache.NextId <= cache.LastId
-                && (!fill || (nuint)length * StorageSize<T>() <= InWindowFillBytes)
                 && cache.TakeFree(length) is NativeAllocation allocation)
             {
-                long allocationId = PublishCachedLease(cache, allocation, length, value, fill);
+                long allocationId = PublishCachedLease(cache, allocation, length, value, fill, fromFree: true);
                 cache.Exit();
                 return new NativePoolLease(allocationId, allocation);
             }
@@ -535,10 +537,10 @@ internal sealed partial class NativeOwnerKernel
     // A transferable rent on a thread whose returned transferable records
     // wait in its stash or remote returns reuses one in place, in one window.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private NativePoolLease RentTransferableFilled<T>(int length, T value, bool fill)
+    internal NativePoolLease RentTransferableFilled<T>(int length, T value, bool fill)
     {
         if (length > 0
-            && ThreadCacheEligible
+            && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && FindOwnCache() is NativePoolThreadCache cache
             && cache.Enter())
@@ -547,7 +549,7 @@ internal sealed partial class NativeOwnerKernel
                 && (!fill || (nuint)length * StorageSize<T>() <= InWindowFillBytes)
                 && TakeReturnedTransfer(cache, length) is NativeAllocation returned)
             {
-                long returnedId = PublishCachedLease(cache, returned, length, value, fill);
+                long returnedId = PublishCachedLease(cache, returned, length, value, fill, fromFree: false);
                 returned.TransferOwner = cache;
                 cache.Exit();
                 return new NativePoolLease(returnedId, returned);
@@ -562,8 +564,9 @@ internal sealed partial class NativeOwnerKernel
     [MethodImpl(MethodImplOptions.NoInlining)]
     private NativePoolLease RentFilledSlow<T>(int length, T value, bool fill, bool transferable)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
         if (length > 0
-            && ThreadCacheEligible
+            && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && NativePoolThreadCaches.Find(Id, _cacheSlot) is NativePoolThreadCache cache)
         {
@@ -582,7 +585,7 @@ internal sealed partial class NativeOwnerKernel
                     // transferable rent in place on the transfer list.
                     if (transferable && inWindow && TakeReturnedTransfer(cache, length) is NativeAllocation returned)
                     {
-                        long returnedId = PublishCachedLease(cache, returned, length, value, fill);
+                        long returnedId = PublishCachedLease(cache, returned, length, value, fill, fromFree: false);
                         returned.TransferOwner = cache;
                         cache.Exit();
                         return new NativePoolLease(returnedId, returned);
@@ -593,7 +596,7 @@ internal sealed partial class NativeOwnerKernel
                     {
                         if (inWindow)
                         {
-                            long allocationId = PublishCachedLease(cache, allocation, length, value, fill);
+                            long allocationId = PublishCachedLease(cache, allocation, length, value, fill, fromFree: false);
                             if (transferable)
                             {
                                 MoveToTransfers(cache, allocation);
@@ -639,6 +642,24 @@ internal sealed partial class NativeOwnerKernel
     // thread waits at most that long.
     private const nuint InWindowFillBytes = 16 * 1024;
 
+    // A pool's rent may use a thread cache when its element type holds no
+    // references. Only pool rents call this (the kernel is shared with arenas,
+    // which keep ThreadCacheEligible): the pool's element type is T, so the JIT
+    // folds the test into a constant where the field is a load and a branch,
+    // and removes the cached block for reference types.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool PoolCacheable<T>()
+    {
+        System.Diagnostics.Debug.Assert(ThreadCacheEligible == !RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+        return !RuntimeHelpers.IsReferenceOrContainsReferences<T>();
+    }
+
+    // (uint)(length - 1) is below this exactly when 0 < length and, for a fill,
+    // length * StorageSize<T>() <= InWindowFillBytes; a JIT constant per T.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint FastLengthLimit<T>(bool fill) =>
+        fill ? (uint)(InWindowFillBytes / StorageSize<T>()) : int.MaxValue;
+
     // The storage size of the pool's element type, which every generic rent
     // here is called with: the kernel was made with the same size, and the
     // JIT folds this one into a constant where the field would be a load.
@@ -652,12 +673,21 @@ internal sealed partial class NativeOwnerKernel
     // Begins, fills and publishes a cached lease in one busy window: no
     // initializer runs, so the lease never shows as initializing.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private long PublishCachedLease<T>(NativePoolThreadCache cache, NativeAllocation allocation, int length, T value, bool fill)
+    private long PublishCachedLease<T>(NativePoolThreadCache cache, NativeAllocation allocation, int length, T value, bool fill, bool fromFree)
     {
         NativeSlab slab = allocation.Slab!;
         long allocationId = cache.NextId++;
         nuint storageBytes = (nuint)length * StorageSize<T>();
-        allocation.ResetCached(allocationId, length, storageBytes, NativeAllocationLifecycle.Active);
+        // fromFree is a constant at the callers that took the record with TakeFree.
+        if (fromFree)
+        {
+            allocation.ResetFree(allocationId, length, storageBytes, NativeAllocationLifecycle.Active);
+        }
+        else
+        {
+            allocation.ResetCached(allocationId, length, storageBytes, NativeAllocationLifecycle.Active);
+        }
+
         if (slab.HasBeenUsed)
         {
             NativeMemoryAccounting.RecordReusedNativeSegment();
@@ -672,7 +702,7 @@ internal sealed partial class NativeOwnerKernel
             CachedSpan<T>(allocation, length).Fill(value);
         }
 
-        cache.AddPayload((long)storageBytes);
+        cache.RequestedDelta += (long)storageBytes;
         return allocationId;
     }
 
@@ -709,7 +739,7 @@ internal sealed partial class NativeOwnerKernel
             if (ReferenceEquals(allocation.CacheOwner, cache))
             {
                 allocation.InitializedLength = 0;
-                cache.AddPayload((long)allocation.StorageBytes);
+                cache.RequestedDelta += (long)allocation.StorageBytes;
 
                 allocation.Lifecycle = NativeAllocationLifecycle.Active;
                 cache.Initializing--;
@@ -755,7 +785,7 @@ internal sealed partial class NativeOwnerKernel
                 }
 
                 allocation.InitializedLength = 0;
-                cache.AddPayload((long)allocation.StorageBytes);
+                cache.RequestedDelta += (long)allocation.StorageBytes;
 
                 allocation.Lifecycle = NativeAllocationLifecycle.Active;
                 cache.Initializing--;
@@ -819,8 +849,7 @@ internal sealed partial class NativeOwnerKernel
         if (cache.Enter())
         {
             if (ReferenceEquals(allocation.CacheOwner, cache)
-                && allocation.Lifecycle == NativeAllocationLifecycle.Initializing
-                && cache.FreeCount < NativePoolThreadCache.FreeCapacity)
+                && allocation.Lifecycle == NativeAllocationLifecycle.Initializing)
             {
                 allocation.Lifecycle = NativeAllocationLifecycle.Returned;
                 allocation.InitializedLength = 0;
@@ -857,13 +886,13 @@ internal sealed partial class NativeOwnerKernel
         NativeAllocation allocation,
         long allocationId)
     {
-        if (cache.FreeCount < NativePoolThreadCache.FreeCapacity && cache.Enter())
+        if (cache.Enter())
         {
             if (allocation.Id == allocationId
                 && allocation.Lifecycle == NativeAllocationLifecycle.Active
                 && allocation.HasNoOwnerOperations)
             {
-                cache.DeferReturnedPayload((long)allocation.StorageBytes);
+                cache.RequestedDelta -= (long)allocation.StorageBytes;
                 allocation.Lifecycle = NativeAllocationLifecycle.Returned;
                 cache.AddFree(allocation);
                 cache.Exit();
@@ -883,24 +912,23 @@ internal sealed partial class NativeOwnerKernel
     internal bool TryRentCachedOperation<T>(
         int length,
         T value,
+        NativePoolThreadCache?[]? blocks,
         [NotNullWhen(true)] out NativePoolThreadCache? cache,
         [NotNullWhen(true)] out NativeAllocation? allocation,
         out long allocationId,
         out int epoch)
     {
-        if (length > 0
-            && ThreadCacheEligible
+        if (unchecked((uint)(length - 1)) < FastLengthLimit<T>(fill: true)
+            && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && !NativeMemoryTestHooks.OperationHooksEnabled
-            && FindOwnCache() is NativePoolThreadCache found
+            && FindOwnCache(blocks!, NativeStackBlockForTest.Current()) is NativePoolThreadCache found
             && found.Enter())
         {
             if (found.NextId <= found.LastId
-                && (nuint)length * StorageSize<T>() <= InWindowFillBytes
                 && found.TakeFree(length) is NativeAllocation taken)
             {
-                allocationId = PublishCachedLease(found, taken, length, value, fill: true);
-                taken.EnterOwnerOperation();
+                allocationId = PublishCachedLease(found, taken, length, value, fill: true, fromFree: true);
                 found.ActiveOperations++;
                 epoch = found.FoldEpoch;
                 found.Exit();
@@ -920,45 +948,50 @@ internal sealed partial class NativeOwnerKernel
     }
 
     // Ends a one-shot rental's operation and returns its record in one busy
-    // window; anything else (a fold during the callback, a full free list)
-    // takes the locked paths an operation exit and a return would.
+    // window; a fold during the callback takes the locked paths an operation
+    // exit and a return would.
     internal void ExitCachedOperationAndReturn(
         NativePoolThreadCache cache,
         NativeAllocation allocation,
         long allocationId,
         int epoch)
     {
-        NativeGeneration generation = allocation.GenerationState;
-        long generationNumber = generation.Number;
         if (cache.Enter())
         {
             if (cache.FoldEpoch == epoch)
             {
-                allocation.ExitOwnerOperation();
                 cache.ActiveOperations--;
-                if (cache.FreeCount < NativePoolThreadCache.FreeCapacity
-                    && ReferenceEquals(allocation.CacheOwner, cache)
-                    && allocation.Id == allocationId
-                    && allocation.Lifecycle == NativeAllocationLifecycle.Active
-                    && allocation.HasNoOwnerOperations)
-                {
-                    cache.DeferReturnedPayload((long)allocation.StorageBytes);
-                    allocation.Lifecycle = NativeAllocationLifecycle.Returned;
-                    cache.AddFree(allocation);
-                    cache.Exit();
-                    return;
-                }
-
+                // The one-shot is counted in the cache only; its record's count
+                // is never touched. No handle to this rental exists, and the
+                // window is open with FoldEpoch unchanged since
+                // TryRentCachedOperation, so no fold has run: only a fold changes
+                // CacheOwner or Lifecycle, nothing else can change the id (ids
+                // are never reused; the owner is this thread). CacheOwner, Id and
+                // Lifecycle are therefore known; the free list always has room.
+                // Why a fold may leave the record's count at zero: (1)
+                // ClearGenerationAllocationsLocked skips a record without
+                // reference roots before it reads the count, and only pools
+                // without references have thread caches; (2) IsSegmentBusy runs
+                // only behind !retainAllSegments (or from CreateRetired*Snapshot
+                // with a non-zero transfer count, which needs it), and that is
+                // false only when the generation's count is zero; ReleaseLeases
+                // revokes first and the fold adds this cache's operations to the
+                // generation, so the cached operation is in that count; (3) the
+                // other readers need a handle or only format a message.
+                cache.RequestedDelta -= (long)allocation.StorageBytes;
+                allocation.Lifecycle = NativeAllocationLifecycle.Returned;
+                cache.AddFree(allocation);
                 cache.Exit();
-                ReturnLease(generation, allocation, generationNumber, allocationId, "NativeConcurrentPool.Process");
                 return;
             }
 
             cache.Exit();
         }
 
-        ExitFoldedOperation(generation, allocation, cache, epoch);
-        ReturnLease(generation, allocation, generationNumber, allocationId, "NativeConcurrentPool.Process");
+        // Only the slow ends need the generation and its number.
+        NativeGeneration generation = allocation.GenerationState;
+        ExitFoldedCacheCountedOperation(generation, cache, epoch);
+        ReturnLease(generation, allocation, generation.Number, allocationId, "NativeConcurrentPool.Process");
     }
 
     // Returns a lease. A cached record goes back into its cache, and a stale
@@ -975,11 +1008,6 @@ internal sealed partial class NativeOwnerKernel
     {
         if (allocation.CacheOwner is NativePoolThreadCache cache)
         {
-            if (cache.FreeCount == NativePoolThreadCache.FreeCapacity)
-            {
-                SpillThreadCacheFree(cache);
-            }
-
             if (TryReturnCachedLease(cache, allocation, allocationId))
             {
                 return;
@@ -1050,7 +1078,7 @@ internal sealed partial class NativeOwnerKernel
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void ExitCachedLeaseOperation(
+    internal static void ExitCachedLeaseOperation(
         NativeAllocation allocation,
         NativePoolThreadCache cache,
         int epoch)
@@ -1068,7 +1096,8 @@ internal sealed partial class NativeOwnerKernel
             cache.Exit();
         }
 
-        ExitFoldedOperation(allocation.GenerationState, allocation, cache, epoch);
+        NativeGeneration generation = allocation.GenerationState;
+        generation.Kernel.ExitFoldedOperation(generation, allocation, cache, epoch);
     }
 
     // A fold moved this operation's count into the generation.
@@ -1381,7 +1410,7 @@ internal sealed partial class NativeOwnerKernel
                     {
                         allocation.TransferOwner = null;
                         allocation.Lifecycle = NativeAllocationLifecycle.Returned;
-                        owner.PayloadDelta -= (long)allocation.StorageBytes;
+                        owner.RequestedDelta -= (long)allocation.StorageBytes;
                         owner.Stash[owner.StashCount++] = allocation;
                     }
 
@@ -1423,43 +1452,6 @@ internal sealed partial class NativeOwnerKernel
         && allocation.Lifecycle == NativeAllocationLifecycle.Active
         && allocation.GenerationState.Number == generationNumber;
 
-    // The generation's payload is about to change on the locked path. This
-    // thread's cached high-water mark was reached against the payload before
-    // that change, so it is recorded first; single-threaded peaks stay exact.
-    private void PublishThreadCachePeak(NativeGeneration generation)
-    {
-        if (_threadCacheCount == 0
-            || NativePoolThreadCaches.Find(Id, _cacheSlot) is not NativePoolThreadCache cache
-            || !cache.Enter())
-        {
-            return;
-        }
-
-        cache.SettleDeferredReturn();
-        if (ReferenceEquals(cache.Generation, generation) && cache.MaxPayloadDelta != 0)
-        {
-            RecordPayloadPeak(Volatile.Read(ref generation.InitializedPayloadBytes) + cache.MaxPayloadDelta);
-            cache.MaxPayloadDelta = cache.PayloadDelta;
-        }
-
-        cache.Exit();
-    }
-
-    private void RecordPayloadPeak(long candidate)
-    {
-        long peak = Volatile.Read(ref _peakInitializedPayloadBytes);
-        while (candidate > peak)
-        {
-            long observed = Interlocked.CompareExchange(ref _peakInitializedPayloadBytes, candidate, peak);
-            if (observed == peak)
-            {
-                break;
-            }
-
-            peak = observed;
-        }
-    }
-
     // Revoked is set under the owner lock before the fold that follows it, so a
     // thread that found its cache revoked takes the lock once to see the fold
     // finished before it uses the generation's counts.
@@ -1483,41 +1475,6 @@ internal sealed partial class NativeOwnerKernel
         while (Volatile.Read(ref cache.FoldEpoch) == epoch)
         {
             spinner.SpinOnce();
-        }
-    }
-
-    // A full free list hands its oldest record to the generation under the lock.
-    private void SpillThreadCacheFree(NativePoolThreadCache cache)
-    {
-        lock (_gate)
-        {
-            NativeGeneration? generation = cache.Generation;
-            if (generation is null)
-            {
-                return;
-            }
-
-            generation.ReusableAllocations.EnsureCapacity(checked(generation.ReusableAllocations.Count + 1));
-            generation.AvailableSlabs.EnsureCapacity(checked(generation.AvailableSlabs.Count + 1));
-            if (!cache.Enter())
-            {
-                return;
-            }
-
-            NativeAllocation? allocation = null;
-            if (cache.FreeCount != 0)
-            {
-                allocation = cache.TakeOldestFree();
-                allocation.CacheOwner = null;
-            }
-
-            cache.Exit();
-            if (allocation is not null)
-            {
-                generation.ReusableAllocations.Add(allocation);
-                generation.AddAvailableSlabOrdered(allocation.Slab!);
-                generation.HotPoolAllocation = null;
-            }
         }
     }
 
@@ -1621,7 +1578,7 @@ internal sealed partial class NativeOwnerKernel
         bool current = ReferenceEquals(generation, _current);
         for (int index = 0; index < cache.FreeCount; index++)
         {
-            int slot = cache.FreeSlots[index];
+            int slot = (int)cache.FreeAt(index);
             NativeAllocation allocation = cache.Records[slot]!;
             cache.Records[slot] = null;
             allocation.CacheOwner = null;
@@ -1685,7 +1642,7 @@ internal sealed partial class NativeOwnerKernel
             {
                 NativeAllocation allocation = remote.Items[index]!;
                 remote.Items[index] = null;
-                cache.PayloadDelta -= (long)allocation.StorageBytes;
+                cache.RequestedDelta -= (long)allocation.StorageBytes;
                 ReuseFoldedTransfer(generation, allocation, current);
             }
 
@@ -1696,13 +1653,10 @@ internal sealed partial class NativeOwnerKernel
             remote.Exit();
         }
 
-        cache.SettleDeferredReturn();
-        long delta = cache.PayloadDelta;
-        long max = cache.MaxPayloadDelta;
-        if (delta != 0 || max != 0)
+        long delta = cache.RequestedDelta;
+        if (delta != 0)
         {
-            long before = Interlocked.Add(ref generation.InitializedPayloadBytes, delta) - delta;
-            RecordPayloadPeak(before + max);
+            Interlocked.Add(ref generation.RequestedBytes, delta);
         }
 
         if (cache.LaneSegment is not null)
@@ -1730,8 +1684,7 @@ internal sealed partial class NativeOwnerKernel
 
         cache.NextId = 1;
         cache.LastId = 0;
-        cache.PayloadDelta = 0;
-        cache.MaxPayloadDelta = 0;
+        cache.RequestedDelta = 0;
         cache.Initializing = 0;
         cache.ActiveOperations = 0;
         cache.Generation = null;
@@ -1846,12 +1799,7 @@ internal sealed partial class NativeOwnerKernel
                         new Span<T>((void*)direct, length).Fill(value);
                     }
 
-                    long payload = cache.PayloadDelta + (long)byteLength;
-                    cache.PayloadDelta = payload;
-                    if (payload > cache.MaxPayloadDelta)
-                    {
-                        cache.MaxPayloadDelta = payload;
-                    }
+                    cache.RequestedDelta += (long)byteLength;
 
                     NativeGeneration generation = cache.Generation!;
                     cache.Exit();
@@ -2085,12 +2033,7 @@ internal sealed partial class NativeOwnerKernel
             if (cache.FoldEpoch == reservation.Epoch)
             {
                 cache.Initializing--;
-                long payload = cache.PayloadDelta + payloadBytes;
-                cache.PayloadDelta = payload;
-                if (payload > cache.MaxPayloadDelta)
-                {
-                    cache.MaxPayloadDelta = payload;
-                }
+                cache.RequestedDelta += payloadBytes;
 
                 cache.Exit();
                 return;

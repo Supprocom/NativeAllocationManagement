@@ -17,7 +17,6 @@ public sealed class NativeWorkspaceInitializationTests
         NativeMemoryStatistics after = NativeMemoryDiagnostics.Snapshot();
         Assert.Equal(before.StorageClearCount, after.StorageClearCount);
         Assert.Equal(before.StorageClearBytes, after.StorageClearBytes);
-        Assert.Equal(64, workspace.GetStatistics().PeakInitializedPayloadBytes);
     }
 
     [Fact]
@@ -45,7 +44,6 @@ public sealed class NativeWorkspaceInitializationTests
         Assert.Equal(before.StorageClearBytes + 16, after.StorageClearBytes);
         Assert.Equal(before.WrittenClearBytes + 16, after.WrittenClearBytes);
         Assert.Equal(before.AllocationCount + 1, after.AllocationCount);
-        Assert.Equal(16, workspace.GetStatistics().PeakInitializedPayloadBytes);
     }
 
     [Fact]
@@ -64,7 +62,6 @@ public sealed class NativeWorkspaceInitializationTests
         NativeMemoryStatistics after = NativeMemoryDiagnostics.Snapshot();
         Assert.Equal(before.StorageClearCount + 1, after.StorageClearCount);
         Assert.Equal(before.StorageClearBytes + 8, after.StorageClearBytes);
-        Assert.Equal(16, workspace.GetStatistics().PeakInitializedPayloadBytes);
     }
 
     [Fact]
@@ -78,10 +75,8 @@ public sealed class NativeWorkspaceInitializationTests
             writer.Write(77);
             throw new InvalidOperationException("Injected partial initializer failure.");
         }));
-        Assert.Equal(8, workspace.GetStatistics().PeakInitializedPayloadBytes);
         Assert.Throws<InvalidOperationException>(() => workspace.Read(static view => view[0]));
         Assert.Equal(0, workspace.Process(4, 0, static (values, _) => values[2] + values[3]));
-        Assert.Equal(16, workspace.GetStatistics().PeakInitializedPayloadBytes);
     }
 
     [Fact]
@@ -92,7 +87,6 @@ public sealed class NativeWorkspaceInitializationTests
         Assert.Throws<OperationCanceledException>(() => workspace.Process<int, int>(4, 0,
             static (_, _) => throw new InvalidOperationException("A canceled callback must not run."),
             new CancellationToken(canceled: true)));
-        Assert.Equal(0, workspace.GetStatistics().PeakInitializedPayloadBytes);
         Assert.Equal(before.StorageClearCount, NativeMemoryDiagnostics.Snapshot().StorageClearCount);
         Assert.Equal(0, workspace.Process(4, 0, static (values, _) => values[0] + values[3]));
     }
@@ -112,7 +106,6 @@ public sealed class NativeWorkspaceInitializationTests
             foreach (ref readonly int value in values[1..]) Assert.Equal(0, value);
             return values[0];
         }));
-        Assert.Equal(24, workspace.GetStatistics().PeakInitializedPayloadBytes);
         Assert.Equal(before.StorageClearCount + 1, NativeMemoryDiagnostics.Snapshot().StorageClearCount);
         Assert.Equal(before.StorageClearBytes + 24, NativeMemoryDiagnostics.Snapshot().StorageClearBytes);
     }
