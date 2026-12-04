@@ -504,8 +504,8 @@ internal sealed partial class NativeOwnerKernel
     }
 
     // Rents a lease filled with one value, or left unwritten, without an
-    // initializer callback: a cached record is filled in place and published;
-    // anything else takes the initializer path with an equivalent fill.
+    // initializer callback: a cached or newly claimed record is filled in place,
+    // then published; anything else takes the initializer path with that fill.
     // Elements that are or contain references are always written.
     // The common case, a small cached lease that stays on this thread, is kept
     // short so callers' loops can still inline their lease operations.
@@ -567,15 +567,15 @@ internal sealed partial class NativeOwnerKernel
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         if (length > 0
             && PoolCacheable<T>()
-            && !NativeMemoryTestHooks.FaultInjectionPending
-            && NativePoolThreadCaches.Find(Id, _cacheSlot) is NativePoolThreadCache cache)
+            && !NativeMemoryTestHooks.FaultInjectionPending)
         {
-            if (transferable)
+            NativePoolThreadCache? cache = NativePoolThreadCaches.Find(Id, _cacheSlot);
+            if (transferable && cache is not null)
             {
                 ReserveTransfer(cache);
             }
 
-            if (cache.Enter())
+            if (cache is not null && cache.Enter())
             {
                 if (cache.NextId <= cache.LastId)
                 {
@@ -614,23 +614,20 @@ internal sealed partial class NativeOwnerKernel
 
                 cache.Exit();
             }
+
+            // The record the owner lock claims for this thread's cache is filled
+            // while it still counts as initializing, as TakeCachedForRent's
+            // caller does, so the value lands before publication without a closure.
+            if (ClaimForThreadCache(length, ref cache) is NativeAllocation claimed)
+            {
+                return FillCached(cache!, claimed, value, fill, transferable);
+            }
         }
 
-        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            return RentInitialized(length, scoped: false, FillInitializer(value), transferable);
-        }
-
-        // Elements without references: a cached initializer writes defaults,
-        // and the value goes into the published lease before anyone else can
-        // reach it, so this path allocates no closure.
-        NativePoolLease lease = RentInitialized(length, scoped: false, DefaultInitializer<T>.Instance, transferable);
-        if (fill && length != 0)
-        {
-            lease.AllocationState.AsSpan<T>()[..length].Fill(value);
-        }
-
-        return lease;
+        // A published lease is never written here: a pool-wide release may
+        // already have reused its block. Threads past the cache limit claim
+        // once more on this path; references and injected faults take it too.
+        return RentInitialized(length, scoped: false, fill ? FillInitializer(value) : DefaultInitializer<T>.Instance, transferable);
     }
 
     private static class DefaultInitializer<T>
