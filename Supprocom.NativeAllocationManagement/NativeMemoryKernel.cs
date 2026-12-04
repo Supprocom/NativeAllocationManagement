@@ -4264,7 +4264,6 @@ internal sealed partial class NativeOwnerKernel
         && NativeThreadIdentity.Current
             == _arenaFastThreadId;
 
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void BeginArenaFastBoundary()
     {
