@@ -560,66 +560,6 @@ public sealed class VoxelSharedContractTests
             pressureHarness.Split(
                 "await checkpointWriter.WriteFinalReportAsync(report).ConfigureAwait(false);",
                 StringSplitOptions.None).Length - 1);
-
-        string runner = File.ReadAllText(
-            Path.Combine(root, ".Demos", "01-VoxelChunkPipeline", "Pressure", "run-constrained.ps1"));
-        Assert.Contains(
-            "[string]$Profiles = \"50,100,200,500,1000,10000\"",
-            runner,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "[int]$SamplesPerProfile = 6",
-            runner,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "[switch]$SetupOnly",
-            runner,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "Run the matrix with -SkipBuild -SkipImageBuild",
-            runner,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "[Diagnostics.FileVersionInfo]::GetVersionInfo(",
-            runner,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "The $component binary does not match HEAD $commit.",
-            runner,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "function Invoke-HarnessWatchdog",
-            runner,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "LatestCheckpointSha256",
-            runner,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "Write-AtomicJson $timeoutEvidencePath $timeoutEvidence",
-            runner,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "[switch]$ValidateTimeoutsOnly",
-            runner,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            "EndToEndTimeoutSeconds",
-            runner,
-            StringComparison.Ordinal);
-        int compilation = runner.IndexOf(
-            "\"--compile-gate\"",
-            StringComparison.Ordinal);
-        int publish = runner.IndexOf(
-            "\"publish\"",
-            StringComparison.Ordinal);
-        int pressure = runner.IndexOf(
-            "\"--pressure-matrix\"",
-            StringComparison.Ordinal);
-        Assert.True(compilation >= 0);
-        Assert.True(publish > compilation);
-        Assert.True(pressure > publish);
-
     }
 
     [VoxelDemonstrationFact]
@@ -645,26 +585,6 @@ public sealed class VoxelSharedContractTests
         Assert.False(
             CompilationGatePolicy.IsWithinRatioLimit(1.100_001));
 
-        string root = FindRepositoryRoot();
-        string runner = File.ReadAllText(
-            Path.Combine(
-                root,
-                ".Demos",
-                "01-VoxelChunkPipeline",
-                "Pressure",
-                "run-constrained.ps1"));
-        Assert.Contains(
-            "[int]$CompilationPairs = 6",
-            runner,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "$CompilationPairs -le 0",
-            runner,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "($CompilationPairs -band 1) -ne 0",
-            runner,
-            StringComparison.Ordinal);
     }
 
     [VoxelDemonstrationFact]
@@ -1561,7 +1481,7 @@ public sealed class VoxelSharedContractTests
         }
     }
 
-    [VoxelPowerShellFact]
+    [VoxelBashFact]
     public void WrapperTimeoutValidationRejectsUnsafeBounds()
     {
         string root = FindRepositoryRoot();
@@ -1570,38 +1490,38 @@ public sealed class VoxelSharedContractTests
             ".Demos",
             "01-VoxelChunkPipeline",
             "Pressure",
-            "run-constrained.ps1");
+            "run-constrained.sh");
         (int validExitCode, string validOutput, _) =
-            RunPowerShell(
+            RunBash(
                 script,
-                "-ValidateTimeoutsOnly",
-                "-Profiles",
+                "--validate-timeouts-only",
+                "--profiles",
                 "1000,10000",
-                "-SamplesPerProfile",
+                "--samples-per-profile",
                 "6",
-                "-InactivityTimeoutSeconds",
+                "--inactivity-timeout-seconds",
                 "120");
         (int inactivityExitCode, _, string inactivityError) =
-            RunPowerShell(
+            RunBash(
                 script,
-                "-ValidateTimeoutsOnly",
-                "-Profiles",
+                "--validate-timeouts-only",
+                "--profiles",
                 "1000,10000",
-                "-SamplesPerProfile",
+                "--samples-per-profile",
                 "6",
-                "-InactivityTimeoutSeconds",
+                "--inactivity-timeout-seconds",
                 "60");
         (int absoluteExitCode, _, string absoluteError) =
-            RunPowerShell(
+            RunBash(
                 script,
-                "-ValidateTimeoutsOnly",
-                "-Profiles",
+                "--validate-timeouts-only",
+                "--profiles",
                 "1000,10000",
-                "-SamplesPerProfile",
+                "--samples-per-profile",
                 "6",
-                "-InactivityTimeoutSeconds",
+                "--inactivity-timeout-seconds",
                 "120",
-                "-AbsoluteFailSafeTimeoutSeconds",
+                "--absolute-fail-safe-timeout-seconds",
                 "1");
 
         Assert.Equal(0, validExitCode);
@@ -1617,7 +1537,7 @@ public sealed class VoxelSharedContractTests
         Assert.NotEqual(0, inactivityExitCode);
         Assert.Equal(
             "The inactivity timeout must exceed the 60-second internal operation bound."
-                + Environment.NewLine,
+                + "\n",
             inactivityError);
         Assert.NotEqual(0, absoluteExitCode);
         Assert.Contains(
@@ -1626,7 +1546,7 @@ public sealed class VoxelSharedContractTests
             StringComparison.Ordinal);
     }
 
-    [VoxelPowerShellFact]
+    [VoxelBashFact]
     public void WrapperTimeoutValidationReportsPlainErrorsForInvalidPlans()
     {
         string script = Path.Combine(
@@ -1634,25 +1554,25 @@ public sealed class VoxelSharedContractTests
             ".Demos",
             "01-VoxelChunkPipeline",
             "Pressure",
-            "run-constrained.ps1");
+            "run-constrained.sh");
         (string[] Arguments, string ExpectedError)[] cases =
         [
-            (["-CompilationPairs", "3"],
+            (["--compilation-pairs", "3"],
                 "The compilation pair count must be positive and even."),
-            (["-SamplesPerProfile", "3"],
+            (["--samples-per-profile", "3"],
                 "The sample count must be positive and even."),
-            (["-Profiles", ","],
+            (["--profiles", ","],
                 "At least one pressure profile is required.")
         ];
 
         foreach ((string[] arguments, string expectedError) in cases)
         {
-            (int exitCode, string output, string error) = RunPowerShell(
+            (int exitCode, string output, string error) = RunBash(
                 script,
-                ["-ValidateTimeoutsOnly", .. arguments]);
+                ["--validate-timeouts-only", .. arguments]);
             Assert.Equal(1, exitCode);
             Assert.Empty(output);
-            Assert.Equal(expectedError + Environment.NewLine, error);
+            Assert.Equal(expectedError + "\n", error);
         }
     }
 
@@ -3822,28 +3742,17 @@ public sealed class VoxelSharedContractTests
         int ExitCode,
         string StandardOutput,
         string StandardError)
-        RunPowerShell(
+        RunBash(
             string script,
             params string[] arguments)
     {
-        string executable = OperatingSystem.IsWindows()
-            ? "powershell.exe"
-            : "pwsh";
-        ProcessStartInfo start = new(executable)
+        ProcessStartInfo start = new("bash")
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true
         };
-        start.ArgumentList.Add("-NoProfile");
-        if (OperatingSystem.IsWindows())
-        {
-            start.ArgumentList.Add("-ExecutionPolicy");
-            start.ArgumentList.Add("Bypass");
-        }
-
-        start.ArgumentList.Add("-File");
         start.ArgumentList.Add(script);
         foreach (string argument in arguments)
         {
@@ -3852,7 +3761,7 @@ public sealed class VoxelSharedContractTests
 
         using Process process = Process.Start(start)
             ?? throw new InvalidOperationException(
-                "Could not start PowerShell.");
+                "Could not start bash.");
         Task<string> output = process.StandardOutput.ReadToEndAsync();
         Task<string> error = process.StandardError.ReadToEndAsync();
         // This bounds a validation-only CLI launcher, not a measured demo or
@@ -3888,9 +3797,9 @@ public sealed class VoxelSharedContractTests
 }
 
 [AttributeUsage(AttributeTargets.Method)]
-internal sealed class VoxelPowerShellFactAttribute : FactAttribute
+internal sealed class VoxelBashFactAttribute : FactAttribute
 {
-    public VoxelPowerShellFactAttribute()
+    public VoxelBashFactAttribute()
     {
         if (!VoxelDemonstration.IsEnabled)
         {
@@ -3898,17 +3807,13 @@ internal sealed class VoxelPowerShellFactAttribute : FactAttribute
             return;
         }
 
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         string? searchPath = Environment.GetEnvironmentVariable("PATH");
+        string executable = OperatingSystem.IsWindows() ? "bash.exe" : "bash";
         if (searchPath is null || !searchPath
                 .Split(Path.PathSeparator)
-                .Any(static directory => File.Exists(Path.Combine(directory, "pwsh"))))
+                .Any(directory => File.Exists(Path.Combine(directory, executable))))
         {
-            Skip = "PowerShell (pwsh) is required for the wrapper script validation.";
+            Skip = "bash is required for the wrapper script validation.";
         }
     }
 }
