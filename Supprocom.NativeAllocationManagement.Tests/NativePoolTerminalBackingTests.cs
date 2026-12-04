@@ -18,7 +18,6 @@ public sealed class NativePoolTerminalBackingTests
         long first = (long)NativeAlignedAllocation.GetBackingByteLength(1);
         long total = first + (long)NativeAlignedAllocation.GetBackingByteLength(128) + (long)NativeAlignedAllocation.GetBackingByteLength(256);
         Assert.Equal(total, terminal.PeakOutstandingNativeBytes);
-        Assert.Equal(0, terminal.InitializedPayloadBytes);
         // The budget traces, so the pool keeps nothing for reuse: disposed with
         // either policy it frees its slabs (path 3 trimmed one first). Only the
         // abandoned pool (path 2) leaves them to its guard's finalizer.

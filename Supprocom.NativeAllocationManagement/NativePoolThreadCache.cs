@@ -68,17 +68,9 @@ internal sealed class NativePoolThreadCache
     internal long NextId = 1;
     internal long LastId;
 
-    // Initialized payload rented minus returned since the last fold, and its
-    // high-water mark over the same span.
-    internal long PayloadDelta;
-    internal long MaxPayloadDelta;
-
-    // A cached return whose payload is still in PayloadDelta: its bytes plus
-    // one, zero when there is none. The owner's next rent of the same size
-    // takes its place (AddPayload); anything that reads PayloadDelta or resets
-    // MaxPayloadDelta settles it first (SettleDeferredReturn). Arena lanes
-    // never return payload this way, so theirs stays zero.
-    internal long DeferredReturn;
+    // Initialized payload rented minus returned since the last fold; it feeds
+    // the owner's RequestedBytes.
+    internal long RequestedDelta;
 
     // Operations and initializers running on cached records since the last fold.
     internal int ActiveOperations;
@@ -93,12 +85,12 @@ internal sealed class NativePoolThreadCache
 
     // Returned transferable records this thread holds for its next rents, its
     // own returns and those it took from Remote. Their payload has left
-    // PayloadDelta. Owner only.
+    // RequestedDelta. Owner only.
     internal NativeAllocation?[] Stash = new NativeAllocation?[4];
     internal int StashCount;
 
     // Transferable records other threads returned, still counted in
-    // PayloadDelta. The stash, the remote returns and the transfer list grow
+    // RequestedDelta. The stash, the remote returns and the transfer list grow
     // together, and both hold only records on the list, so neither overflows.
     internal readonly NativeRemoteReturns Remote = new(4);
 
@@ -120,58 +112,6 @@ internal sealed class NativePoolThreadCache
         Slot = kernel.CacheSlot;
         OwnerThread = new WeakReference<Thread>(owner);
         OwnerThreadSerial = NativeThreadState.Current.Serial;
-    }
-
-    // A rent's payload, in the owner's busy window. A deferred return of the
-    // same size gives this lease its place, so the payload and its high-water
-    // mark stand; otherwise the deferred return leaves first, so the mark is
-    // taken from the exact payload.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void AddPayload(long bytes)
-    {
-        long deferred = DeferredReturn;
-        if (deferred == bytes + 1)
-        {
-            DeferredReturn = 0;
-            return;
-        }
-
-        if (deferred != 0)
-        {
-            DeferredReturn = 0;
-            bytes -= deferred - 1;
-        }
-
-        long payload = PayloadDelta + bytes;
-        PayloadDelta = payload;
-        if (payload > MaxPayloadDelta)
-        {
-            MaxPayloadDelta = payload;
-        }
-    }
-
-    // A cached return's payload, in the owner's busy window: left counted for
-    // the next rent (AddPayload). One deferred earlier leaves now.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void DeferReturnedPayload(long bytes)
-    {
-        long previous = DeferredReturn;
-        DeferredReturn = bytes + 1;
-        if (previous != 0)
-        {
-            PayloadDelta -= previous - 1;
-        }
-    }
-
-    // In the owner's busy window, or in a fold while the owner is idle.
-    internal void SettleDeferredReturn()
-    {
-        long deferred = DeferredReturn;
-        if (deferred != 0)
-        {
-            DeferredReturn = 0;
-            PayloadDelta -= deferred - 1;
-        }
     }
 
     internal bool IsOwnerAlive =>

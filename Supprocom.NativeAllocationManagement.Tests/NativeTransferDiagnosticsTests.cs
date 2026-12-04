@@ -20,7 +20,6 @@ public sealed class NativeTransferDiagnosticsTests
         Assert.Equal(1, initial.AuthorityVersion);
         Assert.Equal(0, initial.MoveCount);
         Assert.Equal(1, initial.LiveUniqueOwnerCount);
-        Assert.Equal(4, initial.InitializedPayloadBytes);
         Assert.Equal(16, initial.OwnedBackingBytes);
         Assert.Equal(0, initial.BorrowedBackingBytes);
         Assert.True(initial.BindingIsActive);
@@ -37,8 +36,6 @@ public sealed class NativeTransferDiagnosticsTests
         Assert.Equal(initial.OwnerId, stale.Id);
         Assert.Equal(NativeTransferLifecycle.Returned, returned.Lifecycle);
         Assert.Equal(0, returned.LiveUniqueOwnerCount);
-        Assert.Equal(0, returned.InitializedPayloadBytes);
-        Assert.Equal(4, returned.PeakInitializedPayloadBytes);
         Assert.Equal(0, returned.OwnedBackingBytes);
         Assert.Equal(16, returned.PeakOwnedBackingBytes);
         Assert.Equal(1, returned.PayloadReturnCount);
@@ -328,7 +325,6 @@ public sealed class NativeTransferDiagnosticsTests
             Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
             NativeTransferStatistics entered = owner.CaptureSnapshot();
             Assert.Equal(1, entered.ActiveBorrowCount);
-            Assert.Equal(4, entered.InitializedPayloadBytes);
             Assert.Equal(extent, entered.OwnedBackingBytes);
             Assert.Equal(42, view[0]);
         });

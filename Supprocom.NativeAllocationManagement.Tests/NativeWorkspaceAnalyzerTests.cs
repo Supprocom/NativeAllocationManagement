@@ -41,7 +41,7 @@ public sealed class NativeWorkspaceAnalyzerTests
                         NativeOwnerDiagnosticSnapshot snapshot = workspace.CaptureDiagnosticSnapshot();
                         return snapshot.OutstandingNativeBytes == 0
                             && snapshot.PeakOutstandingNativeBytes == 16
-                            && workspace.GetStatistics().InitializedPayloadBytes == 0;
+                            && workspace.GetStatistics().RequestedBytes == 0;
                     }
                 }
             }

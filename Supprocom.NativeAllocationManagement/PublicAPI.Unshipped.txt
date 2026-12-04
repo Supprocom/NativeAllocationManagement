@@ -20,3 +20,15 @@ Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>
 Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.Dispose() -> void
 Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.Lease(int length, Supprocom.NativeAllocationManagement.NativeLeaseInitializer<T>! initializer) -> Supprocom.NativeAllocationManagement.ConcurrentPooled<T>
 Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.NativeConcurrentScope() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.InitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.PeakInitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.InitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot.InitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot.InitializedPayloadBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot.PeakInitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot.PeakInitializedPayloadBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.InitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.InitializedPayloadBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.PeakInitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.PeakInitializedPayloadBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.PeakInitializedPayloadBytes.get -> long

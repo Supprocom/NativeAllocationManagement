@@ -641,8 +641,7 @@ public sealed class PackageSmokeTests
                                 || workspaceSnapshot.Model != NativeOwnerModel.ThreadConfinedWorkspace
                                 || workspaceSnapshot.Lifecycle != NativeOwnerLifecycle.Disposed
                                 || workspaceSnapshot.OutstandingNativeBytes != 0
-                                || workspaceSnapshot.PeakOutstandingNativeBytes != 32
-                                || workspace.GetStatistics().PeakInitializedPayloadBytes != 32)
+                                || workspaceSnapshot.PeakOutstandingNativeBytes != 32)
                             {
                                 return 6;
                             }
@@ -663,8 +662,7 @@ public sealed class PackageSmokeTests
                                 || builderSnapshot.Model != NativeOwnerModel.SingleWriterBuilder
                                 || builderSnapshot.Lifecycle != NativeOwnerLifecycle.Returned
                                 || builderSnapshot.OutstandingNativeBytes != 0
-                                || builderSnapshot.PeakOutstandingNativeBytes != 32
-                                || builder.GetStatistics().PeakInitializedPayloadBytes != 4)
+                                || builderSnapshot.PeakOutstandingNativeBytes != 32)
                             {
                                 return 3;
                             }
@@ -780,8 +778,7 @@ public sealed class PackageSmokeTests
                         NativeTransfer<uint> transfer = builder.Complete();
                         try
                         {
-                            if (builder.GetStatistics().OutstandingNativeBytes != 0
-                                || builder.CaptureDiagnosticSnapshot().PeakInitializedPayloadBytes != 16)
+                            if (builder.GetStatistics().OutstandingNativeBytes != 0)
                             {
                                 return 9;
                             }
@@ -1017,7 +1014,7 @@ public sealed class PackageSmokeTests
                                 if (!observed.BindingIsActive || observed.OwnerId != uniqueBuilder.Id
                                     || observed.MoveCount != 1 || observed.BindingVersion != 2
                                     || observed.LiveUniqueOwnerCount != 1 || observed.OwnedBackingBytes != 16
-                                    || observed.InitializedPayloadBytes != 4 || observed.ControlFieldBytes <= 0
+                                    || observed.ControlFieldBytes <= 0
                                     || unique.Read(static view => view[0]) != 37) return 32;
                             }
                             finally { unique.Dispose(); }

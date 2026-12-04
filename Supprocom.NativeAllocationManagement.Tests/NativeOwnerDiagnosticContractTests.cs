@@ -46,12 +46,11 @@ public sealed class NativeOwnerDiagnosticContractTests
         Assert.Throws<InvalidOperationException>(() => workspace.Process(3, _ =>
         {
             NativeOwnerDiagnosticOracle.Statistics entered = expected with
-            { RequestedBytes = 12, InitializedPayloadBytes = 12, PeakInitializedPayloadBytes = 12, AvailableSegmentCount = 0 };
+            { RequestedBytes = 12, AvailableSegmentCount = 0 };
             NativeOwnerDiagnosticOracle.VerifyBoth(workspace.GetStatistics(), workspace.CaptureDiagnosticSnapshot(), entered,
                 NativeOwnerDiagnosticOracle.Structural.From(entered, epoch) with { ActiveRecords = 1 });
             throw new InvalidOperationException("Injected entered producer failure.");
         }, static view => view[0]));
-        expected = expected with { PeakInitializedPayloadBytes = 12 };
         NativeOwnerDiagnosticOracle.VerifyBoth(workspace.GetStatistics(), workspace.CaptureDiagnosticSnapshot(), expected,
             NativeOwnerDiagnosticOracle.Structural.From(expected, epoch) with { ActiveRecords = 1 });
         Assert.Throws<InvalidOperationException>(() => workspace.Read(static view => view[0]));
@@ -74,8 +73,7 @@ public sealed class NativeOwnerDiagnosticContractTests
                 Model = NativeOwnerModel.SingleWriterBuilder,
                 Lifecycle = NativeOwnerLifecycle.Disposed,
                 FreshSegmentAllocationCount = 1,
-                PeakOutstandingNativeBytes = 8,
-                PeakInitializedPayloadBytes = 8
+                PeakOutstandingNativeBytes = 8
             };
             NativeOwnerDiagnosticOracle.VerifyBoth(builder.GetStatistics(), builder.CaptureDiagnosticSnapshot(), expected,
                 NativeOwnerDiagnosticOracle.Structural.From(expected, epoch));
@@ -104,7 +102,6 @@ public sealed class NativeOwnerDiagnosticContractTests
             RetiredSegmentCount = 1,
             OutstandingNativeBytes = extent,
             PeakOutstandingNativeBytes = extent,
-            PeakInitializedPayloadBytes = 4,
             FreshSegmentAllocationCount = 1
         };
         try
@@ -206,7 +203,7 @@ public sealed class NativeOwnerDiagnosticContractTests
                     foreach (JsonElement proof in proofs.EnumerateArray()) VerifyTestReference(proof.GetString()!);
             }
         }
-        Assert.Equal(47, total);
+        Assert.Equal(43, total);
     }
 
     private static void VerifyImplementationReference(string reference)

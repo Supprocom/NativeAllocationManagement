@@ -51,7 +51,7 @@ public sealed class NativePoolTransferReuseTests
         Assert.Equal(4, second.Read(static view => view[0]));
 
         second.Dispose();
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -70,8 +70,8 @@ public sealed class NativePoolTransferReuseTests
         Assert.Equal(1, moved.CaptureSnapshot().MoveCount);
         Assert.Equal(7, moved.Read(static view => view[1]));
         moved.Dispose();
-        Assert.Equal(0, left.GetStatistics().InitializedPayloadBytes);
-        Assert.Equal(0, right.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, left.GetStatistics().RequestedBytes);
+        Assert.Equal(0, right.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -118,7 +118,7 @@ public sealed class NativePoolTransferReuseTests
 
         Assert.Equal(6, result);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         pool.ReleaseLeasesToNativeMemory();
     }
 
@@ -161,7 +161,7 @@ public sealed class NativePoolTransferReuseTests
         queue.CompleteAdding();
         Assert.True(consumer.Join(Timeout));
         Assert.Null(failure);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
     }
 

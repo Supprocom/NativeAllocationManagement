@@ -23,8 +23,6 @@ public sealed class NativeSharingCustodyTests
         Assert.Equal(0, custody.LiveUniqueOwnerCount);
         Assert.True(custody.HasReturnObligation);
         Assert.True(custody.OwnedBackingBytes > 0);
-        Assert.Equal(sizeof(int), custody.InitializedPayloadBytes);
-        Assert.Equal(sizeof(int), shared.CaptureSnapshot().InitializedPayloadBytes);
         Assert.Equal(42, shared.Read(static view => view[0]));
         Assert.Throws<InvalidOperationException>(() => observed.Read(static view => view[0]));
         Assert.Throws<InvalidOperationException>(observed.Dispose);

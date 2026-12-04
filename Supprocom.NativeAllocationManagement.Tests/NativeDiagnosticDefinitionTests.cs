@@ -40,6 +40,6 @@ public sealed class NativeDiagnosticDefinitionTests
         }
 
         // Prevent an empty or narrowed reflection selection from becoming a pass.
-        Assert.True(observedFields >= 251, observedFields.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.True(observedFields >= 245, observedFields.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 }

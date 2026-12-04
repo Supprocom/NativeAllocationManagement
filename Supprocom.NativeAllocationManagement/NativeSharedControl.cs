@@ -52,7 +52,6 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
     private long _ownedBytes;
     private long _borrowedBytes;
     private long _allocationOrdinal;
-    private long _initializedBytes;
     private long _shares;
     private long _weakCreations;
     private long _upgrades;
@@ -68,7 +67,7 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
     internal long Id { get; private set; }
     internal long OwnerId { get; private set; }
 
-    private NativeSharedControl(NativeThreadState thread, NativeSharingPreparation preparation, long ownerId, int length)
+    private NativeSharedControl(NativeThreadState thread, NativeSharingPreparation preparation, long ownerId)
     {
         _preparation = preparation;
         _strongBank = new NativeSharingBindingBank(preparation.StrongBindingCount);
@@ -85,10 +84,9 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
         NativeMemoryAccounting.PrepareThread();
         Id = NativeOwnerIdentity.Next(thread);
         OwnerId = ownerId;
-        _initializedBytes = (long)length * Unsafe.SizeOf<T>();
     }
 
-    internal static NativeSharedControl<T> Acquire(NativeSharingPreparation preparation, long ownerId, int length)
+    internal static NativeSharedControl<T> Acquire(NativeSharingPreparation preparation, long ownerId)
     {
         NativeThreadState thread = NativeThreadState.Current;
         if (!NativeMemoryTestHooks.FaultInjectionPending
@@ -96,11 +94,11 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
                 ? stack.TryTake(thread, preparation)
                 : TakeFromOtherThreads(thread, preparation)) is { } parked)
         {
-            parked.BeginLifetime(thread, ownerId, length);
+            parked.BeginLifetime(thread, ownerId);
             return parked;
         }
 
-        return new NativeSharedControl<T>(thread, preparation, ownerId, length);
+        return new NativeSharedControl<T>(thread, preparation, ownerId);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -120,23 +118,22 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
     // No binding of this lifetime exists yet, but stale bindings of earlier ones
     // still reach this control: the reset runs under the gate, so their gated
     // decisions see either the returned lifetime or the new one, never a mix.
-    private void BeginLifetime(NativeThreadState thread, long ownerId, int length)
+    private void BeginLifetime(NativeThreadState thread, long ownerId)
     {
         NativeMemoryAccounting.PrepareThread();
         long id = NativeOwnerIdentity.Next(thread);
         EnterGate();
         try
         {
-            Reset(id, ownerId, length);
+            Reset(id, ownerId);
         }
         finally { ExitGate(); }
     }
 
-    private void Reset(long id, long ownerId, int length)
+    private void Reset(long id, long ownerId)
     {
         Id = id;
         OwnerId = ownerId;
-        _initializedBytes = (long)length * Unsafe.SizeOf<T>();
         _tracedBudget = null;
         _releasingPayload = null;
         _peakStrong = 0;
@@ -717,20 +714,18 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
             {
                 // A binding of an earlier lifetime of this reused control: that
                 // lifetime ended with its payload returned and its banks dropped.
-                return new(Id, OwnerId, _preparation, 0, 0, 0, 0, 0, true, true, 0, 0, 0, 0,
+                return new(Id, OwnerId, _preparation, 0, 0, 0, 0, 0, true, true, 0, 0, 0,
                     0, 0, 0, 0, 0, 0, 1, 0, false);
             }
 
             return new(Id, OwnerId, _preparation, _strong.Occupied, _weak.Occupied,
                 ActiveReads, _peakStrong, _peakWeak, _expired, _released, _ownedBytes,
-                _borrowedBytes, _released ? 0 : _initializedBytes,
-                checked(_strong.ElementBytes + _weak.ElementBytes), _shares, _weakCreations,
+                _borrowedBytes, checked(_strong.ElementBytes + _weak.ElementBytes), _shares, _weakCreations,
                 _upgrades, _strongRefusals, _weakRefusals, _expiredUpgrades, _payloadReturns,
                 _detaches, _historyOverflowed)
             {
                 RejectedDetachCount = _detachRefusals,
-                PayloadReturnFailureCount = _returnFailures,
-                PeakInitializedPayloadBytes = _initializedBytes
+                PayloadReturnFailureCount = _returnFailures
             };
         }
         finally { ExitGate(); }

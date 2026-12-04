@@ -15,7 +15,7 @@ internal static class NativeOwnerDiagnosticOracle
         Statistics expected = Statistics.Active(builder.Id, NativeOwnerModel.SingleWriterBuilder, 8, 8, 1);
         VerifyBoth(builder.GetStatistics(), builder.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { ActiveRecords = 1 });
         builder.Append(42);
-        expected = expected with { RequestedBytes = 4, InitializedPayloadBytes = 4, PeakInitializedPayloadBytes = 4, AvailableSegmentCount = 0 };
+        expected = expected with { RequestedBytes = 4, AvailableSegmentCount = 0 };
         VerifyBoth(builder.GetStatistics(), builder.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { ActiveRecords = 1 });
         if (!builder.TryEnsureCapacity(4) || builder.TryEnsureCapacity(17)) throw new InvalidOperationException("Builder capacity decision differs.");
         expected = expected with { RetainedBytes = 16, OutstandingNativeBytes = 16, PeakOutstandingNativeBytes = 16, UsableCapacityBytes = 16 };
@@ -27,7 +27,6 @@ internal static class NativeOwnerDiagnosticOracle
             {
                 Lifecycle = NativeOwnerLifecycle.Returned,
                 RequestedBytes = 0,
-                InitializedPayloadBytes = 0,
                 RetainedBytes = 0,
                 OutstandingNativeBytes = 0,
                 UsableCapacityBytes = 0,
@@ -51,15 +50,14 @@ internal static class NativeOwnerDiagnosticOracle
         {
             VerifyBoth(workspace.GetStatistics(), workspace.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { ActiveRecords = 1 });
             workspace.Initialize(2, static writer => writer.Fill(7));
-            expected = expected with { RequestedBytes = 8, InitializedPayloadBytes = 8, PeakInitializedPayloadBytes = 8, AvailableSegmentCount = 0 };
+            expected = expected with { RequestedBytes = 8, AvailableSegmentCount = 0 };
             VerifyBoth(workspace.GetStatistics(), workspace.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { ActiveRecords = 1 });
             if (workspace.Read(static view => view[1]) != 7) throw new InvalidOperationException("Workspace initialized output differs.");
             workspace.Reset();
-            expected = expected with { RequestedBytes = 0, InitializedPayloadBytes = 0, AvailableSegmentCount = 1 };
+            expected = expected with { RequestedBytes = 0, AvailableSegmentCount = 1 };
             VerifyBoth(workspace.GetStatistics(), workspace.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { ActiveRecords = 1 });
             if (workspace.Process(3, static view => view.Fill(11), static view => view[2]) != 11)
                 throw new InvalidOperationException("Workspace entered output differs.");
-            expected = expected with { PeakInitializedPayloadBytes = 12 };
             VerifyBoth(workspace.GetStatistics(), workspace.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { ActiveRecords = 1 });
         }
         finally { workspace.Dispose(); }
@@ -89,14 +87,14 @@ internal static class NativeOwnerDiagnosticOracle
             VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { OrdinaryTraversalIndex = 0 });
             using (Pooled<int> value = pool.Rent(2, static writer => writer.Fill(7)))
             {
-                expected = expected with { RequestedBytes = 8, InitializedPayloadBytes = 8, PeakInitializedPayloadBytes = 8, AvailableSegmentCount = 0 };
+                expected = expected with { RequestedBytes = 8, AvailableSegmentCount = 0 };
                 VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { ActiveRecords = 1 });
                 if (pool.TrimRetainedMemory() != 0 || value.Read(static view => view[1]) != 7)
                     throw new InvalidOperationException("Trim freed live backing or changed output.");
                 expected = expected with { TrimCallCount = 1 };
                 VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { ActiveRecords = 1 });
             }
-            expected = expected with { RequestedBytes = 0, InitializedPayloadBytes = 0, AvailableSegmentCount = 1 };
+            expected = expected with { RequestedBytes = 0, AvailableSegmentCount = 1 };
             VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { OrdinaryTraversalIndex = 0 });
             if (pool.TrimRetainedMemory() != (nuint)extent) throw new InvalidOperationException("Idle slab trim extent differs.");
             expected = expected with
@@ -131,25 +129,25 @@ internal static class NativeOwnerDiagnosticOracle
             {
                 ArenaLease<byte> prefix = arena.Scratch<byte>(1, static writer => writer.Write(7));
                 ArenaLease<long> aligned = arena.Scratch<long>(1, static writer => writer.Write(11));
-                expected = expected with { RequestedBytes = 16, InitializedPayloadBytes = 9, PeakInitializedPayloadBytes = 9, AvailableSegmentCount = 1 };
+                expected = expected with { RequestedBytes = 16, AvailableSegmentCount = 1 };
                 structure = Structural.From(expected, epoch) with { ScopeEpoch = 1, OrdinaryTraversalIndex = 0, ScopedTraversalIndex = 0 };
                 VerifyBoth(arena.GetStatistics(), arena.CaptureDiagnosticSnapshot(), expected, structure);
                 try
                 {
                     scoped ArenaLease<long> scoped = arena.ScratchScoped<long>(1, static writer => writer.Write(17));
-                    expected = expected with { RequestedBytes = 24, InitializedPayloadBytes = 17, PeakInitializedPayloadBytes = 17, AvailableSegmentCount = 0 };
+                    expected = expected with { RequestedBytes = 24, AvailableSegmentCount = 0 };
                     VerifyBoth(arena.GetStatistics(), arena.CaptureDiagnosticSnapshot(), expected,
                         Structural.From(expected, epoch) with { ScopeEpoch = 1, OrdinaryTraversalIndex = 0, ScopedTraversalIndex = 0 });
                     if (prefix.Read(static view => view[0]) != 7 || aligned.Read(static view => view[0]) != 11 || scoped.Read(static view => view[0]) != 17)
                         throw new InvalidOperationException("Aligned/scoped payload differs.");
                 }
                 finally { arena.RecycleScoped(); }
-                expected = expected with { RequestedBytes = 16, InitializedPayloadBytes = 9, AvailableSegmentCount = 1 };
+                expected = expected with { RequestedBytes = 16, AvailableSegmentCount = 1 };
                 VerifyBoth(arena.GetStatistics(), arena.CaptureDiagnosticSnapshot(), expected,
                     Structural.From(expected, epoch) with { ScopeEpoch = 2, OrdinaryTraversalIndex = 0, ScopedTraversalIndex = 0 });
             }
             arena.Reset();
-            expected = expected with { Generation = 2, RequestedBytes = 0, InitializedPayloadBytes = 0, AvailableSegmentCount = 2 };
+            expected = expected with { Generation = 2, RequestedBytes = 0, AvailableSegmentCount = 2 };
             VerifyBoth(arena.GetStatistics(), arena.CaptureDiagnosticSnapshot(), expected,
                 Structural.From(expected, epoch) with { ScopeEpoch = 3, OrdinaryTraversalIndex = 0, ScopedTraversalIndex = 0 });
             if (arena.TrimRetainedMemory() != (nuint)extent) throw new InvalidOperationException("Prepared lanes trim extent differs.");
@@ -183,7 +181,7 @@ internal static class NativeOwnerDiagnosticOracle
             Statistics expected = Statistics.Active(region.Id, NativeOwnerModel.ThreadConfinedRegion, extent, 16, 1);
             VerifyBoth(region.GetStatistics(), region.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { OrdinaryTraversalIndex = 0 });
             Local<int> value = region.Lease<int>(2, static writer => writer.Fill(7));
-            expected = expected with { RequestedBytes = 8, InitializedPayloadBytes = 8, PeakInitializedPayloadBytes = 8, AvailableSegmentCount = 0 };
+            expected = expected with { RequestedBytes = 8, AvailableSegmentCount = 0 };
             VerifyBoth(region.GetStatistics(), region.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { OrdinaryTraversalIndex = 0 });
             exactOutput = value.Read(static view => view[1]) == 7;
         }
@@ -206,8 +204,6 @@ internal static class NativeOwnerDiagnosticOracle
                 expected = expected with
                 {
                     RequestedBytes = 2L * IntPtr.Size,
-                    InitializedPayloadBytes = 2L * IntPtr.Size,
-                    PeakInitializedPayloadBytes = 2L * IntPtr.Size,
                     AvailableSegmentCount = 0
                 };
                 VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected,
@@ -215,7 +211,7 @@ internal static class NativeOwnerDiagnosticOracle
                 if (!string.Equals(value.Read(static view => view[1]), "payload", StringComparison.Ordinal))
                     throw new InvalidOperationException("Managed root payload differs.");
             }
-            expected = expected with { RequestedBytes = 0, InitializedPayloadBytes = 0, AvailableSegmentCount = 1 };
+            expected = expected with { RequestedBytes = 0, AvailableSegmentCount = 1 };
             VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { OrdinaryTraversalIndex = 0 });
             if (pool.TrimRetainedMemory() != (nuint)extent) throw new InvalidOperationException("Synchronized idle trim differs.");
             expected = expected with
@@ -268,8 +264,6 @@ internal static class NativeOwnerDiagnosticOracle
         public long OutstandingNativeBytes { get; init; }
         public long DetachedNativeBytes { get; init; }
         public long PeakOutstandingNativeBytes { get; init; }
-        public long InitializedPayloadBytes { get; init; }
-        public long PeakInitializedPayloadBytes { get; init; }
         internal static Statistics Active(long id, NativeOwnerModel model, long extent, long usable, long acquisitions) => new()
         {
             OwnerId = id,
@@ -311,8 +305,6 @@ internal static class NativeOwnerDiagnosticOracle
         public long OutstandingNativeBytes { get; init; }
         public long DetachedNativeBytes { get; init; }
         public long PeakOutstandingNativeBytes { get; init; }
-        public long InitializedPayloadBytes { get; init; }
-        public long PeakInitializedPayloadBytes { get; init; }
         internal static Structural From(Statistics expected, long epoch) => new()
         {
             Lifecycle = expected.Lifecycle,
@@ -329,9 +321,7 @@ internal static class NativeOwnerDiagnosticOracle
             OwnerId = expected.OwnerId,
             OutstandingNativeBytes = expected.OutstandingNativeBytes,
             DetachedNativeBytes = expected.DetachedNativeBytes,
-            PeakOutstandingNativeBytes = expected.PeakOutstandingNativeBytes,
-            InitializedPayloadBytes = expected.InitializedPayloadBytes,
-            PeakInitializedPayloadBytes = expected.PeakInitializedPayloadBytes
+            PeakOutstandingNativeBytes = expected.PeakOutstandingNativeBytes
         };
     }
 }
