@@ -254,6 +254,11 @@ internal static class PoolStress
         }
 
         pool.Dispose();
+
+        // ReturnMemoryToGarbageCollector detaches storage for finalization: collect before counting it as leaked.
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
         stats = pool.GetStatistics();
         if (stats.OutstandingNativeBytes != 0)
         {
