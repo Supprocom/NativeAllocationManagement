@@ -79,9 +79,7 @@ public sealed class NativeWorkspace<T> : IDisposable
             OwnerId = _id,
             Model = NativeOwnerModel.ThreadConfinedWorkspace,
             OutstandingNativeBytes = statistics.OutstandingNativeBytes,
-            PeakOutstandingNativeBytes = statistics.PeakOutstandingNativeBytes,
-            InitializedPayloadBytes = statistics.InitializedPayloadBytes,
-            PeakInitializedPayloadBytes = statistics.PeakInitializedPayloadBytes
+            PeakOutstandingNativeBytes = statistics.PeakOutstandingNativeBytes
         };
     }
 
@@ -107,9 +105,7 @@ public sealed class NativeWorkspace<T> : IDisposable
             Model = NativeOwnerModel.ThreadConfinedWorkspace,
             UsableCapacityBytes = backingBytes,
             OutstandingNativeBytes = backingBytes,
-            PeakOutstandingNativeBytes = (long)_capacity * Unsafe.SizeOf<T>(),
-            InitializedPayloadBytes = initializedBytes,
-            PeakInitializedPayloadBytes = (long)_peakInitializedLength * Unsafe.SizeOf<T>()
+            PeakOutstandingNativeBytes = (long)_capacity * Unsafe.SizeOf<T>()
         };
     }
 

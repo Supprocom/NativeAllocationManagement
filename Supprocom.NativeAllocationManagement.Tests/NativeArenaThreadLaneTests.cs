@@ -67,7 +67,6 @@ public sealed class NativeArenaThreadLaneTests
         }
 
         Assert.All(failures, static failure => Assert.Null(failure));
-        Assert.Equal(0, arena.GetStatistics().InitializedPayloadBytes);
         Assert.Equal(0, arena.CurrentInitializationCountForTest);
     }
 
@@ -89,10 +88,7 @@ public sealed class NativeArenaThreadLaneTests
         Assert.True(owner.Join(Timeout));
 
         NativeOwnerStatistics statistics = arena.GetStatistics();
-        Assert.Equal(expected, statistics.InitializedPayloadBytes);
-        Assert.Equal(expected, statistics.PeakInitializedPayloadBytes);
         arena.ReleaseLeasesToNativeMemory();
-        Assert.Equal(0, arena.GetStatistics().InitializedPayloadBytes);
     }
 
     [Fact]
@@ -117,7 +113,6 @@ public sealed class NativeArenaThreadLaneTests
 
         Assert.IsType<InvalidOperationException>(failure);
         Assert.Equal(3, after);
-        Assert.Equal(48, arena.GetStatistics().InitializedPayloadBytes);
         Assert.Equal(0, arena.CurrentInitializationCountForTest);
     }
 
@@ -148,7 +143,6 @@ public sealed class NativeArenaThreadLaneTests
 
         Assert.Equal(6, result);
         Assert.Equal(0, arena.CurrentInitializationCountForTest);
-        Assert.Equal(12, arena.GetStatistics().InitializedPayloadBytes);
         arena.ReleaseLeasesToNativeMemory();
     }
 

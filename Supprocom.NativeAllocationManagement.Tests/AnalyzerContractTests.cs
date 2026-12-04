@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Emit;
 using Supprocom.NativeAllocationManagement.Analyzers;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
@@ -145,6 +146,133 @@ public sealed class AnalyzerContractTests
         Assert.Contains("NAM1002", ids, StringComparer.Ordinal);
         Assert.Contains("NAM1016", ids, StringComparer.Ordinal);
         Assert.Contains("NAM1003", ids, StringComparer.Ordinal);
+    }
+
+    [Fact]
+    public Task UsingOverExistingLeaseReportsTheHiddenCopy() => AssertSiteIdAsync("NAM1002", "using (lease) // site\n{\n}");
+
+    [Fact]
+    public Task UsingOverExistingLeaseExplainsTheStaleHandle() => AssertSiteMessageAsync(
+        "Owner-derived value 'lease' is disposed through a hidden copy made by this using statement, and 'lease' stays in scope after it as a stale handle. Declare the value in the using statement (using var lease = ...) or call lease.Dispose().",
+        "using (lease) // site\n{\n}");
+
+    [Fact]
+    public Task LeaseUseAfterUsingOverExistingLeaseIsReportedAsDisposed() =>
+        AssertSiteIdAsync("NAM1004", "using (lease)\n{\n}\n_ = lease.Capacity; // site");
+
+    [Fact]
+    public Task IsVarPatternOverLeaseReportsTheCopy() =>
+        AssertSiteIdAsync("NAM1002", "if (lease is var alias) // site\n{\n_ = alias.Length;\n}");
+
+    [Fact]
+    public Task IsPropertyPatternVariableOverLeaseReportsTheCopy() =>
+        AssertSiteIdAsync("NAM1002", "if (lease is { } alias) // site\n{\n_ = alias.Length;\n}");
+
+    [Fact]
+    public Task SwitchExpressionArmVariableOverLeaseReportsTheCopy() =>
+        AssertSiteIdAsync("NAM1002", "_ = lease switch { var alias => alias.Length }; // site");
+
+    [Fact]
+    public Task ReadsAndPatternsOnNonOwnerValuesStaySilent() => AssertSilentAsync(
+        "if (lease.Length > 0)\n{\n}\nint n = lease.Length;\nif (n is var m && n is { } k)\n{\n_ = m + k;\n}\n"
+        + "_ = lease.Length switch { > 0 and var len => len, _ => 0 };");
+
+    // Discriminates the earlier NAM1003: patterns on non-owner values in the lease's own method, every switch
+    // exhaustive (no implicit throw path). A NAM1003 here would be an analyzer false positive, not a test bug.
+    [Fact]
+    public Task PatternsOnNonOwnerValuesBesideALeaseStaySilent() => AssertSilentAsync(
+        "int n = lease.Length;\nif (n is var m && n is { } k)\n{\n_ = m + k;\n}\n_ = n switch { > 0 and var len => len, _ => 0 };");
+
+    [Fact]
+    public Task NestedPropertyPatternVariableOverLeaseFieldReportsTheCopy() => AssertSiteIdAsync(
+        "NAM1002",
+        "Holder holder = new() { Lease = lease };\nif (holder is { Lease: var alias }) // site\n{\n_ = alias.Length;\n}",
+        Holder);
+
+    [Fact]
+    public Task PositionalPatternVariableOfLeaseReportsTheCopy() => AssertSiteMessageAsync(
+        "Owner-derived value 'holder' cannot be copied to 'alias'.",
+        "Holder holder = new() { Lease = lease };\nif (holder is (var alias, _)) // site\n{\n_ = alias.Length;\n}",
+        Holder);
+
+    [Fact]
+    public async Task PositionalPatternVariableOfMetadataDeconstructReportsTheCopy()
+    {
+        const string library =
+            "using Supprocom.NativeAllocationManagement;\npublic ref struct MetaHolder { public void Deconstruct(out ConcurrentPooled<int> lease, out int tag) { lease = default; tag = 0; } }";
+        const string source =
+            "using System;\nstatic class Sample\n{\nstatic void Run()\n{\nMetaHolder holder = new();\nif (holder is (var alias, _)) // site\n{\n_ = alias.Length;\n}\n}\n}\n";
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source, treatWarningsAsErrors: true, librarySource: library);
+        Assert.True(
+            diagnostics.Any(item => string.Equals(item.Id, "NAM1002", StringComparison.Ordinal)
+                && item.Location.GetLineSpan().StartLinePosition.Line == 6),
+            string.Join('\n', diagnostics.Select(item => item.ToString())));
+    }
+
+    [Fact]
+    public Task ListPatternVariableOfLeaseReportsTheCopy() => AssertSiteMessageAsync(
+        "Owner-derived value 'bag' cannot be copied to 'alias'.",
+        "Bag bag = new();\nif (bag is [var alias]) // site\n{\n_ = alias.Length;\n}",
+        "ref struct Bag { public int Length => 1; public ConcurrentPooled<int> this[int index] => default; }");
+
+    [Fact]
+    public Task SwitchStatementCaseVariableOverLeaseReportsTheCopy() => AssertSiteIdAsync(
+        "NAM1002",
+        "switch (lease)\n{\ncase var alias when alias.Length > 0: // site\n_ = alias.Length;\nbreak;\n}");
+
+    [Fact]
+    public Task FieldCopyOutOfRefStructHoldingLeaseReportsTheCopy() => AssertSiteIdAsync(
+        "NAM1002",
+        "Holder holder = new() { Lease = lease };\nvar alias = holder.Lease; // site\n_ = alias.Length;",
+        Holder);
+
+    [Fact]
+    public Task PropertyAndPositionalPatternsOnNonOwnerValuesStaySilent() => AssertSilentAsync(
+        "Plain plain = new(3, 4);\nif (plain is { X: var x } && plain is (var a, _))\n{\n_ = x + a;\n}\n"
+        + "switch (plain.X)\n{\ncase var v when v > 0:\n_ = v;\nbreak;\n}",
+        "readonly record struct Plain(int X, int Y);");
+
+    private const string Holder =
+        "ref struct Holder { public ConcurrentPooled<int> Lease; public void Deconstruct(out ConcurrentPooled<int> lease, out int tag) { lease = Lease; tag = 0; } }";
+
+    // Each helper wraps the body in a method that rents one lease. Every failure message carries all diagnostics,
+    // compiler errors and analyzer exceptions (AD0001) included, so a failing run shows its own cause.
+    private static async Task AssertSiteIdAsync(string id, string body, string members = "")
+    {
+        (Diagnostic[] site, string all) = await SiteDiagnosticsAsync(body, members, allLines: false).ConfigureAwait(false);
+        Assert.True(site.Any(item => string.Equals(item.Id, id, StringComparison.Ordinal)), all);
+    }
+
+    private static async Task AssertSiteMessageAsync(string message, string body, string members = "")
+    {
+        (Diagnostic[] site, string all) = await SiteDiagnosticsAsync(body, members, allLines: false).ConfigureAwait(false);
+        Assert.True(
+            site.Any(item => item.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains(message, StringComparison.Ordinal)),
+            all);
+    }
+
+    private static async Task AssertSilentAsync(string body, string members = "")
+    {
+        (Diagnostic[] nam, string all) = await SiteDiagnosticsAsync(body, members, allLines: true).ConfigureAwait(false);
+        Assert.True(nam.Length == 0, all);
+    }
+
+    private static async Task<(Diagnostic[] Site, string All)> SiteDiagnosticsAsync(string body, string members, bool allLines)
+    {
+        string source = string.Concat(
+            "using System;\nusing Supprocom.NativeAllocationManagement;\nstatic class Sample\n{\n",
+            members,
+            "\nstatic void Run()\n{\n",
+            "NativeConcurrentPool<int> pool = new();\nConcurrentPooled<int> lease = pool.Rent(4, 0);\n",
+            body,
+            "\nlease.Dispose();\npool.Dispose();\n}\n}\n");
+        string[] lines = source.Split('\n');
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source, treatWarningsAsErrors: true).ConfigureAwait(false);
+        Diagnostic[] site = diagnostics
+            .Where(item => item.Id.StartsWith("NAM", StringComparison.Ordinal)
+                && (allLines || lines[item.Location.GetLineSpan().StartLinePosition.Line].Contains("// site", StringComparison.Ordinal)))
+            .ToArray();
+        return (site, "All diagnostics:\n" + string.Join('\n', diagnostics.Select(item => item.ToString())));
     }
 
     [Fact]
@@ -2333,7 +2461,8 @@ public sealed class AnalyzerContractTests
     internal static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
         string source,
         OutputKind outputKind = OutputKind.DynamicallyLinkedLibrary,
-        bool treatWarningsAsErrors = false)
+        bool treatWarningsAsErrors = false,
+        string? librarySource = null)
     {
         CSharpParseOptions parseOptions = new(LanguageVersion.CSharp13);
         SyntaxTree tree = CSharpSyntaxTree.ParseText(source, parseOptions);
@@ -2342,6 +2471,24 @@ public sealed class AnalyzerContractTests
             ..GetTrustedPlatformReferences(),
             MetadataReference.CreateFromFile(typeof(NativeConcurrentPool<int>).Assembly.Location)
         ];
+        if (librarySource is not null)
+        {
+            // A second compilation as a reference assembly (no private members requested), so the analyzer sees metadata types as a consumer's build does.
+            using MemoryStream image = new();
+            EmitResult emitted = CSharpCompilation.Create(
+                "NativeAllocationAnalyzerLibrary",
+                [CSharpSyntaxTree.ParseText(librarySource, parseOptions)],
+                references,
+                new CSharpCompilationOptions(
+                    OutputKind.DynamicallyLinkedLibrary,
+                    allowUnsafe: true)).Emit(
+                image,
+                options: new EmitOptions(
+                    metadataOnly: true,
+                    includePrivateMembers: false));
+            Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
+            references.Add(MetadataReference.CreateFromImage(image.ToArray()));
+        }
 
         CSharpCompilationOptions options = new(
             outputKind,

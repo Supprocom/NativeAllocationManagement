@@ -70,7 +70,6 @@ static NativeOwnerDiagnosticSnapshot MeasureBuilder()
 | `OutstandingNativeBytes` | All bytes NAM currently holds for this owner: retained, retired and detached |
 | `DetachedNativeBytes` | The part of outstanding bytes waiting for final release; do not add it to outstanding |
 | `BorrowedBytes`, `RetiredBorrowedBytes` | Memory lent by someone else, now and in older storage; not counted as owned |
-| `InitializedPayloadBytes` | Initialized data in the current lifetime, without padding |
 
 **Segments**
 
@@ -84,7 +83,7 @@ static NativeOwnerDiagnosticSnapshot MeasureBuilder()
 
 | Field | Meaning |
 |---|---|
-| `PeakOutstandingNativeBytes`, `PeakInitializedPayloadBytes` | Highest values so far |
+| `PeakOutstandingNativeBytes` | Highest value so far |
 | `TrimmedBytes`, `TrimCallCount` | Bytes released by explicit trims, and how many trims ran |
 | `FreshSegmentAllocationCount` | Segments first acquired from the allocator. Reuse and builder growth are not counted |
 | `HistoryOverflowed` | A running total passed `long.MaxValue`; current values stay exact |
