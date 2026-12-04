@@ -21,7 +21,9 @@ internal sealed partial class NativeOwnerKernel
     // 4 KiB stack block their owner last found them from. The thread-local
     // lookup is a TLS call and a chain of dependent loads, so the fast paths
     // look here first: an entry counts when its cache's owner last found it
-    // from the caller's own block and the cache is not revoked. Anything else
+    // from the caller's own block. Whether the cache is revoked is left to the
+    // busy window every caller opens next (Enter reads Revoked once), and a
+    // fold takes the cache out of the table. Anything else
     // takes the thread-local tables, which record the entry. No slow path arms
     // a cache found here: each finds the thread's own cache through the
     // thread-local tables first (ClaimArenaLane included).
@@ -61,7 +63,7 @@ internal sealed partial class NativeOwnerKernel
         NativePoolThreadCache? cache = Unsafe.Add(
             ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(table),
             (nint)(block & (CacheBlockTableSize - 1)));
-        return cache is not null && cache.OwnerBlock == block && Volatile.Read(ref cache.Revoked) == 0
+        return cache is not null && cache.OwnerBlock == block
             ? cache
             : FindOwnCacheSlow(block);
     }
@@ -1688,6 +1690,17 @@ internal sealed partial class NativeOwnerKernel
         cache.Initializing = 0;
         cache.ActiveOperations = 0;
         cache.Generation = null;
+
+        // FindOwnCache does not read Revoked, so a folded cache leaves the
+        // stack-block table here: a thread whose stack reuses an exited owner's
+        // memory must stop finding that owner's cache. A live owner's next
+        // lookup misses once and records its cache again. Owners read the table
+        // without the lock, so the slot is cleared only while it still holds
+        // this cache.
+        _ = Interlocked.CompareExchange(
+            ref _cacheByBlock![(int)(cache.OwnerBlock & (CacheBlockTableSize - 1))],
+            null,
+            cache);
         Volatile.Write(ref cache.FoldEpoch, cache.FoldEpoch + 1);
         Volatile.Write(ref cache.Revoked, 1);
     }
