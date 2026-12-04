@@ -119,7 +119,7 @@ public sealed class NativeConcurrentFilledRentReleaseTests
     private static int CountOther(ReadOnlySpan<int> values, int expected)
     {
         int count = 0;
-        foreach (int value in values)
+        foreach (ref readonly int value in values)
         {
             count += value == expected ? 0 : 1;
         }
