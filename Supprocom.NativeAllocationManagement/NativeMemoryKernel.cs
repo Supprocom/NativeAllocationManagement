@@ -506,6 +506,20 @@ internal static class NativeMemoryTestHooks
     internal static void BeforeScopedCursorWrite() =>
         Volatile.Read(ref _beforeScopedCursorWrite)?.Invoke();
 
+    // Runs as a slow filled rent returns its published lease: a test releases
+    // the pool there and checks that the rent writes nothing afterwards.
+    private static Action? _afterSlowFilledRent;
+
+    internal static void SetAfterSlowFilledRent(Action? callback) =>
+        Volatile.Write(ref _afterSlowFilledRent, callback);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static NativePoolLease AfterSlowFilledRent(NativePoolLease lease)
+    {
+        Volatile.Read(ref _afterSlowFilledRent)?.Invoke();
+        return lease;
+    }
+
     // Set when a test arms any fault or hook and cleared only by Reset, so the
     // reuse caches check one flag while no test injects anything.
     private static int _faultsArmed;
@@ -529,6 +543,7 @@ internal static class NativeMemoryTestHooks
         Volatile.Write(ref _operationEnteredWithAllocation, null);
         Volatile.Write(ref _operationEnteredWithGenerationOwner, null);
         Volatile.Write(ref _beforeScopedCursorWrite, null);
+        Volatile.Write(ref _afterSlowFilledRent, null);
         Volatile.Write(ref _operationHooksEnabled, 0);
         Volatile.Write(ref _faultsArmed, 0);
     }

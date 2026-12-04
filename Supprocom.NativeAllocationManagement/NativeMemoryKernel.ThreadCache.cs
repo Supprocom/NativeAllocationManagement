@@ -620,14 +620,14 @@ internal sealed partial class NativeOwnerKernel
             // caller does, so the value lands before publication without a closure.
             if (ClaimForThreadCache(length, ref cache) is NativeAllocation claimed)
             {
-                return FillCached(cache!, claimed, value, fill, transferable);
+                return NativeMemoryTestHooks.AfterSlowFilledRent(FillCached(cache!, claimed, value, fill, transferable));
             }
         }
 
         // A published lease is never written here: a pool-wide release may
         // already have reused its block. Threads past the cache limit claim
         // once more on this path; references and injected faults take it too.
-        return RentInitialized(length, scoped: false, fill && length != 0 ? FillInitializer(value) : DefaultInitializer<T>.Instance, transferable);
+        return NativeMemoryTestHooks.AfterSlowFilledRent(RentInitialized(length, scoped: false, fill && length != 0 ? FillInitializer(value) : DefaultInitializer<T>.Instance, transferable));
     }
 
     private static class DefaultInitializer<T>
