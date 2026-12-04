@@ -22,17 +22,11 @@ namespace Supprocom.NativeAllocationManagement;
 // the owner lock; a revoker reads it only after the owner left its window.
 internal sealed class NativePoolThreadCache
 {
-    // Deep enough for a thread that holds several leases at once: a return to a
-    // full free list or a rent from an empty one takes the owner lock. Idle
-    // records belong to the pool either way, and a pool takes other threads'
-    // idle records back before it grows.
-    internal const int FreeCapacity = 16;
     internal const int IdBlockSize = 1024;
 
     internal int Busy;
     internal int Revoked = 1;
     internal readonly long KernelId;
-    internal readonly WeakReference<NativeOwnerKernel> Kernel;
     internal readonly WeakReference<Thread> OwnerThread;
     // The pool's slot in each thread's table; see NativePoolThreadCaches.
     internal readonly int Slot;
@@ -59,27 +53,24 @@ internal sealed class NativePoolThreadCache
     internal NativeAllocation?[] Records = new NativeAllocation?[8];
     internal int RecordCount;
 
-    // The slots of returned records, each still holding its slab, and the
-    // capacities of those slabs.
-    internal FreeSlotArray FreeSlots;
-    internal FreeSlotArray FreeCapacities;
+    // The returned records, each still holding its slab, as one word each:
+    // the slab's capacity in the high half and the record's slot in the low
+    // half. Only entries below FreeCount are meaningful. A free record stays in
+    // Records, so FreeCount <= RecordCount <= Records.Length and a return never
+    // finds the list full: ReserveRecord grows both arrays together. Idle
+    // records stay with the thread until the next revocation, and a pool takes
+    // other threads' idle records back before it grows. Costs 8 bytes per
+    // Records slot (64 bytes plus the array header at the start).
+    internal long[] FreeEntries = new long[8];
     internal int FreeCount;
 
     // Allocation identities reserved for this thread: NextId through LastId.
     internal long NextId = 1;
     internal long LastId;
 
-    // Initialized payload rented minus returned since the last fold, and its
-    // high-water mark over the same span.
-    internal long PayloadDelta;
-    internal long MaxPayloadDelta;
-
-    // A cached return whose payload is still in PayloadDelta: its bytes plus
-    // one, zero when there is none. The owner's next rent of the same size
-    // takes its place (AddPayload); anything that reads PayloadDelta or resets
-    // MaxPayloadDelta settles it first (SettleDeferredReturn). Arena lanes
-    // never return payload this way, so theirs stays zero.
-    internal long DeferredReturn;
+    // Initialized payload rented minus returned since the last fold; it feeds
+    // the owner's RequestedBytes.
+    internal long RequestedDelta;
 
     // Operations and initializers running on cached records since the last fold.
     internal int ActiveOperations;
@@ -94,12 +85,12 @@ internal sealed class NativePoolThreadCache
 
     // Returned transferable records this thread holds for its next rents, its
     // own returns and those it took from Remote. Their payload has left
-    // PayloadDelta. Owner only.
+    // RequestedDelta. Owner only.
     internal NativeAllocation?[] Stash = new NativeAllocation?[4];
     internal int StashCount;
 
     // Transferable records other threads returned, still counted in
-    // PayloadDelta. The stash, the remote returns and the transfer list grow
+    // RequestedDelta. The stash, the remote returns and the transfer list grow
     // together, and both hold only records on the list, so neither overflows.
     internal readonly NativeRemoteReturns Remote = new(4);
 
@@ -119,61 +110,8 @@ internal sealed class NativePoolThreadCache
     {
         KernelId = kernel.Id;
         Slot = kernel.CacheSlot;
-        Kernel = new WeakReference<NativeOwnerKernel>(kernel);
         OwnerThread = new WeakReference<Thread>(owner);
         OwnerThreadSerial = NativeThreadState.Current.Serial;
-    }
-
-    // A rent's payload, in the owner's busy window. A deferred return of the
-    // same size gives this lease its place, so the payload and its high-water
-    // mark stand; otherwise the deferred return leaves first, so the mark is
-    // taken from the exact payload.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void AddPayload(long bytes)
-    {
-        long deferred = DeferredReturn;
-        if (deferred == bytes + 1)
-        {
-            DeferredReturn = 0;
-            return;
-        }
-
-        if (deferred != 0)
-        {
-            DeferredReturn = 0;
-            bytes -= deferred - 1;
-        }
-
-        long payload = PayloadDelta + bytes;
-        PayloadDelta = payload;
-        if (payload > MaxPayloadDelta)
-        {
-            MaxPayloadDelta = payload;
-        }
-    }
-
-    // A cached return's payload, in the owner's busy window: left counted for
-    // the next rent (AddPayload). One deferred earlier leaves now.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void DeferReturnedPayload(long bytes)
-    {
-        long previous = DeferredReturn;
-        DeferredReturn = bytes + 1;
-        if (previous != 0)
-        {
-            PayloadDelta -= previous - 1;
-        }
-    }
-
-    // In the owner's busy window, or in a fold while the owner is idle.
-    internal void SettleDeferredReturn()
-    {
-        long deferred = DeferredReturn;
-        if (deferred != 0)
-        {
-            DeferredReturn = 0;
-            PayloadDelta -= deferred - 1;
-        }
     }
 
     internal bool IsOwnerAlive =>
@@ -216,17 +154,21 @@ internal sealed class NativePoolThreadCache
         int count = FreeCount;
         // A thread renting one size finds it in the newest free record.
         int newest = count - 1;
-        if (newest >= 0 && FreeCapacities[newest] == length)
+        if (newest >= 0)
         {
-            FreeCount = newest;
-            return Records[FreeSlots[newest]];
+            long entry = FreeAt(newest);
+            if ((int)(entry >> 32) == length)
+            {
+                FreeCount = newest;
+                return RecordAt((int)entry);
+            }
         }
 
         int best = -1;
         int bestCapacity = int.MaxValue;
         for (int index = count - 1; index >= 0; index--)
         {
-            int capacity = FreeCapacities[index];
+            int capacity = (int)(FreeAt(index) >> 32);
             if (capacity >= length && capacity < bestCapacity)
             {
                 best = index;
@@ -243,37 +185,37 @@ internal sealed class NativePoolThreadCache
             return null;
         }
 
-        int slot = FreeSlots[best];
+        int slot = (int)FreeAt(best);
         if (best != --count)
         {
-            FreeSlots[best] = FreeSlots[count];
-            FreeCapacities[best] = FreeCapacities[count];
+            FreeAt(best) = FreeAt(count);
         }
 
         FreeCount = count;
-        return Records[slot];
+        return RecordAt(slot);
     }
+
+    // An entry of FreeEntries. Callers pass an index below FreeCount, or the
+    // index AddFree is about to fill, which is below RecordCount because the
+    // record is in Records and not yet free: always below FreeEntries.Length,
+    // which ReserveRecord keeps equal to Records.Length.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref long FreeAt(int index) =>
+        ref Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(FreeEntries), index);
+
+    // A free entry's slot is below RecordCount, which is at most Records.Length:
+    // AddRecord and RemoveRecord keep every entry's slot a live record's.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private NativeAllocation? RecordAt(int slot) =>
+        Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(Records), slot);
 
     // Marks a record this cache holds as returned. The caller checked for room.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void AddFree(NativeAllocation allocation)
     {
         int count = FreeCount;
-        FreeSlots[count] = allocation.CacheSlot;
-        FreeCapacities[count] = allocation.Capacity;
+        FreeAt(count) = ((long)allocation.Capacity << 32) | (uint)allocation.CacheSlot;
         FreeCount = count + 1;
-    }
-
-    // Removes the free record that has waited longest from the cache.
-    internal NativeAllocation TakeOldestFree()
-    {
-        int slot = FreeSlots[0];
-        int last = --FreeCount;
-        FreeSlots[0] = FreeSlots[last];
-        FreeCapacities[0] = FreeCapacities[last];
-        NativeAllocation allocation = Records[slot]!;
-        RemoveRecord(allocation);
-        return allocation;
     }
 
     // Grows the record set before a record joins it, outside any busy window.
@@ -282,6 +224,7 @@ internal sealed class NativePoolThreadCache
         if (RecordCount == Records.Length)
         {
             Array.Resize(ref Records, Records.Length * 2);
+            Array.Resize(ref FreeEntries, Records.Length);
         }
     }
 
@@ -305,9 +248,10 @@ internal sealed class NativePoolThreadCache
             moved.CacheSlot = slot;
             for (int index = 0; index < FreeCount; index++)
             {
-                if (FreeSlots[index] == last)
+                ref long entry = ref FreeAt(index);
+                if ((int)entry == last)
                 {
-                    FreeSlots[index] = slot;
+                    entry = (entry & ~0xFFFFFFFFL) | (uint)slot;
                 }
             }
         }
@@ -424,12 +368,6 @@ internal sealed class NativeRemoteReturns
         while (Volatile.Read(ref _gate) != 0
             || Interlocked.CompareExchange(ref _gate, 1, 0) != 0);
     }
-}
-
-[InlineArray(NativePoolThreadCache.FreeCapacity)]
-internal struct FreeSlotArray
-{
-    private int _element;
 }
 
 // The caches of the current thread, indexed by their pool's cache slot, a

@@ -66,7 +66,7 @@ public sealed class NativePoolThreadCacheTests
         Assert.All(failures, static failure => Assert.Null(failure));
         Assert.True(revocations > 0);
         NativeOwnerStatistics statistics = pool.GetStatistics();
-        Assert.Equal(0, statistics.InitializedPayloadBytes);
+        Assert.Equal(0, statistics.RequestedBytes);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Equal(0, pool.CurrentInitializationCountForTest);
     }
@@ -91,7 +91,7 @@ public sealed class NativePoolThreadCacheTests
         owner.Start();
         Assert.True(entered.Wait(Timeout));
 
-        Assert.Equal(16, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(16, pool.GetStatistics().RequestedBytes);
         Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
         release.Set();
@@ -99,7 +99,7 @@ public sealed class NativePoolThreadCacheTests
 
         Assert.Equal(5, result);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         pool.ReleaseLeasesToNativeMemory();
     }
 
@@ -130,7 +130,7 @@ public sealed class NativePoolThreadCacheTests
 
         Assert.Equal(9, result);
         Assert.Equal(0, pool.CurrentInitializationCountForTest);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -167,7 +167,7 @@ public sealed class NativePoolThreadCacheTests
 
         Assert.IsAssignableFrom<NativeAllocationException>(staleRead);
         Assert.Equal(8, renewed);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -190,10 +190,10 @@ public sealed class NativePoolThreadCacheTests
         owner.Start();
         Assert.True(owner.Join(Timeout));
 
-        Assert.Equal(32, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(32, pool.GetStatistics().RequestedBytes);
         Assert.Equal(1, pool.CurrentAllocationRecordCountForTest);
         pool.ReleaseLeasesToNativeMemory();
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
     }
 
@@ -222,8 +222,7 @@ public sealed class NativePoolThreadCacheTests
             foreach (NativeConcurrentPool<int> pool in pools)
             {
                 NativeOwnerStatistics statistics = pool.GetStatistics();
-                Assert.Equal(0, statistics.InitializedPayloadBytes);
-                Assert.Equal(16, statistics.PeakInitializedPayloadBytes);
+                Assert.Equal(0, statistics.RequestedBytes);
                 Assert.Equal(1, statistics.SegmentCount);
             }
         }
@@ -250,8 +249,7 @@ public sealed class NativePoolThreadCacheTests
         Assert.Equal(firstId + 2, scoped.AllocationIdForComposite);
 
         NativeOwnerStatistics statistics = pool.GetStatistics();
-        Assert.Equal(8, statistics.InitializedPayloadBytes);
-        Assert.Equal(48, statistics.PeakInitializedPayloadBytes);
+        Assert.Equal(8, statistics.RequestedBytes);
     }
 
     [Fact]
@@ -312,7 +310,7 @@ public sealed class NativePoolThreadCacheTests
         }
 
         Assert.Equal(segments, pool.GetStatistics().SegmentCount);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -390,7 +388,7 @@ public sealed class NativePoolThreadCacheTests
         Assert.True(consumer.Join(Timeout));
         Assert.Null(failure);
         NativeOwnerStatistics statistics = pool.GetStatistics();
-        Assert.Equal(0, statistics.InitializedPayloadBytes);
+        Assert.Equal(0, statistics.RequestedBytes);
         return statistics.SegmentCount;
     }
 
@@ -421,7 +419,7 @@ public sealed class NativePoolThreadCacheTests
 
         NativeOwnerStatistics statistics = pool.GetStatistics();
         Assert.Equal(single, statistics.SegmentCount);
-        Assert.Equal(0, statistics.InitializedPayloadBytes);
+        Assert.Equal(0, statistics.RequestedBytes);
     }
 
     [Fact]
@@ -447,7 +445,7 @@ public sealed class NativePoolThreadCacheTests
 
         Assert.Equal(6, result);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         pool.ReleaseLeasesToNativeMemory();
     }
 
@@ -492,7 +490,7 @@ public sealed class NativePoolThreadCacheTests
         }
 
         Assert.IsType<NativeAllocationReturnedException>(staleRead);
-        Assert.Equal(16, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(16, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -559,7 +557,7 @@ public sealed class NativePoolThreadCacheTests
 
         Assert.Equal(6, result);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         pool.ReleaseLeasesToNativeMemory();
     }
 
@@ -606,7 +604,7 @@ public sealed class NativePoolThreadCacheTests
         }
 
         Assert.True(stale);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -625,7 +623,7 @@ public sealed class NativePoolThreadCacheTests
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Equal(1, lease.Read(static view => view[1]));
         lease.Dispose();
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]

@@ -3521,8 +3521,6 @@ public sealed class VoxelSharedContractTests
         Assert.Equal(64, mapped.OutstandingNativeBytes);
         Assert.Equal(0, mapped.DetachedNativeBytes);
         Assert.Equal(64, mapped.PeakOutstandingNativeBytes);
-        Assert.Equal(12, mapped.InitializedPayloadBytes);
-        Assert.Equal(12, mapped.PeakInitializedPayloadBytes);
         string json = JsonSerializer.Serialize(mapped, VoxelJson.Options);
         PressureAllocatorDiagnosticSnapshot restored =
             JsonSerializer.Deserialize<PressureAllocatorDiagnosticSnapshot>(json, VoxelJson.Options);
@@ -3554,8 +3552,6 @@ public sealed class VoxelSharedContractTests
         Assert.Null(unavailable.OutstandingNativeBytes);
         Assert.Null(unavailable.DetachedNativeBytes);
         Assert.Null(unavailable.PeakOutstandingNativeBytes);
-        Assert.Null(unavailable.InitializedPayloadBytes);
-        Assert.Null(unavailable.PeakInitializedPayloadBytes);
         string unavailableJson = JsonSerializer.Serialize(unavailable, VoxelJson.Options);
         PressureAllocatorDiagnosticSnapshot unavailableRestored =
             JsonSerializer.Deserialize<PressureAllocatorDiagnosticSnapshot>(unavailableJson, VoxelJson.Options);
@@ -3566,8 +3562,6 @@ public sealed class VoxelSharedContractTests
         Assert.Equal(0, terminal.OutstandingNativeBytes);
         Assert.Equal(0, terminal.DetachedNativeBytes);
         Assert.Equal(64, terminal.PeakOutstandingNativeBytes);
-        Assert.Equal(0, terminal.InitializedPayloadBytes);
-        Assert.Equal(12, terminal.PeakInitializedPayloadBytes);
     }
 
     [VoxelDemonstrationFact]

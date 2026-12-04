@@ -110,7 +110,6 @@ public sealed class NativeBuilderBudgetLifetimeTests
         NativeOwnerStatistics terminal = builder.GetStatistics();
         Assert.Equal(path == 2 ? NativeOwnerLifecycle.Returned : NativeOwnerLifecycle.Disposed, terminal.Lifecycle);
         Assert.Equal(0, terminal.OutstandingNativeBytes);
-        Assert.Equal(0, terminal.InitializedPayloadBytes);
         Assert.Equal(builder.Id, builder.CaptureDiagnosticSnapshot().OwnerId);
         if (path == 2) Assert.Throws<InvalidOperationException>(() => _ = builder.Count);
         else Assert.Throws<ObjectDisposedException>(() => _ = builder.Count);

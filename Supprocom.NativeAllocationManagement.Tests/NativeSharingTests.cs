@@ -23,7 +23,6 @@ public sealed class NativeSharingTests
         Assert.Equal(stale.Id, snapshot.OwnerId);
         Assert.NotEqual(snapshot.Id, snapshot.OwnerId);
         Assert.Equal(16, snapshot.OwnedBackingBytes);
-        Assert.Equal(4, snapshot.InitializedPayloadBytes);
         Assert.Equal(1, snapshot.StrongBindingCount);
         Assert.Equal(0, snapshot.BorrowedBackingBytes);
         Assert.Equal(copies, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
@@ -98,7 +97,6 @@ public sealed class NativeSharingTests
         Assert.True(returned.PayloadReleased);
         Assert.Equal(0, returned.ActiveReadCount);
         Assert.Equal(0, returned.OwnedBackingBytes);
-        Assert.Equal(0, returned.InitializedPayloadBytes);
         Assert.Equal(1, returned.ExpiredUpgradeCount);
         Assert.Equal(1, returned.PayloadReturnCount);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
