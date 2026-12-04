@@ -627,7 +627,7 @@ internal sealed partial class NativeOwnerKernel
         // A published lease is never written here: a pool-wide release may
         // already have reused its block. Threads past the cache limit claim
         // once more on this path; references and injected faults take it too.
-        return RentInitialized(length, scoped: false, fill ? FillInitializer(value) : DefaultInitializer<T>.Instance, transferable);
+        return RentInitialized(length, scoped: false, fill && length != 0 ? FillInitializer(value) : DefaultInitializer<T>.Instance, transferable);
     }
 
     private static class DefaultInitializer<T>
