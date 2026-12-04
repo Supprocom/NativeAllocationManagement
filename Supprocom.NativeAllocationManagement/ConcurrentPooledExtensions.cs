@@ -15,6 +15,7 @@ public static class ConcurrentPooledExtensions
     /// </remarks>
     // The in receiver is a non-scoped ref argument, so the span takes the lease variable's scope;
     // an instance method cannot add the unmanaged constraint, which makes reference elements a compile error.
+    [NativeReceiverBorrow]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Span<T> AsSpan<T>(this in ConcurrentPooled<T> lease)
         where T : unmanaged =>
