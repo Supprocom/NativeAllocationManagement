@@ -396,9 +396,15 @@ internal sealed class NativeSharedMemoryManager<T> : MemoryManager<T>
     }
 }
 
-// The part of a lease record's memory manager a return needs to know.
+// The part of a lease record's memory manager that returns, scope ends and pool-wide refusals read.
 internal interface INativeLeaseMemory
 {
+    // The id of the lease this memory serves.
+    long AllocationId { get; }
+
+    // True while a pin holds the storage.
+    bool IsPinned { get; }
+
     // True when the lease has pins: its return waits for the last unpin.
     bool TryDeferReturn(long allocationId);
 }
@@ -432,7 +438,9 @@ internal sealed class NativeLeaseMemoryManager<T> : MemoryManager<T>, INativeLea
         _length = length;
     }
 
-    internal long AllocationId { get; }
+    public long AllocationId { get; }
+
+    public bool IsPinned => (Volatile.Read(ref _state) & PinMask) != 0;
 
     internal Memory<T> CachedMemory => _memory;
 

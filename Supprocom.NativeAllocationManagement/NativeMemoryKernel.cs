@@ -9072,15 +9072,22 @@ internal sealed partial class NativeOwnerKernel
             }
 
             BeginArenaFastBoundary();
-            int activeOperations =
-                generation.CloseOperationAdmission();
+            // A pool scope's leases are ref structs on the scope's thread, which is here: no other
+            // thread's operation, return or initialization reaches its records, so its end neither
+            // waits for them nor closes the generation to them. Only a Memory<T> pin can (AsMemory
+            // of a scoped lease); a pin taken while the end runs races the caller's own scope end.
+            bool pool = _kind == NativeOwnerKind.Pool;
+            int activeOperations = pool
+                ? CountPinnedScopedRecords(generation)
+                : generation.CloseOperationAdmission();
             try
             {
                 if (activeOperations != 0
-                    || generation.LeaseReturnsInProgress != 0
-                    || generation.InitializationsInProgress != 0
-                    || HasArenaFastInitializer()
-                    || HasArenaFastHazard(generation))
+                    || (!pool
+                        && (generation.LeaseReturnsInProgress != 0
+                            || generation.InitializationsInProgress != 0
+                            || HasArenaFastInitializer()
+                            || HasArenaFastHazard(generation))))
                 {
                     throw CreateInUseException(
                         "RecycleScoped",
@@ -9166,10 +9173,25 @@ internal sealed partial class NativeOwnerKernel
             }
             finally
             {
-                generation.OpenOperationAdmission();
+                if (!pool)
+                {
+                    generation.OpenOperationAdmission();
+                }
+
                 EndArenaFastBoundary();
             }
         }
+    }
+
+    private static int CountPinnedScopedRecords(NativeGeneration generation)
+    {
+        int pinned = 0;
+        foreach (ref readonly NativeAllocation allocation in CollectionsMarshal.AsSpan(generation.ScopedCleanupPending))
+        {
+            pinned += allocation.LeaseMemory is { IsPinned: true } memory && memory.AllocationId == allocation.Id ? 1 : 0;
+        }
+
+        return pinned;
     }
 
     private static void RecordArenaScopedReclaimedRanges(
@@ -11615,23 +11637,30 @@ internal sealed partial class NativeOwnerKernel
     {
         int leases = generation.Allocations.Count;
         int recordOperations = 0;
-        int cachedRecords = 0;
+        int oneShotCandidates = 0;
         foreach (NativeAllocation record in generation.Allocations)
         {
             recordOperations += record.ActiveOperations;
-            cachedRecords += record.OwnerThread is null ? 0 : 1;
+            // A cached one-shot's record still names its thread (the fold clears OwnerThread on a
+            // transferable record), is not entered and serves no Memory<T>.
             if ((record.IsScoped && record.ScopeEpoch != generation.ScopeEpoch)
                 || record.OneShot
                 || (record.OwnerThread is { } owner && ThreadEnded(owner)))
             {
                 leases--;
             }
+            else if (record.OwnerThread is not null
+                && record.ActiveOperations == 0
+                && record.LeaseMemory?.AllocationId != record.Id)
+            {
+                oneShotCandidates++;
+            }
         }
 
-        // A transferable lease's cached operation is counted in the generation too, but its
-        // lease stays out. The fold clears OwnerThread on a transferable record, so only records
-        // that still name their thread can be one-shot rentals.
-        return leases - Math.Min(cachedRecords, Math.Max(0, generation.ActiveOperations - recordOperations));
+        // The generation also counts transfer borrows and Memory<T> pins without a record count.
+        // Each belongs to a record that is no candidate and stays counted, so a lease out never
+        // brings the count to zero.
+        return leases - Math.Min(oneShotCandidates, Math.Max(0, generation.ActiveOperations - recordOperations));
     }
 
     private void EnsureOwnerWideIdleLocked(string operation, string reason)

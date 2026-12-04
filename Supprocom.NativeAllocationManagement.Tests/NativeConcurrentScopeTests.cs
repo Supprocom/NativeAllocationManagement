@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 
@@ -81,6 +82,58 @@ public sealed class NativeConcurrentScopeTests
         using NativeConcurrentScope<int> second = pool.BeginScope();
         ConcurrentPooled<int> fresh = second.Lease(2, static writer => writer.Fill(9));
         Assert.Equal(9, fresh.Read(static view => view[0]));
+    }
+
+    [Fact]
+    public void AScopeEndsWhileAnotherThreadsOperationRunsAndThePoolReopens()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        using ManualResetEventSlim entered = new(false);
+        using ManualResetEventSlim release = new(false);
+        Thread other = new(() => pool.Process(4, 3, 0, (span, _) =>
+        {
+            entered.Set();
+            Assert.True(release.Wait(TimeSpan.FromSeconds(30)));
+            return span[0];
+        }));
+        other.Start();
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
+        using (NativeConcurrentScope<int> scope = pool.BeginScope())
+        {
+            Assert.Equal(7, scope.Lease(2, static writer => writer.Fill(7)).Read(static view => view[0]));
+        }
+
+        using (NativeConcurrentScope<int> next = pool.BeginScope())
+        {
+            Assert.Equal(8, next.Lease(2, static writer => writer.Fill(8)).Read(static view => view[0]));
+        }
+
+        release.Set();
+        Assert.True(other.Join(TimeSpan.FromSeconds(30)));
+        pool.ReleaseLeasesToNativeMemory();
+    }
+
+    [Fact]
+    public void APinnedScopedLeaseKeepsItsScopeOpenUntilTheUnpin()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        NativeConcurrentScope<int> scope = pool.BeginScope();
+        MemoryHandle pin = scope.Lease(2, static writer => writer.Fill(7)).AsMemory().Pin();
+        bool refused = false;
+        try
+        {
+            scope.Dispose();
+        }
+        catch (NativeAllocationInUseException)
+        {
+            refused = true;
+        }
+
+        Assert.True(refused);
+        Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
+        pin.Dispose();
+        scope.Dispose();
+        pool.ReleaseLeasesToNativeMemory();
     }
 
     [Fact]
