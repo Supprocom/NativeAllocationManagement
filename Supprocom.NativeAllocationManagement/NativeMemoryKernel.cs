@@ -4264,9 +4264,6 @@ internal sealed partial class NativeOwnerKernel
         && NativeThreadIdentity.Current
             == _arenaFastThreadId;
 
-    internal bool CanUseArenaFastLocalOperation =>
-        IsArenaFastThread
-        && !NativeMemoryTestHooks.OperationHooksEnabled;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void BeginArenaFastBoundary()
