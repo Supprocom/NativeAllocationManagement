@@ -128,6 +128,41 @@ public sealed class NativePoolBorrowAnalyzerTests
     }
 
     [Fact]
+    public async Task CoalesceAssignArrayAndDeconstructionRetentionAreRejected()
+    {
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
+            """
+            using Supprocom.NativeAllocationManagement;
+
+            public static class Sample
+            {
+                private static NativePool<int>? _field;
+                private static NativePool<int>?[]? _array;
+                private static NativePool<int>? _a;
+                private static int _b;
+
+                public static void Run()
+                {
+                    using NativePool<int> first = new();
+                    using NativePool<int> second = new();
+                    using NativePool<int> third = new();
+                    Coalesce(first);
+                    Array(second);
+                    Deconstruct(third);
+                }
+
+                private static void Coalesce(NativePool<int> pool) => _field ??= pool;
+                private static void Array(NativePool<int> pool) { _array = new NativePool<int>?[] { pool }; }
+                private static void Deconstruct(NativePool<int> pool) { (_a, _b) = (pool, 1); }
+            }
+            """);
+
+        Assert.True(
+            AnalyzerContractTests.NativeDiagnostics(diagnostics).Count(id => string.Equals(id, "NAM1001", StringComparison.Ordinal)) >= 3,
+            string.Join(Environment.NewLine, diagnostics));
+    }
+
+    [Fact]
     public async Task ClosureTaskIteratorAndUnknownForwardingAreRejected()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(

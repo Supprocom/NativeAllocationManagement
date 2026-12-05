@@ -2235,6 +2235,37 @@ public sealed class AnalyzerContractTests
     }
 
     [Fact]
+    public async Task FieldProofAcceptsDisposeCallingProtectedVirtualDisposeBoolean()
+    {
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
+            """
+            using System;
+            using Supprocom.NativeAllocationManagement;
+
+            public class Sample : IDisposable
+            {
+                private readonly NativeConcurrentPool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+
+                public void Dispose()
+                {
+                    Dispose(true);
+                    GC.SuppressFinalize(this);
+                }
+
+                protected virtual void Dispose(bool disposing)
+                {
+                    if (disposing)
+                    {
+                        _pool.Dispose();
+                    }
+                }
+            }
+            """);
+
+        Assert.Empty(NativeDiagnostics(diagnostics));
+    }
+
+    [Fact]
     public async Task FieldProofDoesNotAcceptAnUncalledDisposeBooleanOverload()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
