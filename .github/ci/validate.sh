@@ -83,7 +83,7 @@ must solution-build 900 dotnet build $solution -c Release --no-restore --nologo 
 must unchanged-format 900 dotnet format whitespace $solution --no-restore --verify-no-changes --verbosity diagnostic
 
 # Alone on the host, before the other test gates: code generation of the unchanged workers under JIT
-# instrumentation (diagnosis only, not timing acceptance), then published 0.3.5 against the candidate.
+# instrumentation (diagnosis only, not timing acceptance), then published 0.3.6 against the candidate.
 NAM_RUN_JIT_CAPTURE=1 NAM_RUN_PUBLISHED_REGION=1 must host-alone 1800 dotnet test $tests -c Release --no-build --no-restore --nologo -v normal \
   --filter 'FullyQualifiedName~InstrumentedWorkersReconcileOutputAndExit|FullyQualifiedName~PublishedRegionComparisonTests' \
   --logger 'trx;LogFileName=host-alone.trx' --results-directory "$ev/trx" --disable-build-servers
