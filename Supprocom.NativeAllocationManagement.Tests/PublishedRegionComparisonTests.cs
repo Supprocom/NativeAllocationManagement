@@ -58,7 +58,8 @@ public sealed class PublishedRegionComparisonTests
             JsonElement actual = identity.RootElement;
             Assert.Equal(".NET 10.0.14", actual.GetProperty("Framework").GetString());
             Assert.Equal(RuntimeInformation.RuntimeIdentifier, actual.GetProperty("Rid").GetString());
-            Assert.Equal(Path.Combine(directory, Dll), actual.GetProperty("RuntimePath").GetString());
+            // Full paths: on Windows the evidence root may arrive with forward slashes, the runtime reports backslashes.
+            Assert.Equal(Path.GetFullPath(Path.Combine(directory, Dll)), Path.GetFullPath(actual.GetProperty("RuntimePath").GetString()!));
             if (string.Equals(variant, "Published", StringComparison.Ordinal))
                 Assert.Equal(RuntimeSha256, Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(Path.Combine(directory, Dll)).ConfigureAwait(true))));
         }
