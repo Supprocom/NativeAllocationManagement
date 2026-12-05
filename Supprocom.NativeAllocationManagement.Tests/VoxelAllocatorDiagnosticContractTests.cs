@@ -5,6 +5,7 @@ using Supprocom.NativeAllocationManagement.Demos.VoxelChunkPipeline.SharedContra
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[Collection(ProcessCounterGroup.Name)]
 public sealed class VoxelAllocatorDiagnosticContractTests
 {
     [VoxelDemonstrationFact]
@@ -93,6 +94,54 @@ public sealed class VoxelAllocatorDiagnosticContractTests
         PressureAllocatorDiagnosticSnapshot fastReset = VerifyCompleteMapping(fast.CaptureDiagnosticSnapshot());
         fast.Dispose();
         VerifyNativeCleanup(fast.CaptureDiagnosticSnapshot());
+    }
+
+    // A synchronized pool can no longer retire a generation under a running operation: a pool-wide release is
+    // refused while a lease is out, and a lease is a ref struct, so it cannot run on another thread after its
+    // renting thread ended. A NativeConcurrentArena has no lease count and keeps the path: a release inside a
+    // running lease operation retires the generation, and a fault as the operation ends quarantines it.
+    [VoxelDemonstrationFact]
+    public void RetiredAndQuarantinedBanksKeepTheirRealChargeAndHealthyCurrentFlag()
+    {
+        NativeMemoryBudget budget = new(1 << 20);
+        using NativeConcurrentArena arena = new(budget, 64, NativeMemoryReturn.Free, false);
+        long extent = budget.CaptureStatistics().CommittedBytes;
+        Assert.True(extent > 0);
+        try
+        {
+            ConcurrentArenaLease<int> lease = arena.Scratch<int>(1, static writer => writer.Fill(default!));
+            lease.Access(__namIndexedView => __namIndexedView[0] = 23);
+            NativeAllocationQuarantinedException? failure = null;
+            try
+            {
+                lease.Access(__namIndexedView =>
+                {
+                    arena.ReleaseLeasesToGarbageCollector();
+                    PressureAllocatorDiagnosticSnapshot retired = VerifyCompleteMapping(arena.CaptureDiagnosticSnapshot());
+                    Assert.Equal(1, retired.RetiredGenerationCount);
+                    Assert.True(retired.RetiredSegmentCount >= 1);
+                    Assert.Equal(extent, retired.RetiredBytes);
+                    Assert.Equal(extent, retired.OutstandingNativeBytes);
+                    Assert.Equal(0, retired.QuarantinedGenerationCount);
+                    Assert.False(retired.CurrentGenerationQuarantined);
+                    Assert.Equal(23, __namIndexedView[0]);
+                    NativeMemoryTestHooks.FailAfterCommitBoundary(1);
+                });
+            }
+            catch (NativeAllocationQuarantinedException exception) { failure = exception; }
+            Assert.NotNull(failure);
+            PressureAllocatorDiagnosticSnapshot quarantined = VerifyCompleteMapping(arena.CaptureDiagnosticSnapshot());
+            Assert.Equal(0, quarantined.RetiredGenerationCount);
+            Assert.Equal(1, quarantined.QuarantinedGenerationCount);
+            Assert.True(quarantined.QuarantinedSegmentCount >= 1);
+            Assert.Equal(quarantined.QuarantinedSegmentCount, quarantined.RetiredSegmentCount);
+            Assert.False(quarantined.CurrentGenerationQuarantined);
+            Assert.Equal(extent, quarantined.RetiredBytes);
+            Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
+        }
+        finally { NativeMemoryTestHooks.Reset(); arena.Dispose(); }
+        VerifyNativeCleanup(arena.CaptureDiagnosticSnapshot());
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 
     [VoxelDemonstrationFact]
