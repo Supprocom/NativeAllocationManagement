@@ -2,6 +2,7 @@ using Supprocom.NativeAllocationManagement;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[Collection(ProcessCounterGroup.Name)]
 public sealed class OwnerWideLifecycleTests
 {
     [Fact]
