@@ -1148,7 +1148,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
                 }
 
                 nuint keptBytes = 0;
-                memory = NativeLargeBlocks.TryTake(backingBytes, backingBytes, _budget, Id, out keptBytes, out metricsEpoch);
+                memory = NativeLargeBlocks.TryTake(backingBytes, backingBytes, _budget, out keptBytes, out metricsEpoch);
                 if (memory != null)
                 {
                     // Still counted from when it was kept.
