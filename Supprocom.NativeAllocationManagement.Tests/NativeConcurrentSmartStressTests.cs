@@ -177,6 +177,7 @@ public sealed class NativeConcurrentSmartStressTests
     {
         using NativeConcurrentArena arena = new();
         long stop = 0;
+        long scratched = 0;
         Thread observer = new(() =>
         {
             while (Volatile.Read(ref stop) == 0)
@@ -197,6 +198,7 @@ public sealed class NativeConcurrentSmartStressTests
                     int length = 1 + random.Next(200);
                     ConcurrentArenaLease<long> lease = arena.Scratch(length, (long)id);
                     lease.Access(span => { for (int i = 0; i < span.Length; i++) if (span[i] != id) throw new InvalidOperationException("overlap"); });
+                    Interlocked.Add(ref scratched, (long)length * sizeof(long));
                 }
             });
         }
@@ -206,6 +208,9 @@ public sealed class NativeConcurrentSmartStressTests
             Assert.True(observer.Join(Limit));
         }
 
+        // Scratch stays counted until the arena's leases are released; trim must not lose any of it.
+        Assert.Equal(scratched, arena.GetStatistics().RequestedBytes);
+        arena.ReleaseLeasesToNativeMemory();
         Assert.Equal(0, arena.GetStatistics().RequestedBytes);
     }
 
@@ -319,11 +324,19 @@ public sealed class NativeConcurrentSmartStressTests
             int turn = 0;
             while (Volatile.Read(ref stop) == 0)
             {
-                switch (turn++ % 3)
+                // D3: a pool-wide release is refused while any lease is out.
+                try
                 {
-                    case 0: pool.ReleaseLeasesToNativeMemory(); break;
-                    case 1: pool.TrimRetainedMemory(); break;
-                    default: pool.ReleaseLeasesToGarbageCollector(); break;
+                    switch (turn++ % 3)
+                    {
+                        case 0: pool.ReleaseLeasesToNativeMemory(); break;
+                        case 1: pool.TrimRetainedMemory(); break;
+                        default: pool.ReleaseLeasesToGarbageCollector(); break;
+                    }
+                }
+                catch (NativeAllocationInUseException)
+                {
+                    Interlocked.Increment(ref refused);
                 }
             }
         });
