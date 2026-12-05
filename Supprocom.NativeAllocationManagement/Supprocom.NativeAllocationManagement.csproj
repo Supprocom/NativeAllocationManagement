@@ -9,7 +9,7 @@
     <PackageId>Supprocom.NativeAllocationManagement</PackageId>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-    <Version>0.3.5</Version>
+    <Version>0.3.6</Version>
     <Authors>Supprocom</Authors>
     <Company>Supprocom</Company>
     <PackageLicenseFile>PACKAGE-LICENSE.txt</PackageLicenseFile>
@@ -17,9 +17,8 @@
     <PackageDescription>Commercial or AGPL-3.0. Explicit C# owners for growable native builders, typed pools, transferable leases, lexical regions, and reusable arenas with bundled ownership analysis.</PackageDescription>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>native-memory;native-builder;memory-pool;native-transfer;cross-thread;native-region;native-arena;roslyn-analyzer;scoped-recycling</PackageTags>
-    <PackageReleaseNotes>Fixes two NativeConcurrentArena bugs that could let code reach arena memory after it was released or handed to a newer lease.
-- A scoped ConcurrentArenaLease kept after RecycleScoped could pass the check in the multi-lease NativeLeaseOperations.Access overloads, when the arena had since given its storage to a new ScratchScoped lease. The callback then saw the new lease's memory. Using the stale lease on its own already threw; it now throws in every Access overload too.
-- While one thread called Access, Read or Process on a ConcurrentArenaLease, another thread calling Release, RecycleScoped, Trim or Dispose on the same arena could, rarely, miss that the operation had started and free its memory during the call. A thread closing the arena now waits for the operation to become visible first. Code that uses the arena from a single thread is not affected and pays nothing extra.
+    <PackageReleaseNotes>Fixes a NativeConcurrentPool race that could overwrite memory held by another lease.
+- When a filled rent missed the calling thread's cache, the pool published the new lease and only then filled it. If another thread called ReleaseLeasesToNativeMemory or ReleaseLeasesToGarbageCollector in that gap, a third thread could rent the same block, and the late fill then overwrote its data. If the other thread called ReturnMemoryToNativeMemory instead, the late fill could write into native memory the pool had already freed. This affects Rent(length, value), RentTransferable(length, value), and RentUninitialized when T is or contains references. The pool now fills the block before it publishes the lease. Code that never calls ReleaseLeasesToNativeMemory or ReleaseLeasesToGarbageCollector while other threads rent from the same pool is not affected.
 No API changes.
 Security support until December 2031</PackageReleaseNotes>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\artifacts\packages\</PackageOutputPath>

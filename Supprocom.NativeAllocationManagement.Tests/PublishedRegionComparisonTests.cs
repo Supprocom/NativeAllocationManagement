@@ -8,14 +8,14 @@ using Xunit.Abstractions;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
-// The published 0.3.5 runtime and the candidate run one compiled Region workload, eight balanced
+// The published 0.3.6 runtime and the candidate run one compiled Region workload, eight balanced
 // process pairs per compilation mode. Needs the network and a Release build: NAM_RUN_PUBLISHED_REGION=1.
 [Collection(PerformanceRegressionGroup.Name)]
 public sealed class PublishedRegionComparisonTests
 {
-    private const string PackageSha256 = "BD6D943B658C5496984FA9D3B384316F2445E90B9E4677FA08D69B750052A9F3";
-    private const string RuntimeSha256 = "B18804B08BAC92FDDC78687F131D88F89D9D22455308F008337B54F16EECA8D8";
-    private const string PackageUrl = "https://api.nuget.org/v3-flatcontainer/supprocom.nativeallocationmanagement/0.3.5/supprocom.nativeallocationmanagement.0.3.5.nupkg";
+    private const string PackageSha256 = "6BBE1BC4FE49AFF68353EE90C94164CE064C4088D3BFADC0628CF590AD67F49B";
+    private const string RuntimeSha256 = "0C2DD3C12A8AE99836FDB1479925C0964DD7DF7F964BC9820E3CD5DAF2BA4107";
+    private const string PackageUrl = "https://api.nuget.org/v3-flatcontainer/supprocom.nativeallocationmanagement/0.3.6/supprocom.nativeallocationmanagement.0.3.6.nupkg";
     private const string RuntimeEntry = "lib/net10.0/Supprocom.NativeAllocationManagement.dll";
     private const string Dll = "Supprocom.NativeAllocationManagement.dll";
     private readonly ITestOutputHelper _output;

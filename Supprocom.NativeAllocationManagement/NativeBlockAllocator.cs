@@ -44,12 +44,12 @@ internal static unsafe class NativeBlockAllocator
                 throw CreateAllocationFailure(byteLength, ownerKind, operation);
             }
 
-            // A budgeted owner, or a reservation of exactly this length, takes a
-            // kept block, still counted from when it was kept.
+            // A budgeted owner or a reservation takes a kept block of exactly this length,
+            // still counted from when it was kept.
             nuint keptBytes = 0;
             memory = budget is null && !reuseExact
                 ? null
-                : NativeLargeBlocks.TryTake(byteLength, reuseExact ? 0 : byteLength, budget, ownerId, out keptBytes, out metricsEpoch);
+                : NativeLargeBlocks.TryTake(byteLength, reuseExact ? 0 : byteLength, budget, out keptBytes, out metricsEpoch);
             if (memory != null)
             {
                 byteLength = keptBytes;

@@ -85,37 +85,19 @@ internal static unsafe class NativeLargeBlocks
     internal static void* TryTake(nuint byteLength, out nuint blockBytes, out long metricsEpoch) =>
         TryTake(byteLength, byteLength, out blockBytes, out metricsEpoch);
 
-    // For a budgeted owner that has reserved byteLength: the block's extra
-    // bytes are reserved too, or it stays kept. A budget that traces takes
-    // nothing. Reservations take only blocks of exactly their length
-    // (extraBytes 0), as their charge is fixed.
+    // A budgeted owner takes only a block of exactly the length it reserved, so a
+    // budget commits what its owners asked for, whatever other threads returned.
+    // Unbudgeted owners take a block up to extraBytes longer. A budget that
+    // traces takes nothing. Reservations pass extraBytes 0 too.
     internal static void* TryTake(
-        nuint byteLength, nuint extraBytes, NativeMemoryBudget? budget, long ownerId,
+        nuint byteLength, nuint extraBytes, NativeMemoryBudget? budget,
         out nuint blockBytes, out long metricsEpoch)
     {
         blockBytes = 0;
         metricsEpoch = 0;
-        void* block = budget?.TraceEnabled == true
+        return budget?.TraceEnabled == true
             ? null
-            : TryTake(byteLength, extraBytes, out blockBytes, out metricsEpoch);
-        if (block == null)
-        {
-            return null;
-        }
-
-        if (budget is null || budget.TryReserveExtra(blockBytes - byteLength))
-        {
-            return block;
-        }
-
-        if (!TryKeep(block, blockBytes, metricsEpoch))
-        {
-            NativeMemory.AlignedFree(block);
-            NativeMemoryAccounting.RecordFree(blockBytes, detached: false, metricsEpoch);
-        }
-
-        blockBytes = 0;
-        return null;
+            : TryTake(byteLength, budget is null ? extraBytes : 0, out blockBytes, out metricsEpoch);
     }
 
     private static void* TryTake(nuint byteLength, nuint extraBytes, out nuint blockBytes, out long metricsEpoch)

@@ -176,23 +176,6 @@ public sealed partial class NativeMemoryBudget
         }
     }
 
-    // Reserves more bytes for an admission already made, without refusal history.
-    internal bool TryReserveExtra(nuint byteLength)
-    {
-        long bytes = checked((long)byteLength);
-        lock (_gate)
-        {
-            if (bytes > CapacityBytes - _committedBytes - _reservedBytes)
-            {
-                return false;
-            }
-
-            _reservedBytes += bytes;
-            _peakAdmittedBytes = Math.Max(_peakAdmittedBytes, _committedBytes + _reservedBytes);
-            return true;
-        }
-    }
-
     internal void Commit(nuint byteLength, long ownerId = 0,
         NativeMemoryTraceKind traceKind = NativeMemoryTraceKind.Allocated, long allocationOrdinal = 0)
     {
