@@ -1042,7 +1042,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
                     generation: ReportedGeneration, operation, _lifecycle);
             }
             nuint keptBytes = 0;
-            memory = NativeLargeBlocks.TryTake(allocationBytes, allocationBytes, _budget, Id, out keptBytes, out metricsEpoch);
+            memory = NativeLargeBlocks.TryTake(allocationBytes, allocationBytes, _budget, out keptBytes, out metricsEpoch);
             if (memory != null)
             {
                 // Still counted from when it was kept.

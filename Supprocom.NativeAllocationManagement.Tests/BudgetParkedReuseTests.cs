@@ -71,4 +71,38 @@ public sealed unsafe class BudgetParkedReuseTests
         owned.Dispose();
         Assert.Equal(3_000_000, committed);
     }
+
+    // Two owners of one budget each reach their full share after a larger block was kept: the first
+    // must not take the larger block and leave the second short.
+    [Fact]
+    public void TwoBudgetedBuildersEachReachTheirShareAfterALargerBlockWasKept()
+    {
+        nint kept = KeepLargeSegment(new NativeMemoryBudget(16_000_000));
+        Assert.True(NativeLargeBlocks.HoldsForTest((void*)kept));
+        NativeMemoryBudget shared = new(6_000_000);
+        using NativeBuilder<byte> first = new(shared, 3_000_000);
+        using NativeBuilder<byte> second = new(shared, 3_000_000);
+        first.Append(1);
+        second.Append(2);
+        Assert.Equal(6_000_000, shared.CaptureStatistics().CommittedBytes);
+    }
+
+    // Unbudgeted owners still take a kept block up to twice their length.
+    [Fact]
+    public void AnUnbudgetedArenaTakesAKeptBlockUpToTwiceItsLength()
+    {
+        nint kept = KeepLargeSegment(null);
+        Assert.True(NativeLargeBlocks.HoldsForTest((void*)kept));
+        using NativeArena arena = new(0, NativeMemoryReturn.Reuse);
+        nint taken = (nint)Unsafe.AsPointer(ref arena.ScratchUninitialized<byte>(2 * 1024 * 1024).AsSpan()[0]);
+        Assert.Equal(kept, taken);
+    }
+
+    private static nint KeepLargeSegment(NativeMemoryBudget? budget)
+    {
+        using NativeArena arena = budget is null
+            ? new(0, NativeMemoryReturn.Reuse)
+            : new(budget, 0, NativeMemoryReturn.Reuse);
+        return (nint)Unsafe.AsPointer(ref arena.ScratchUninitialized<byte>((3 * 1024 * 1024) + 4096).AsSpan()[0]);
+    }
 }
