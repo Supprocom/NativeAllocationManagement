@@ -100,7 +100,7 @@ public readonly ref struct NativeLeaseWriter<T>
         }
         else
         {
-            SetInitialValue(index, value);
+            _allocation!.SetInitialValue(index, value);
         }
 
         _initializedLength = index + 1;
@@ -119,7 +119,7 @@ public readonly ref struct NativeLeaseWriter<T>
 
         return !RuntimeHelpers.IsReferenceOrContainsReferences<T>()
             ? _directValues[index]
-            : GetValue(index);
+            : _allocation!.GetValue<T>(index);
     }
 
     /// <summary>Starts one sequential writer for a contiguous lease range.</summary>
@@ -202,28 +202,22 @@ public readonly ref struct NativeLeaseWriter<T>
                 "The native lease initializer must write elements in order before it replaces them.");
         }
 
-        if (index == initializedLength)
-        {
-            if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-            {
-                _directValues[index] = value;
-            }
-            else
-            {
-                SetInitialValue(index, value);
-            }
-
-            _initializedLength = index + 1;
-            return;
-        }
-
         if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
         {
             _directValues[index] = value;
         }
+        else if (index == initializedLength)
+        {
+            _allocation!.SetInitialValue(index, value);
+        }
         else
         {
-            SetValue(index, value);
+            _allocation!.SetValue(index, value);
+        }
+
+        if (index == initializedLength)
+        {
+            _initializedLength = index + 1;
         }
     }
 
@@ -262,13 +256,13 @@ public readonly ref struct NativeLeaseWriter<T>
             int destinationIndex = start + index;
             if (destinationIndex < initializedLength)
             {
-                SetValue(
+                _allocation!.SetValue(
                     destinationIndex,
                     source[index]);
                 continue;
             }
 
-            SetInitialValue(
+            _allocation!.SetInitialValue(
                 destinationIndex,
                 source[index]);
             _initializedLength = destinationIndex + 1;
@@ -297,7 +291,7 @@ public readonly ref struct NativeLeaseWriter<T>
 
         for (int index = 0; index < source.Length; index++)
         {
-            SetInitialValue(
+            _allocation!.SetInitialValue(
                 start + index,
                 source[index]);
             _initializedLength = start + index + 1;
@@ -318,7 +312,7 @@ public readonly ref struct NativeLeaseWriter<T>
 
         for (int index = start; index < Length; index++)
         {
-            SetInitialValue(index, value);
+            _allocation!.SetInitialValue(index, value);
             _initializedLength = index + 1;
         }
     }
@@ -357,28 +351,12 @@ public readonly ref struct NativeLeaseWriter<T>
         {
             if (index < initializedLength)
             {
-                SetValue(index, value);
+                _allocation!.SetValue(index, value);
                 continue;
             }
 
-            SetInitialValue(index, value);
+            _allocation!.SetInitialValue(index, value);
             _initializedLength = index + 1;
         }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private T GetValue(int index) =>
-        _allocation!.GetValue<T>(index);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void SetInitialValue(int index, T value)
-    {
-        _allocation!.SetInitialValue(index, value);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void SetValue(int index, T value)
-    {
-        _allocation!.SetValue(index, value);
     }
 }
