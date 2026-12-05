@@ -70,22 +70,23 @@ public sealed class PublishedRegionComparisonTests
             List<double> ratios = [];
             for (int pair = 0; pair < 8; pair++)
             {
-                Dictionary<string, double> region = [];
+                Dictionary<string, double> region = [], best = [];
                 foreach (string variant in pair % 2 == 0 ? variants : [.. variants.Reverse()])
                 {
-                    (bool passed, double regionMilliseconds) = await RunPairMemberAsync(mode, pair, variant, root).ConfigureAwait(true);
+                    (bool passed, double regionTotal, double regionBest) = await RunPairMemberAsync(mode, pair, variant, root).ConfigureAwait(true);
                     candidateFloors &= passed || !string.Equals(variant, "Candidate", StringComparison.Ordinal);
-                    region[variant] = regionMilliseconds;
+                    region[variant] = regionTotal;
+                    best[variant] = regionBest;
                 }
 
-                ratios.Add(region["Candidate"] / region["Published"]);
+                ratios.Add(useMedian ? region["Candidate"] / region["Published"] : best["Candidate"] / best["Published"]);
             }
 
             ratios.Sort();
             double statistic = useMedian
                 ? (ratios[3] + ratios[4]) / 2
                 : Math.Exp(ratios.Average(Math.Log));
-            _output.WriteLine($"{mode}: candidate/published Region time {statistic:F3} ({(useMedian ? "median" : "geometric mean")}), ceiling {ceiling:F2}; ratios {string.Join(' ', ratios.Select(static r => r.ToString("F3", CultureInfo.InvariantCulture)))}");
+            _output.WriteLine($"{mode}: candidate/published Region {(useMedian ? "CPU" : "best-sample CPU")} time {statistic:F3} ({(useMedian ? "median" : "geometric mean")}), ceiling {ceiling:F2}; ratios {string.Join(' ', ratios.Select(static r => r.ToString("F3", CultureInfo.InvariantCulture)))}");
             Assert.True(statistic <= ceiling, $"{mode} candidate/published time ratio {statistic} exceeds {ceiling}.");
         }
 
@@ -117,7 +118,7 @@ public sealed class PublishedRegionComparisonTests
         File.Copy(Path.Combine(worker, "PublishedRegionWorker.csproj.in"), Path.Combine(inputs, "PublishedRegionWorker.csproj"));
     }
 
-    private async Task<(bool Passed, double RegionMilliseconds)> RunPairMemberAsync(string mode, int pair, string variant, string root)
+    private async Task<(bool Passed, double RegionTotal, double RegionBest)> RunPairMemberAsync(string mode, int pair, string variant, string root)
     {
         string name = $"{mode}-{pair}-{variant}";
         string cpuPath = Path.Combine(root, name + ".cpu.json");
@@ -155,8 +156,12 @@ public sealed class PublishedRegionComparisonTests
         Assert.Equal(knob, value.GetProperty("TieredPgo").GetString());
         JsonElement[] pairs = [.. value.GetProperty("Pairs").EnumerateArray()];
         Assert.Equal(8, pairs.Length);
-        List<double> speedups = [];
-        double regionTotal = 0, managedTotal = 0;
+        List<double> speedups = [], clockSpeedups = [];
+        double clockRegion = 0, clockManaged = 0;
+        // Process CPU time, not wall time: on a loaded machine descheduling inflates whichever process loses the CPU. Windows' coarse
+        // process-time ticks cannot resolve a 7 ms sample, so there (unloaded CI runners) wall time is the clock.
+        string clock = OperatingSystem.IsWindows() ? "ElapsedMilliseconds" : "CpuMilliseconds";
+        double regionTotal = 0, managedTotal = 0, regionBest = double.MaxValue;
         for (int index = 0; index < pairs.Length; index++)
         {
             JsonElement sample = pairs[index];
@@ -185,6 +190,12 @@ public sealed class PublishedRegionComparisonTests
             speedups.Add(managedMilliseconds / nativeMilliseconds);
             regionTotal += nativeMilliseconds;
             managedTotal += managedMilliseconds;
+            double managedClock = managed.GetProperty(clock).GetDouble(), nativeClock = native.GetProperty(clock).GetDouble();
+            Assert.True(managedClock > 0 && nativeClock > 0, $"{name} sample {index} measured no {clock}.");
+            clockSpeedups.Add(managedClock / nativeClock);
+            clockRegion += nativeClock;
+            clockManaged += managedClock;
+            regionBest = Math.Min(regionBest, nativeClock);
         }
 
         // The report's arithmetic and verdict are recomputed from its samples, never trusted.
@@ -199,7 +210,10 @@ public sealed class PublishedRegionComparisonTests
         bool passed = median >= 1.10 && (mode is "Default" || aggregate >= 1.10);
         Assert.Equal(passed, value.GetProperty("Passed").GetBoolean());
         Assert.Equal(passed ? 0 : 3, exit);
-        return (passed, regionTotal);
+        // The floor the gate holds the candidate to is the same rule on the load-robust clock; the worker's own wall verdict is only checked above.
+        clockSpeedups.Sort();
+        bool floor = (clockSpeedups[3] + clockSpeedups[4]) / 2 >= 1.10 && (mode is "Default" || clockManaged / clockRegion >= 1.10);
+        return (floor, clockRegion, regionBest);
     }
 
     private static void AssertReported(double expected, JsonElement report, string property)
