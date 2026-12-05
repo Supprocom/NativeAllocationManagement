@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 // A budget commits the bytes its owners asked for, whatever the thread parked before.
@@ -6,7 +8,7 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 // (NativeBuilderReuseTests.ParkedBlocksStayWithinThePerThreadByteCeiling). Each case runs on a
 // fresh thread so only the block parked here can be reused. The depot switch is process-wide.
 [Collection(ProcessCounterGroup.Name)]
-public sealed class BudgetParkedReuseTests
+public sealed unsafe class BudgetParkedReuseTests
 {
     [Theory]
     [InlineData(false)]
@@ -48,11 +50,13 @@ public sealed class BudgetParkedReuseTests
     public void ABudgetedBuilderCommitsItsOwnCapacityAfterALargerBlockWasKept()
     {
         NativeMemoryBudget first = new(4_000_000);
-        using (NativeBuilder<byte> larger = new(first, 1000 * 1024))
+        nint kept;
+        using (NativeArena arena = new(first, 0, NativeMemoryReturn.Reuse))
         {
-            larger.Append(1);
+            kept = (nint)Unsafe.AsPointer(ref arena.ScratchUninitialized<byte>(1000 * 1024).AsSpan()[0]);
         }
 
+        Assert.True(NativeLargeBlocks.HoldsForTest((void*)kept));
         NativeMemoryBudget second = new(2_000_000);
         NativeTransfer<byte>? result;
         using (NativeBuilder<byte> builder = new(second, 1_000_000))
