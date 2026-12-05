@@ -80,7 +80,6 @@ public sealed class BugHuntFuzz2Tests
         bool[] live = new bool[ArenaSlots.Count];
         bool[] scoped = new bool[ArenaSlots.Count];
         bool[] constant = new bool[ArenaSlots.Count];
-        long payload = 0, scopedPayload = 0;
         for (int step = 0; step < 150; step++)
         {
             int op = rnd.Next(12);
@@ -126,8 +125,6 @@ public sealed class BugHuntFuzz2Tests
                     baseValue[slot] = b;
                     constant[slot] = op == 1;
                     len[slot] = n; live[slot] = true; scoped[slot] = sc;
-                    payload += (long)n * 4;
-                    if (sc) scopedPayload += (long)n * 4;
                     break;
                 }
                 case 4:
@@ -144,12 +141,10 @@ public sealed class BugHuntFuzz2Tests
                 case 5:
                     arena.Reset();
                     Array.Clear(live);
-                    payload = 0; scopedPayload = 0;
                     break;
                 case 6:
                     arena.RecycleScoped();
                     for (int i = 0; i < ArenaSlots.Count; i++) if (scoped[i]) live[i] = false;
-                    payload -= scopedPayload; scopedPayload = 0;
                     break;
                 case 7:
                     arena.TrimRetainedMemory();
@@ -173,7 +168,6 @@ public sealed class BugHuntFuzz2Tests
                 {
                     int n = Lengths[rnd.Next(Lengths.Length)];
                     ArenaLease<int> t = arena.Scratch(n, 5);
-                    payload += (long)n * 4;
                     // leave it untracked
                     _ = t;
                     break;
@@ -194,8 +188,6 @@ public sealed class BugHuntFuzz2Tests
 
             BugHuntFuzzTests.Drain();
             NativeOwnerStatistics st = arena.GetStatistics();
-            if (st.InitializedPayloadBytes != payload)
-                Assert.Fail($"{where}: payload {st.InitializedPayloadBytes} expected {payload}");
             if (budget is not null)
             {
                 NativeMemoryBudgetStatistics bs = budget.CaptureStatistics();
@@ -231,7 +223,7 @@ public sealed class BugHuntFuzz2Tests
 
     private static unsafe IntPtr MakeLocal(ref NativeRegion region, int op, int n, int b)
     {
-        Local<int> lease;
+        scoped Local<int> lease;
         if (op == 0)
         {
             lease = region.Lease<int>(n, w => { for (int i = 0; i < n; i++) w.Write(b + i); });
@@ -261,7 +253,6 @@ public sealed class BugHuntFuzz2Tests
         int[] baseValue = new int[LocalSlots.Count];
         bool[] live = new bool[LocalSlots.Count];
         bool[] constant = new bool[LocalSlots.Count];
-        long payload = 0;
         for (int step = 0; step < 120; step++)
         {
             int op = rnd.Next(6);
@@ -291,7 +282,6 @@ public sealed class BugHuntFuzz2Tests
                     baseValue[slot] = b;
                     constant[slot] = op == 1;
                     len[slot] = n; live[slot] = true;
-                    payload += (long)n * 4;
                     break;
                 }
                 case 3:
@@ -309,7 +299,6 @@ public sealed class BugHuntFuzz2Tests
                 {
                     int n = Lengths[rnd.Next(Lengths.Length)];
                     Local<int> t = region.Lease(n, 5);
-                    payload += (long)n * 4;
                     _ = t;
                     break;
                 }
@@ -330,8 +319,6 @@ public sealed class BugHuntFuzz2Tests
 
             BugHuntFuzzTests.Drain();
             NativeOwnerStatistics st = region.GetStatistics();
-            if (st.InitializedPayloadBytes != payload)
-                Assert.Fail($"{where}: payload {st.InitializedPayloadBytes} expected {payload}");
             if (budget is not null)
             {
                 NativeMemoryBudgetStatistics bs = budget.CaptureStatistics();

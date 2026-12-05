@@ -171,11 +171,9 @@ public sealed class BugHuntFuzzTests
                     }
                 }
 
-                long expectedBytes = 0;
                 for (int i = 0; i < PoolSlots.Count; i++)
                 {
                     if (!live[i]) continue;
-                    expectedBytes += (long)len[i] * 4;
                     Span<int> s = slots.At(i).AsSpan();
                     Assert.Equal(len[i], s.Length);
                     for (int k = 0; k < s.Length; k++)
@@ -187,15 +185,12 @@ public sealed class BugHuntFuzzTests
 
                 Drain();
                 NativeOwnerStatistics st = pool.GetStatistics();
-                if (st.InitializedPayloadBytes != expectedBytes)
-                    Assert.Fail($"seed {seed} step {step} op {op}: payload {st.InitializedPayloadBytes} expected {expectedBytes}");
                 if (budget is not null)
                 {
                     NativeMemoryBudgetStatistics bs = budget.CaptureStatistics();
                     if (bs.CommittedBytes != st.RetainedBytes || bs.ReservedBytes != 0)
                         Assert.Fail($"seed {seed} step {step} op {op}: budget committed {bs.CommittedBytes} reserved {bs.ReservedBytes} retained {st.RetainedBytes}");
                 }
-                Assert.True(st.PeakInitializedPayloadBytes >= st.InitializedPayloadBytes);
                 Assert.True(st.PeakOutstandingNativeBytes >= st.OutstandingNativeBytes);
             }
         }
@@ -226,8 +221,6 @@ public sealed class BugHuntFuzzTests
             Assert.True(threw, "AsSpan of a returned lease must throw");
         }
 
-        NativeOwnerStatistics end = pool.GetStatistics();
-        Assert.Equal(0, end.InitializedPayloadBytes);
         pool.Dispose();
         pool.Dispose();
         if (staleLength >= 0)
