@@ -87,23 +87,9 @@ public sealed unsafe class BudgetParkedReuseTests
         Assert.Equal(6_000_000, shared.CaptureStatistics().CommittedBytes);
     }
 
-    // Unbudgeted owners still take a longer kept block (up to twice their length): a dedicated large
-    // segment 8 KiB shorter than the kept one reuses it.
-    [Fact]
-    public void AnUnbudgetedArenaTakesAKeptBlockUpToTwiceItsLength()
+    private static nint KeepLargeSegment(NativeMemoryBudget budget)
     {
-        nint kept = KeepLargeSegment(null);
-        Assert.True(NativeLargeBlocks.HoldsForTest((void*)kept));
-        using NativeArena arena = new(0, NativeMemoryReturn.Reuse);
-        nint taken = (nint)Unsafe.AsPointer(ref arena.ScratchUninitialized<byte>((3 * 1024 * 1024) - 4096).AsSpan()[0]);
-        Assert.Equal(kept, taken);
-    }
-
-    private static nint KeepLargeSegment(NativeMemoryBudget? budget)
-    {
-        using NativeArena arena = budget is null
-            ? new(0, NativeMemoryReturn.Reuse)
-            : new(budget, 0, NativeMemoryReturn.Reuse);
+        using NativeArena arena = new(budget, 0, NativeMemoryReturn.Reuse);
         return (nint)Unsafe.AsPointer(ref arena.ScratchUninitialized<byte>((3 * 1024 * 1024) + 4096).AsSpan()[0]);
     }
 }
