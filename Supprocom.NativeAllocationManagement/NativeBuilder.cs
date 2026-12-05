@@ -12,7 +12,6 @@ public sealed class NativeBuilder<T> : IDisposable
     private const int Completed = 2;
     private const int Disposing = 3;
     private const int Disposed = 4;
-    private const int Finalized = 5;
 
     private int _state;
     private int _writerGate;
@@ -73,7 +72,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -99,7 +97,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -132,14 +129,20 @@ public sealed class NativeBuilder<T> : IDisposable
     }
 
     /// <summary>Gets the initialized element count.</summary>
-    public int Count => ReadState(
-        nameof(Count),
-        readCapacity: false);
+    public int Count => IsIdle
+        ? _count
+        : ReadState(nameof(Count), readCapacity: false);
 
     /// <summary>Gets the current native element capacity.</summary>
-    public int Capacity => ReadState(
-        nameof(Capacity),
-        readCapacity: true);
+    public int Capacity => IsIdle
+        ? _capacity
+        : ReadState(nameof(Capacity), readCapacity: true);
+
+    // An idle active builder reads without the gate; a held gate (a re-entrant
+    // read inside a callback), a lifetime transition or a test hook takes ReadState.
+    private bool IsIdle => _writerGate == 0
+        && _state == Active
+        && !NativeMemoryTestHooks.OperationHooksEnabled;
 
     /// <summary>Reserves total element capacity before production, returning false on budget exhaustion.</summary>
     /// <remarks>
@@ -165,7 +168,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -188,14 +190,13 @@ public sealed class NativeBuilder<T> : IDisposable
         {
             ((T*)_block.Pointer)[count] = value;
             _count = count + 1;
-            GC.KeepAlive(this);
             return;
         }
 
         AppendChecked(value, cancellationToken);
     }
 
-    private void AppendChecked(
+    private unsafe void AppendChecked(
         T value,
         CancellationToken cancellationToken)
     {
@@ -203,8 +204,8 @@ public sealed class NativeBuilder<T> : IDisposable
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            AppendDirect(value, _count);
-            _count++;
+            EnsureCapacity(checked(_count + 1));
+            ((T*)_block.Pointer)[_count++] = value;
             cancellationToken.ThrowIfCancellationRequested();
         }
         catch (Exception failure)
@@ -215,7 +216,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -235,14 +235,13 @@ public sealed class NativeBuilder<T> : IDisposable
             source.CopyTo(destination);
             NativeMemoryAccounting.RecordCopiedRange(source, destination);
             _count = count + source.Length;
-            GC.KeepAlive(this);
             return;
         }
 
         AppendChecked(source, cancellationToken);
     }
 
-    private void AppendChecked(
+    private unsafe void AppendChecked(
         scoped ReadOnlySpan<T> source,
         CancellationToken cancellationToken)
     {
@@ -251,7 +250,10 @@ public sealed class NativeBuilder<T> : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             int required = checked(_count + source.Length);
-            AppendDirect(source, _count, required);
+            EnsureCapacity(required);
+            Span<T> copyTarget = new((T*)_block.Pointer + _count, source.Length);
+            source.CopyTo(copyTarget);
+            NativeMemoryAccounting.RecordCopiedRange(source, copyTarget);
             _count = required;
             cancellationToken.ThrowIfCancellationRequested();
         }
@@ -263,7 +265,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -279,24 +280,10 @@ public sealed class NativeBuilder<T> : IDisposable
         ArgumentOutOfRangeException.ThrowIfNegative(
             maximumAdditionalCount);
         ArgumentNullException.ThrowIfNull(action);
-        EnterOperation(nameof(Write));
-        try
-        {
-            WriteCore(
-                maximumAdditionalCount,
-                action,
-                cancellationToken);
-        }
-        catch (Exception failure)
-        {
-            FailOperation(failure);
-            throw;
-        }
-        finally
-        {
-            ExitOperation();
-            GC.KeepAlive(this);
-        }
+        Write<NativeBuilderWriteAction<T>, NativeBuilderBorrow<T>.DelegateWriteAction>(
+            maximumAdditionalCount,
+            in action,
+            cancellationToken);
     }
 
     /// <summary>Writes one bounded native range with explicit callback state.</summary>
@@ -315,46 +302,11 @@ public sealed class NativeBuilder<T> : IDisposable
         ArgumentOutOfRangeException.ThrowIfNegative(
             maximumAdditionalCount);
         ArgumentNullException.ThrowIfNull(action);
-        EnterOperation(nameof(Write));
-        try
-        {
-            IntPtr address = _block.Pointer;
-            int count = _count;
-            int capacity = _capacity;
-            NativeBuilderBorrow<T> borrow = new(
-                this,
-                ref address,
-                ref count,
-                ref capacity);
-            if (cancellationToken.CanBeCanceled)
-            {
-                borrow.Write(
-                    maximumAdditionalCount,
-                    in state,
-                    action,
-                    cancellationToken);
-            }
-            else
-            {
-                borrow.Write(
-                    maximumAdditionalCount,
-                    in state,
-                    action);
-            }
-
-            ThrowIfBorrowOperationFailed(count);
-            _count = count;
-        }
-        catch (Exception failure)
-        {
-            FailOperation(failure);
-            throw;
-        }
-        finally
-        {
-            ExitOperation();
-            GC.KeepAlive(this);
-        }
+        WriteBorrowed<TState, NativeBuilderBorrow<T>.DelegateStateWriter<TState>>(
+            maximumAdditionalCount,
+            in state,
+            action,
+            cancellationToken);
     }
 
     /// <summary>Writes one bounded native range with a compile-time callback.</summary>
@@ -372,6 +324,21 @@ public sealed class NativeBuilder<T> : IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfNegative(
             maximumAdditionalCount);
+        WriteBorrowed<TState, NativeBuilderBorrow<T>.CompileTimeStateWriter<TState, TAction>>(
+            maximumAdditionalCount,
+            in state,
+            action: null,
+            cancellationToken);
+    }
+
+    private void WriteBorrowed<TState, TInvoker>(
+        int maximumAdditionalCount,
+        scoped in TState state,
+        NativeBuilderWriteStateAction<T, TState>? action,
+        CancellationToken cancellationToken)
+        where TState : allows ref struct
+        where TInvoker : struct, NativeBuilderBorrow<T>.IStateWriter<TState>
+    {
         EnterOperation(nameof(Write));
         try
         {
@@ -385,16 +352,19 @@ public sealed class NativeBuilder<T> : IDisposable
                 ref capacity);
             if (cancellationToken.CanBeCanceled)
             {
-                borrow.Write<TState, TAction>(
+                borrow.WriteStateCore<TState, TInvoker, NativeBuilderBorrow<T>.ObserveCancellation>(
                     maximumAdditionalCount,
                     in state,
+                    action,
                     cancellationToken);
             }
             else
             {
-                borrow.Write<TState, TAction>(
+                borrow.WriteStateCore<TState, TInvoker, NativeBuilderBorrow<T>.IgnoreCancellation>(
                     maximumAdditionalCount,
-                    in state);
+                    in state,
+                    action,
+                    default);
             }
 
             ThrowIfBorrowOperationFailed(count);
@@ -408,7 +378,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -454,7 +423,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -504,7 +472,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             ExitOperation();
-            GC.KeepAlive(this);
         }
     }
 
@@ -535,7 +502,6 @@ public sealed class NativeBuilder<T> : IDisposable
         {
             ExitOperation();
             GC.KeepAlive(second);
-            GC.KeepAlive(this);
             throw;
         }
 
@@ -584,7 +550,6 @@ public sealed class NativeBuilder<T> : IDisposable
             second.ExitOperation();
             ExitOperation();
             GC.KeepAlive(second);
-            GC.KeepAlive(this);
         }
     }
 
@@ -599,8 +564,11 @@ public sealed class NativeBuilder<T> : IDisposable
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            NativeTransfer<T> transfer =
-                CompleteDirect(_count);
+            NativeTransfer<T> transfer = _control.Publish(
+                _block.Value,
+                _count,
+                _capacity);
+            _block.Clear();
             Volatile.Write(ref _state, Completed);
             return transfer;
         }
@@ -630,7 +598,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             Volatile.Write(ref _writerGate, 0);
-            GC.KeepAlive(this);
         }
     }
 
@@ -638,7 +605,7 @@ public sealed class NativeBuilder<T> : IDisposable
     public void Dispose()
     {
         int state = Volatile.Read(ref _state);
-        if (state is Completed or Disposed or Finalized)
+        if (state is Completed or Disposed)
         {
             return;
         }
@@ -659,7 +626,6 @@ public sealed class NativeBuilder<T> : IDisposable
         finally
         {
             Volatile.Write(ref _writerGate, 0);
-            GC.KeepAlive(this);
         }
     }
 
@@ -668,22 +634,11 @@ public sealed class NativeBuilder<T> : IDisposable
         bool readCapacity)
     {
         EnterOperation(operation);
-        try
-        {
-            return readCapacity
-                ? _capacity
-                : _count;
-        }
-        catch (Exception failure)
-        {
-            FailOperation(failure);
-            throw;
-        }
-        finally
-        {
-            ExitOperation();
-            GC.KeepAlive(this);
-        }
+        int value = readCapacity
+            ? _capacity
+            : _count;
+        ExitOperation();
+        return value;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -704,45 +659,6 @@ public sealed class NativeBuilder<T> : IDisposable
         return new Span<T>(
             ((T*)address) + start,
             additionalCount);
-    }
-
-    private void WriteCore(
-        int maximumAdditionalCount,
-        NativeBuilderWriteAction<T> action,
-        CancellationToken cancellationToken)
-    {
-        bool canCancel = cancellationToken.CanBeCanceled;
-        if (canCancel)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-
-        int required = checked(
-            _count + maximumAdditionalCount);
-        Span<T> values = PrepareWriteDirect(
-            _count,
-            required,
-            maximumAdditionalCount);
-        if (canCancel)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-
-        int committedCount = -1;
-        action(new NativeBuilderWriter<T>(
-            values,
-            ref committedCount));
-        if (canCancel)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-        if (committedCount < 0)
-        {
-            throw new InvalidOperationException(
-                "The bounded builder write did not commit an initialized prefix.");
-        }
-
-        _count = checked(_count + committedCount);
     }
 
     private void EnterOperation(string operation)
@@ -897,7 +813,7 @@ public sealed class NativeBuilder<T> : IDisposable
         string operation,
         int state)
     {
-        if (state is Disposed or Finalized)
+        if (state == Disposed)
         {
             throw new ObjectDisposedException(
                 $"NativeBuilder<{typeof(T).Name}>",
@@ -912,45 +828,6 @@ public sealed class NativeBuilder<T> : IDisposable
 
         throw new InvalidOperationException(
             $"NativeBuilder.{operation} cannot run during a lifetime transition.");
-    }
-
-    private unsafe void AppendDirect(T value, int index)
-    {
-        int required = checked(index + 1);
-        EnsureCapacity(required);
-        new Span<T>((void*)_block.Pointer, _capacity)[index] = value;
-    }
-
-    private unsafe void AppendDirect(
-        scoped ReadOnlySpan<T> source,
-        int start,
-        int required)
-    {
-        EnsureCapacity(required);
-        Span<T> copyTarget = new Span<T>((void*)_block.Pointer, _capacity)
-            .Slice(start, source.Length);
-        source.CopyTo(copyTarget);
-        NativeMemoryAccounting.RecordCopiedRange(source, copyTarget);
-    }
-
-    private unsafe Span<T> PrepareWriteDirect(
-        int start,
-        int required,
-        int maximumAdditionalCount)
-    {
-        EnsureCapacity(required);
-        return new Span<T>((void*)_block.Pointer, _capacity)
-            .Slice(start, maximumAdditionalCount);
-    }
-
-    private NativeTransfer<T> CompleteDirect(int length)
-    {
-        NativeTransfer<T> transfer = _control.Publish(
-            _block.Value,
-            length,
-            _capacity);
-        _block.Clear();
-        return transfer;
     }
 
     private void EnsureCapacity(int required)
