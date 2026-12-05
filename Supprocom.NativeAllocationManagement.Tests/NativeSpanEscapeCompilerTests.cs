@@ -66,93 +66,15 @@ public sealed class NativeSpanEscapeCompilerTests
         Assert.True(ids.Length == 0, string.Join(",", ids));
     }
 
-    private static readonly string[] RefSafetyIds = ["CS8352", "CS8347", "CS8168", "CS8156"];
-
-    private static readonly string[] ConstraintIds = ["CS8377", "CS1061"];
-
-    // The extension's in receiver binds the span to the lease variable, so the compiler rejects every escape.
-    // The ids are the ref-safety family; a test pins that family, not the order the compiler reports it in.
-    [Theory]
-    [InlineData("public static Span<int> M() { using ConcurrentPooled<int> lease = Pool.Rent(4, 0); var s = lease.AsSpan(); return s; }")]
-    [InlineData("public static Span<int> M() { using ConcurrentPooled<int> lease = Pool.Rent(4, 0); return lease.AsSpan(); }")]
-    [InlineData("public static void M() { Span<int> outer = default; { using ConcurrentPooled<int> lease = Pool.Rent(4, 0); outer = lease.AsSpan(); } outer[0] = 1; }")]
-    [InlineData("public static void M(out Span<int> o) { using ConcurrentPooled<int> lease = Pool.Rent(4, 0); o = lease.AsSpan(); }")]
-    [InlineData("public static void M(ref Holder h) { using ConcurrentPooled<int> lease = Pool.Rent(4, 0); h.S = lease.AsSpan(); }")]
-    [InlineData("public static Span<int> M() { scoped ConcurrentPooled<int> lease = Pool.Rent(4, 0); var s = lease.AsSpan(); return s; }")]
-    [InlineData("public static Span<int> M() { return Pool.Rent(4, 0).AsSpan(); }")]
-    public void ConcurrentAsSpanEscapeIsACompileError(string member)
-    {
-        string[] ids = ErrorIds(member);
-        Assert.NotEmpty(ids);
-        Assert.All(ids, id => Assert.True(RefSafetyIds.Contains(id, StringComparer.Ordinal), id));
-    }
-
-    [Theory]
-    [InlineData("public static void M() { using ConcurrentPooled<int> lease = Pool.Rent(4, 0); var s = lease.AsSpan(); s[0] = 1; }")]
-    [InlineData("public static void M() { using ConcurrentPooled<int> lease = Pool.Rent(4, 0); scoped Span<int> outer = default; outer = lease.AsSpan(); outer[0] = 1; }")]
-    [InlineData("public static void M() { scoped ConcurrentPooled<int> lease = Pool.Rent(4, 0); var s = lease.AsSpan(); s[0] = 1; lease.Dispose(); }")]
-    [InlineData("public static void M() { using ConcurrentPooled<int> lease = Pool.Rent(4, 0); scoped Span<int> s = lease.AsSpan(); s[0] = 1; }")]
-    [InlineData("public static void M() { Pool.Rent(4, 0).AsSpan()[0] = 1; }")]
-    // The compiler gives the rvalue receiver a method-wide temporary, so storing the span in a local is accepted.
-    [InlineData("public static void M() { var s = Pool.Rent(4, 0).AsSpan(); s[0] = 1; }")]
-    public void ConcurrentAsSpanInMethodUseCompiles(string member)
-    {
-        string[] ids = ErrorIds(member);
-        Assert.True(ids.Length == 0, string.Join(",", ids));
-    }
-
-    // Reference elements are rejected by the unmanaged constraint; the compiler may report the
-    // failed constraint (CS8377) or no applicable member (CS1061), and either is a compile error.
-    [Theory]
-    [InlineData("public static void M(NativeConcurrentPool<string> pool) { using ConcurrentPooled<string> lease = pool.Rent(4, \"a\"); var s = lease.AsSpan(); }")]
-    [InlineData("public static void M(NativeConcurrentPool<WithReference> pool) { using ConcurrentPooled<WithReference> lease = pool.Rent(4, default(WithReference)); var s = lease.AsSpan(); }")]
-    [InlineData("public static void M<T>(NativeConcurrentPool<T> pool) { using ConcurrentPooled<T> lease = pool.Rent(4, default(T)!); var s = lease.AsSpan(); }")]
-    public void ConcurrentAsSpanOfReferenceElementsIsACompileError(string member)
-    {
-        string[] ids = ErrorIds(member);
-        Assert.NotEmpty(ids);
-        Assert.All(ids, id => Assert.True(ConstraintIds.Contains(id, StringComparer.Ordinal), id));
-    }
-
-    // The scope and its leases are bound to the scope variable: a lease cannot be returned, stored in an
-    // outer ref struct or assigned to an out parameter, and the scope cannot be captured by a lambda.
-    [Theory]
-    [InlineData("public static ConcurrentPooled<int> M() { using NativeConcurrentScope<int> scope = Pool.BeginScope(); ConcurrentPooled<int> lease = scope.Lease(4, static w => w.Fill(0)); return lease; }", "CS8352,CS8347,CS8168")]
-    [InlineData("public static ConcurrentPooled<int> M() { using NativeConcurrentScope<int> scope = Pool.BeginScope(); return scope.Lease(4, static w => w.Fill(0)); }", "CS8352,CS8347,CS8168")]
-    [InlineData("public static Span<int> M() { using NativeConcurrentScope<int> scope = Pool.BeginScope(); ConcurrentPooled<int> lease = scope.Lease(4, static w => w.Fill(0)); var s = lease.AsSpan(); return s; }", "CS8352,CS8347,CS8168")]
-    [InlineData("public static void M(out ConcurrentPooled<int> o) { using NativeConcurrentScope<int> scope = Pool.BeginScope(); o = scope.Lease(4, static w => w.Fill(0)); }", "CS8352,CS8347,CS8168")]
-    [InlineData("public static void M() { ConcurrentPooled<int> outer = default; { using NativeConcurrentScope<int> scope = Pool.BeginScope(); outer = scope.Lease(4, static w => w.Fill(0)); } _ = outer.Length; }", "CS8352,CS8347,CS8168")]
-    [InlineData("public static void M() { Span<int> outer = default; { using NativeConcurrentScope<int> scope = Pool.BeginScope(); ConcurrentPooled<int> lease = scope.Lease(4, static w => w.Fill(0)); outer = lease.AsSpan(); } outer[0] = 1; }", "CS8352,CS8347,CS8168")]
-    [InlineData("public static void M(ref Holder h) { using NativeConcurrentScope<int> scope = Pool.BeginScope(); ConcurrentPooled<int> lease = scope.Lease(4, static w => w.Fill(0)); h.S = lease.AsSpan(); }", "CS8352,CS8347,CS8168")]
-    [InlineData("public static void M() { using NativeConcurrentScope<int> scope = Pool.BeginScope(); Action a = () => scope.Dispose(); a(); }", "CS8175")]
-    public void ConcurrentScopeEscapeIsACompileError(string member, string allowedIds)
-    {
-        string[] ids = ErrorIds(member);
-        Assert.NotEmpty(ids);
-        Assert.All(ids, id => Assert.True(allowedIds.Split(',').Contains(id, StringComparer.Ordinal), id));
-    }
-
-    [Theory]
-    [InlineData("public static void M() { using NativeConcurrentScope<int> scope = Pool.BeginScope(); ConcurrentPooled<int> lease = scope.Lease(4, static w => w.Fill(0)); var s = lease.AsSpan(); s[0] = 1; }")]
-    [InlineData("public static void M() { using NativeConcurrentScope<int> scope = Pool.BeginScope(); ConcurrentPooled<int> first = scope.Lease(4, static w => w.Fill(0)); ConcurrentPooled<int> second = scope.Lease(4, static w => w.Fill(1)); first.Clear(); second.Clear(); }")]
-    [InlineData("public static void M() { using (NativeConcurrentScope<int> scope = Pool.BeginScope()) { ConcurrentPooled<int> lease = scope.Lease(4, static w => w.Fill(0)); lease.Dispose(); } }")]
-    public void ConcurrentScopeUseCompiles(string member)
-    {
-        string[] ids = ErrorIds(member);
-        Assert.True(ids.Length == 0, string.Join(",", ids));
-    }
-
     private static string[] ErrorIds(string member) =>
         [.. AnalyzerContractTests.Compile(
             $$"""
             using System;
             using Supprocom.NativeAllocationManagement;
             public ref struct Holder { public Span<int> S; }
-            public struct WithReference { public string Text; }
             public static class Sample
             {
                 private static readonly NativePreparedPool<int> Prepared = new(new NativePoolPreparation(2, 16, 2), null);
-                private static readonly NativeConcurrentPool<int> Pool = new();
                 private static int Take(Span<int> s) => s.Length;
                 private static int TakeScoped(scoped Span<int> s) => s.Length;
                 private static Span<int> ByIn(in Pooled<int> p) => p.AsSpan();

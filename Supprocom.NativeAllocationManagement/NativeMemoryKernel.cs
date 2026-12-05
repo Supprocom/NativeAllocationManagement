@@ -506,20 +506,6 @@ internal static class NativeMemoryTestHooks
     internal static void BeforeScopedCursorWrite() =>
         Volatile.Read(ref _beforeScopedCursorWrite)?.Invoke();
 
-    // Runs as a slow filled rent returns its published lease: a test releases
-    // the pool there and checks that the rent writes nothing afterwards.
-    private static Action? _afterSlowFilledRent;
-
-    internal static void SetAfterSlowFilledRent(Action? callback) =>
-        Volatile.Write(ref _afterSlowFilledRent, callback);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static NativePoolLease AfterSlowFilledRent(NativePoolLease lease)
-    {
-        Volatile.Read(ref _afterSlowFilledRent)?.Invoke();
-        return lease;
-    }
-
     // Set when a test arms any fault or hook and cleared only by Reset, so the
     // reuse caches check one flag while no test injects anything.
     private static int _faultsArmed;
@@ -543,7 +529,6 @@ internal static class NativeMemoryTestHooks
         Volatile.Write(ref _operationEnteredWithAllocation, null);
         Volatile.Write(ref _operationEnteredWithGenerationOwner, null);
         Volatile.Write(ref _beforeScopedCursorWrite, null);
-        Volatile.Write(ref _afterSlowFilledRent, null);
         Volatile.Write(ref _operationHooksEnabled, 0);
         Volatile.Write(ref _faultsArmed, 0);
     }
@@ -1558,11 +1543,6 @@ internal sealed class NativeAllocation
 
     internal int InitializedLength { get; set; }
 
-    // The memory manager of the lease this record last served through
-    // ConcurrentPooled.AsMemory; it decides whether a return waits for pins.
-    // Null for a record no lease asked memory of.
-    internal INativeLeaseMemory? LeaseMemory;
-
     // The thread cache that holds this record, free or leased; see NativePoolThreadCache.
     internal NativePoolThreadCache? CacheOwner;
 
@@ -1571,11 +1551,6 @@ internal sealed class NativeAllocation
     // A pool-wide call does not count a lease whose thread ended: it is
     // unreachable, so refusing for it would refuse forever.
     internal WeakReference<Thread>? OwnerThread;
-
-    // True while a pool.Process rental that went through a real lease runs its callback.
-    // Like the cached one-shot it is no lease out: a pool-wide call does not count it.
-    // Written by the renting thread, read under the owner gate by another: volatile.
-    internal volatile bool OneShot;
 
     // The record's index in its cache's leased set or transfer list.
     internal int CacheSlot;
@@ -1612,36 +1587,6 @@ internal sealed class NativeAllocation
         StorageBytes = storageBytes;
         Lifecycle = lifecycle;
         NativeOperationAdmission.Reset(ref _operationAdmission);
-        InitializedLength = 0;
-        Volatile.Write(ref _id, id);
-    }
-
-    // ResetCached for a record taken from its cache's free list (TakeFree), which
-    // skips two stores the other sources need:
-    // - The zero first written to _id hides a half-reset record from a reader on
-    //   another thread. Id is read by the owner's own handle checks (this
-    //   thread, in order), by a fold (after the owner left its window), by the
-    //   transferable-lease checks (TryEnterTransferOperation,
-    //   TryEnterCachedTransferOperation) and by IsDirectHandleActive. The last
-    //   lease of a free record was an ordinary one (a record that was
-    //   transferable gets a fresh id through ResetCached before it joins the
-    //   free list), so only this thread held that id; ids are never reused, so
-    //   a stale transfer's id matches neither the old id nor the new one.
-    // - The admission reset: a record joins the free list through a return that
-    //   checked HasNoOwnerOperations (TryReturnCachedLease,
-    //   ExitCachedOperationAndReturn) or an aborted initializer, which no
-    //   operation can enter; afterwards an owner operation needs Lifecycle
-    //   Active and a matching id, so the count is still zero. A stale copy on
-    //   another thread racing a return and a rent between its two checks is the
-    //   contrived case Reset's comment already accepts.
-    // StorageBytes stays: returns, folds and transfers read it, and a free
-    // record's length need not equal the new one.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void ResetFree(long id, int length, nuint storageBytes, NativeAllocationLifecycle lifecycle)
-    {
-        Length = length;
-        StorageBytes = storageBytes;
-        Lifecycle = lifecycle;
         InitializedLength = 0;
         Volatile.Write(ref _id, id);
     }
@@ -3545,14 +3490,6 @@ internal sealed partial class NativeOwnerKernel
     };
     private const nuint DefaultBumpSegmentBytes = 4096;
     private readonly Lock _gate = new();
-
-    // A pool has at most one open scope: its scoped records share one cleanup set per
-    // generation, so a second scope's recycle would end the first scope's leases.
-    // Read and written under _gate.
-    private bool _scopeOpen;
-
-    // The thread that opened the open scope, so a pool-wide call can tell it ended.
-    private WeakReference<Thread>? _scopeOwner;
     private readonly NativeOwnerKind _kind;
     private readonly string _ownerKind;
     private NativeMemoryBudget? _budget;
@@ -3566,9 +3503,6 @@ internal sealed partial class NativeOwnerKernel
     // Thread caches by stack block; see FindOwnCache. Only a pool whose leases
     // use thread caches, or an arena whose threads use lanes, has one.
     private readonly NativePoolThreadCache?[]? _cacheByBlock;
-
-    // The table a pool keeps its own reference to; see FindOwnCache.
-    internal NativePoolThreadCache?[]? CacheByBlock => _cacheByBlock;
     private long _generation;
     private long _nextAllocationId;
     private long _nextSegmentOrdinal;
@@ -4523,7 +4457,7 @@ internal sealed partial class NativeOwnerKernel
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         lock (_gate)
         {
-            NativeGeneration generation = EnsureActiveLocked(scoped ? "Lease" : "Rent");
+            NativeGeneration generation = EnsureActiveLocked(scoped ? "LeaseScoped" : "Rent");
             if (_kind != NativeOwnerKind.Pool)
             {
                 throw CreateStateException("Rent", "This owner does not expose typed pool leases.", 0);
@@ -4808,53 +4742,6 @@ internal sealed partial class NativeOwnerKernel
             scoped,
             containsReferences,
             initializer);
-    }
-
-    // The creating thread's range filled with one value, or left unwritten,
-    // without an initializer callback.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal unsafe NativeArenaAllocation LeaseArenaBumpFilled<T>(
-        int length,
-        int elementSize,
-        nuint alignment,
-        T value,
-        bool fill)
-        where T : unmanaged
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
-        nuint byteLength = CalculateArenaByteLength(
-            length,
-            elementSize);
-        NativeGeneration generation = BeginArenaBumpReservation(
-            "Scratch");
-        NativeArenaAllocation allocation =
-            ReserveArenaBumpRangeSafe(
-                generation,
-                length,
-                byteLength,
-                alignment);
-        try
-        {
-            if (fill)
-            {
-                new Span<T>((void*)allocation.Pointer, length).Fill(value);
-            }
-
-            RecordInitialization(generation, checked((long)byteLength), scoped: false);
-        }
-        catch
-        {
-            RollBackArenaBumpReservation(
-                generation,
-                allocation);
-            throw;
-        }
-        finally
-        {
-            FinishArenaBumpInitialization();
-        }
-
-        return allocation;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -9034,40 +8921,6 @@ internal sealed partial class NativeOwnerKernel
         }
     }
 
-    internal void BeginScope()
-    {
-        lock (_gate)
-        {
-            NativeGeneration generation = EnsureActiveLocked("BeginScope");
-            RecycleEndedScopeLocked();
-            if (_scopeOpen)
-            {
-                throw CreateInUseException(
-                    "BeginScope",
-                    generation.Number,
-                    0,
-                    0,
-                    "Another scope of this pool is still open; dispose it first. No scope was started.");
-            }
-
-            _scopeOpen = true;
-            _scopeOwner = NativeThreadState.Current.ThreadReference;
-        }
-    }
-
-    // A scope whose thread ended can never be disposed: recycle it, as its using would have.
-    // Cold path (pool-wide calls and BeginScope). The gate is reentrant.
-    private void RecycleEndedScopeLocked()
-    {
-        if (_scopeOpen && ThreadEnded(_scopeOwner!))
-        {
-            RecycleScoped();
-        }
-    }
-
-    private static bool ThreadEnded(WeakReference<Thread> owner) =>
-        !(owner.TryGetTarget(out Thread? thread) && thread.IsAlive);
-
     internal void RecycleScoped()
     {
         lock (_gate)
@@ -9078,19 +8931,15 @@ internal sealed partial class NativeOwnerKernel
                 && !generation.FastArenaScopedActive
                 && generation.ScopedTouchedSegments.Count == 0)
             {
-                _scopeOpen = false;
                 return;
             }
 
             BeginArenaFastBoundary();
             // A pool scope's leases are ref structs on the scope's thread, which is here: no other
             // thread's operation, return or initialization reaches its records, so its end neither
-            // waits for them nor closes the generation to them. Only a Memory<T> pin can (AsMemory
-            // of a scoped lease); a pin taken while the end runs races the caller's own scope end.
+            // waits for them nor closes the generation to them.
             bool pool = _kind == NativeOwnerKind.Pool;
-            int activeOperations = pool
-                ? CountPinnedScopedRecords(generation)
-                : generation.CloseOperationAdmission();
+            int activeOperations = pool ? 0 : generation.CloseOperationAdmission();
             try
             {
                 if (activeOperations != 0
@@ -9180,7 +9029,6 @@ internal sealed partial class NativeOwnerKernel
                 generation.ScopedTouchedSegments.Clear();
                 generation.ScopeEpoch = nextScopeEpoch;
                 ResetBumpTraversal(generation);
-                _scopeOpen = false;
             }
             finally
             {
@@ -9192,17 +9040,6 @@ internal sealed partial class NativeOwnerKernel
                 EndArenaFastBoundary();
             }
         }
-    }
-
-    private static int CountPinnedScopedRecords(NativeGeneration generation)
-    {
-        int pinned = 0;
-        foreach (ref readonly NativeAllocation allocation in CollectionsMarshal.AsSpan(generation.ScopedCleanupPending))
-        {
-            pinned += allocation.LeaseMemory is { IsPinned: true } memory && memory.AllocationId == allocation.Id ? 1 : 0;
-        }
-
-        return pinned;
     }
 
     private static void RecordArenaScopedReclaimedRanges(
@@ -11605,7 +11442,7 @@ internal sealed partial class NativeOwnerKernel
             ownerWideBusyGenerationCount: activity.BusyGenerationCount);
     }
 
-    // A pool-wide call refuses while a lease or a scope is out. Called under _gate right after
+    // A pool-wide call refuses while a lease is out. Called under _gate right after
     // RevokeThreadCachesLocked, which folded every thread cache's leased records into
     // generation.Allocations: a lease rented before this call is in the table, one rented after
     // it waits for the gate. Cold path: it runs only on a pool-wide call.
@@ -11616,62 +11453,39 @@ internal sealed partial class NativeOwnerKernel
             return;
         }
 
-        RecycleEndedScopeLocked();
-        string prefix;
-        if (_scopeOpen)
+        int leases = CountLeasesOutLocked(generation);
+        if (leases == 0)
         {
-            prefix = "A scope of this pool is still open; dispose it first. ";
+            return;
         }
-        else
-        {
-            int leases = CountLeasesOutLocked(generation);
-            if (leases == 0)
-            {
-                return;
-            }
 
-            prefix = leases == 1
-                ? "1 lease is still out; dispose it first. "
-                : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{leases} leases are still out; dispose them first. ");
-        }
+        string prefix = leases == 1
+            ? "1 lease is still out; dispose it first. "
+            : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{leases} leases are still out; dispose them first. ");
 
         throw ownerWide
             ? CreateOwnerWideInUseException(operation, prefix + tail)
             : CreateInUseException(operation, generation.Number, 0, 0, prefix + tail);
     }
 
+    private static bool ThreadEnded(WeakReference<Thread> owner) =>
+        !(owner.TryGetTarget(out Thread? thread) && thread.IsAlive);
+
     // Records in Allocations, less records of an ended scope (RecycleScoped leaves them in the table
-    // with an older ScopeEpoch; IsCurrentAllocation drops them), less leases whose thread ended, less one-shot pool.Process
-    // rentals (cached ones rent no handle: the generation counts their operation and no record
-    // does; uncached ones are records marked OneShot).
+    // with an older ScopeEpoch; IsCurrentAllocation drops them), less leases whose thread ended.
     private static int CountLeasesOutLocked(NativeGeneration generation)
     {
         int leases = generation.Allocations.Count;
-        int recordOperations = 0;
-        int oneShotCandidates = 0;
         foreach (NativeAllocation record in generation.Allocations)
         {
-            recordOperations += record.ActiveOperations;
-            // A cached one-shot's record still names its thread (the fold clears OwnerThread on a
-            // transferable record), is not entered and serves no Memory<T>.
             if ((record.IsScoped && record.ScopeEpoch != generation.ScopeEpoch)
-                || record.OneShot
                 || (record.OwnerThread is { } owner && ThreadEnded(owner)))
             {
                 leases--;
             }
-            else if (record.OwnerThread is not null
-                && record.ActiveOperations == 0
-                && record.LeaseMemory?.AllocationId != record.Id)
-            {
-                oneShotCandidates++;
-            }
         }
 
-        // The generation also counts transfer borrows and Memory<T> pins without a record count.
-        // Each belongs to a record that is no candidate and stays counted, so a lease out never
-        // brings the count to zero.
-        return leases - Math.Min(oneShotCandidates, Math.Max(0, generation.ActiveOperations - recordOperations));
+        return leases;
     }
 
     private void EnsureOwnerWideIdleLocked(string operation, string reason)

@@ -74,12 +74,9 @@ public sealed class MechanismRegressionTests
         NativeConcurrentArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         try
         {
-            using (NativeConcurrentScope<string> scope = pool.BeginScope())
-            {
-                ConcurrentPooled<string> pooled = scope.Lease(1, static writer => writer.Fill(default!));
-                pooled.Access(__namIndexedView => __namIndexedView[0] = "pool scoped");
-            }
-
+            scoped ConcurrentPooled<string> pooled = pool.LeaseScoped(1, static writer => writer.Fill(default!));
+            pooled.Access(__namIndexedView => __namIndexedView[0] = "pool scoped");
+            pool.RecycleScoped();
             Assert.Equal(0, pool.CurrentReferenceRootCountForTest);
             ConcurrentPooled<string> pooledReuse = pool.Rent(1, static writer => writer.Fill(default!));
             Assert.Null(pooledReuse.Read(__namIndexedView => __namIndexedView[0]));
@@ -106,22 +103,21 @@ public sealed class MechanismRegressionTests
         NativeConcurrentPool<int> pool = new(preLease: 4, returnMemoryOnDispose: NativeMemoryReturn.Free);
         try
         {
-            NativeConcurrentScope<int> scope = pool.BeginScope();
-            ConcurrentPooled<int> staleFirst = scope.Lease(4, static writer => writer.Fill(default!));
-            ConcurrentPooled<int> staleSecond = scope.Lease(4, static writer => writer.Fill(default!));
+            ConcurrentPooled<int> staleFirst = pool.LeaseScoped(4, static writer => writer.Fill(default!));
+            ConcurrentPooled<int> staleSecond = pool.LeaseScoped(4, static writer => writer.Fill(default!));
             staleFirst.Access(__namIndexedView => __namIndexedView[0] = 17);
             staleSecond.Access(__namIndexedView => __namIndexedView[0] = 23);
             long[] ordinalsBeforeRecycle = pool.CurrentSegmentOrdinalsForTest;
 
             Assert.Equal(2, pool.CurrentAllocationRecordCountForTest);
-            scope.Dispose();
+            pool.RecycleScoped();
             Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
             Assert.Equal(0, pool.CurrentReferenceRootCountForTest);
 
             try
             {
                 _ = staleFirst.Read(__namIndexedView => __namIndexedView[0]);
-                Assert.Fail("A scoped handle must be stale after its scope is disposed.");
+                Assert.Fail("A scoped handle must be stale after RecycleScoped.");
             }
             catch (NativeAllocationException)
             {
@@ -193,46 +189,6 @@ public sealed class MechanismRegressionTests
     }
 
     [Fact]
-    public async Task QuarantineReservationFailureLeavesTheActiveGenerationUntouched()
-    {
-        NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using ManualResetEventSlim entered = new();
-        using ManualResetEventSlim allowCallback = new();
-
-        try
-        {
-            Task<int> worker = Task.Run(() => pool.Process(
-                1,
-                91,
-                0,
-                (span, _) =>
-                {
-                    entered.Set();
-                    allowCallback.Wait(TimeSpan.FromSeconds(10));
-                    return span[0];
-                }));
-
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
-            NativeMemoryTestHooks.FailNextQuarantineReservation();
-            Assert.Throws<InvalidOperationException>(() => pool.ReleaseLeasesToGarbageCollector());
-            Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
-
-            allowCallback.Set();
-            Assert.Equal(91, await worker.ConfigureAwait(true));
-            Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
-            pool.ReleaseLeasesToGarbageCollector();
-            Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
-        }
-        finally
-        {
-            allowCallback.Set();
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
-        }
-    }
-
-    [Fact]
     public void NativeReferenceSlotOffsetsValidateInNuintBeforeMutation()
     {
         int slotCount = checked(int.MaxValue / IntPtr.Size + 2);
@@ -252,28 +208,18 @@ public sealed class MechanismRegressionTests
         NativeConcurrentPool<string> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         try
         {
-            NativeConcurrentScope<string> scope = pool.BeginScope();
-            ConcurrentPooled<string> lease = scope.Lease(1, static writer => writer.Fill(default!));
+            scoped ConcurrentPooled<string> lease = pool.LeaseScoped(1, static writer => writer.Fill(default!));
             lease.Access(__namIndexedView => __namIndexedView[0] = "before epoch overflow");
             pool.SetScopeEpochForTest(long.MaxValue);
 
-            // A ref struct scope cannot be captured by Assert.Throws.
-            try
-            {
-                scope.Dispose();
-                Assert.Fail("The scope epoch overflow must be refused.");
-            }
-            catch (OverflowException)
-            {
-            }
-
+            Assert.Throws<OverflowException>(() => pool.RecycleScoped());
             Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
             Assert.Equal(long.MaxValue, pool.CurrentScopeEpochForTest);
             Assert.Equal(1, pool.CurrentReferenceRootCountForTest);
             Assert.Equal("before epoch overflow", lease.Read(__namIndexedView => __namIndexedView[0]));
 
             pool.SetScopeEpochForTest(0);
-            scope.Dispose();
+            pool.RecycleScoped();
             Assert.Equal(0, pool.CurrentReferenceRootCountForTest);
         }
         finally
@@ -392,22 +338,13 @@ public sealed class MechanismRegressionTests
             // No lease record is left to clear, so the return has no commit boundary to fail.
             returnPool.ReturnMemoryToNativeMemory();
 
-            NativeConcurrentScope<int> scope = scopedPool.BeginScope();
-            ConcurrentPooled<int> scoped = scope.Lease(1, static writer => writer.Fill(default!));
+            scoped ConcurrentPooled<int> scoped = scopedPool.LeaseScoped(1, static writer => writer.Fill(default!));
             scoped.Access(__namIndexedView => __namIndexedView[0] = 73);
             NativeMemoryTestHooks.FailAtCommitBoundary(1);
-            try
-            {
-                scope.Dispose();
-                Assert.Fail("The commit boundary failure must be reported.");
-            }
-            catch (InvalidOperationException)
-            {
-            }
-
+            Assert.Throws<InvalidOperationException>(() => scopedPool.RecycleScoped());
             Assert.Equal(NativeOwnerLifecycle.Active, scopedPool.CurrentLifecycle);
             Assert.Equal(73, scoped.Read(__namIndexedView => __namIndexedView[0]));
-            scope.Dispose();
+            scopedPool.RecycleScoped();
         }
         finally
         {
@@ -514,56 +451,6 @@ public sealed class MechanismRegressionTests
     }
 
     [Fact]
-    public async Task TolerantMemoryReturnDefersDetachedSegmentFreeUntilTheGenerationOwnerFinalizes()
-    {
-        NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(preLease: 1, returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using ManualResetEventSlim entered = new();
-        using ManualResetEventSlim allowCallback = new();
-        NativeGenerationOwner? retainedOwner = null;
-        NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner((_, owner) =>
-        {
-            retainedOwner ??= owner;
-        });
-
-        try
-        {
-            Task worker = Task.Run(() => pool.Process(
-                1,
-                0,
-                0,
-                (_, _) =>
-                {
-                    entered.Set();
-                    allowCallback.Wait(TimeSpan.FromSeconds(10));
-                    return 0;
-                }));
-
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
-            Assert.NotNull(retainedOwner);
-            pool.ReturnMemoryToGarbageCollector();
-            long freeAfterReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
-            allowCallback.Set();
-            await worker.ConfigureAwait(true);
-            Assert.Equal(freeAfterReturn, NativeMemoryTestHooks.Snapshot().FreeCount);
-
-            WeakReference weakOwner = ReleaseStrongOwner(ref retainedOwner);
-            NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner(null);
-            ForceFinalization(weakOwner);
-            Assert.False(weakOwner.IsAlive);
-            Assert.True(NativeMemoryTestHooks.Snapshot().FreeCount > freeAfterReturn);
-            pool.Dispose();
-        }
-        finally
-        {
-            allowCallback.Set();
-            retainedOwner = null;
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
-        }
-    }
-
-    [Fact]
     public async Task RetiredArenaRejoinRestoresPhysicalOrderAndTheScopedTraversalFrontier()
     {
         NativeMemoryTestHooks.Reset();
@@ -603,336 +490,6 @@ public sealed class MechanismRegressionTests
             allowCallback.Set();
             NativeMemoryTestHooks.Reset();
             arena.Dispose();
-        }
-    }
-
-    [Fact]
-    public async Task RetiredPoolRejoinPreservesReversePhysicalTrimOrder()
-    {
-        NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(preLease: 1, returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using ManualResetEventSlim entered = new();
-        using ManualResetEventSlim allowCallback = new();
-
-        try
-        {
-            Task worker = Task.Run(() => pool.Process(
-                1,
-                0,
-                0,
-                (_, _) =>
-                {
-                    entered.Set();
-                    allowCallback.Wait(TimeSpan.FromSeconds(10));
-                    return 0;
-                }));
-
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
-            pool.Rent(2, static writer => writer.Fill(default!)).Dispose();
-            pool.ReleaseLeasesToGarbageCollector();
-            allowCallback.Set();
-            await worker.ConfigureAwait(true);
-
-            Assert.Equal([1L, 2L], pool.CurrentSegmentOrdinalsForTest);
-            Assert.Equal(NativeAlignedAllocation.GetBackingByteLength(2 * sizeof(int)), pool.TrimRetainedMemoryByBytes(1));
-            Assert.Equal([1L], pool.CurrentSegmentOrdinalsForTest);
-            Assert.Equal(NativeAlignedAllocation.GetBackingByteLength(sizeof(int)), pool.TrimRetainedMemory());
-        }
-        finally
-        {
-            allowCallback.Set();
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
-        }
-    }
-
-    [Fact]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures arbitrary callback or worker failures for lifecycle assertions.")]
-    public async Task RetiredDrainClearFailureQuarantinesStorageInsteadOfReusingIt()
-    {
-        NativeMemoryTestHooks.Reset();
-        Assert.Null(typeof(NativeOwnerKernel).Assembly.GetType("Supprocom.NativeAllocationManagement.NativeQuarantinedSegment"));
-        NativeConcurrentPool<int> pool = new(preLease: 1, returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using ManualResetEventSlim entered = new();
-        using ManualResetEventSlim allowCallback = new();
-
-        try
-        {
-            Task<Exception?> worker = Task.Run(() => HoldBusyLease(pool, 1, 0, allowCallback, entered));
-
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
-            pool.ReleaseLeasesToGarbageCollector();
-            NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-            NativeOwnerDiagnosticSnapshot retiring = pool.CaptureDiagnosticSnapshot();
-            Assert.Equal(1, retiring.RetiredGenerationCount);
-            Assert.Equal(1, retiring.RetiredSegmentCount);
-            Assert.True(retiring.RetiredBytes > 0);
-            Assert.Equal(0, retiring.QuarantinedGenerationCount);
-            allowCallback.Set();
-            NativeAllocationQuarantinedException failure = Assert.IsType<NativeAllocationQuarantinedException>(await worker.ConfigureAwait(true));
-            Assert.Equal("clear", failure.Boundary);
-            Assert.Equal(1, failure.SegmentOrdinal);
-            Assert.Equal(1, pool.QuarantinedSegmentCountForTest);
-            Assert.Equal(1, pool.QuarantinedGenerationCountForTest);
-            NativeOwnerDiagnosticSnapshot quarantined = pool.CaptureDiagnosticSnapshot();
-            Assert.Equal(0, quarantined.RetiredGenerationCount);
-            Assert.Equal(1, quarantined.RetiredSegmentCount);
-            Assert.True(quarantined.RetiredBytes > 0);
-            Assert.Equal(1, quarantined.QuarantinedGenerationCount);
-            Assert.Equal(1, quarantined.QuarantinedSegmentCount);
-            Assert.False(quarantined.CurrentGenerationQuarantined);
-            Assert.Empty(pool.CurrentSegmentOrdinalsForTest);
-            long freeBeforeFreshRent = NativeMemoryTestHooks.Snapshot().FreeCount;
-
-            ConcurrentPooled<int> fresh = pool.Rent(1, static writer => writer.Fill(default!));
-            Assert.Equal([2L], pool.CurrentSegmentOrdinalsForTest);
-            fresh.Access(__namIndexedView => __namIndexedView[0] = 9);
-            fresh.Dispose();
-            Assert.Equal(freeBeforeFreshRent, NativeMemoryTestHooks.Snapshot().FreeCount);
-        }
-        finally
-        {
-            allowCallback.Set();
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
-        }
-    }
-
-    [Fact]
-    public async Task RetiredDrainQuarantinesTheWholeGenerationWithMultipleBusySegments()
-    {
-        NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using ManualResetEventSlim firstEntered = new();
-        using ManualResetEventSlim secondEntered = new();
-        using ManualResetEventSlim allowCallback = new();
-
-        try
-        {
-            Task<Exception?> firstWorker = Task.Run(() =>
-                HoldBusyLease(pool, 1, 12, allowCallback, firstEntered));
-            Task<Exception?> secondWorker = Task.Run(() =>
-                HoldBusyLease(pool, 2, 34, allowCallback, secondEntered));
-
-            Assert.True(firstEntered.Wait(TimeSpan.FromSeconds(10)));
-            Assert.True(secondEntered.Wait(TimeSpan.FromSeconds(10)));
-            pool.ReleaseLeasesToGarbageCollector();
-            NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-            allowCallback.Set();
-            Exception? firstFailure = await firstWorker.ConfigureAwait(true);
-            Exception? secondFailure = await secondWorker.ConfigureAwait(true);
-            NativeAllocationQuarantinedException failure =
-                Assert.IsType<NativeAllocationQuarantinedException>(firstFailure ?? secondFailure);
-            Assert.Equal("clear", failure.Boundary);
-            Assert.Equal(2, pool.QuarantinedSegmentCountForTest);
-            Assert.Equal(1, pool.QuarantinedGenerationCountForTest);
-            Assert.Empty(pool.CurrentSegmentOrdinalsForTest);
-
-            ConcurrentPooled<int> fresh = pool.Rent(1, static writer => writer.Fill(default!));
-            Assert.Equal([3L], pool.CurrentSegmentOrdinalsForTest);
-            fresh.Dispose();
-        }
-        finally
-        {
-            allowCallback.Set();
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
-        }
-    }
-
-    [Fact]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures arbitrary callback or worker failures for lifecycle assertions.")]
-    public async Task RetiredDrainTransferFailureQuarantinesTheTransferredSegment()
-    {
-        NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(preLease: 1, returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using ManualResetEventSlim entered = new();
-        using ManualResetEventSlim allowCallback = new();
-
-        try
-        {
-            Task<Exception?> worker = Task.Run(() => HoldBusyLease(pool, 1, 0, allowCallback, entered));
-
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
-            pool.ReleaseLeasesToGarbageCollector();
-            NativeMemoryTestHooks.FailAfterCommitBoundary(2);
-            allowCallback.Set();
-            NativeAllocationQuarantinedException failure = Assert.IsType<NativeAllocationQuarantinedException>(await worker.ConfigureAwait(true));
-            Assert.Equal("slab transfer", failure.Boundary);
-            Assert.Equal(1, failure.SegmentOrdinal);
-            Assert.Equal(1, pool.QuarantinedSegmentCountForTest);
-            Assert.Equal(1, pool.QuarantinedGenerationCountForTest);
-            Assert.Empty(pool.CurrentSegmentOrdinalsForTest);
-
-            ConcurrentPooled<int> fresh = pool.Rent(1, static writer => writer.Fill(default!));
-            Assert.Equal([2L], pool.CurrentSegmentOrdinalsForTest);
-            fresh.Dispose();
-        }
-        finally
-        {
-            allowCallback.Set();
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
-        }
-    }
-
-    [Fact]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures arbitrary callback or worker failures for lifecycle assertions.")]
-    public async Task PoolCumulativeRetiredReservationsHandleOldGenerationDrainAndMixedOrder()
-    {
-        const int generationCount = 6;
-        NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        ManualResetEventSlim[] allows = new ManualResetEventSlim[generationCount];
-        ManualResetEventSlim[] entered = new ManualResetEventSlim[generationCount];
-        Task<Exception?>[] workers = new Task<Exception?>[generationCount];
-
-        try
-        {
-            for (int index = 0; index < generationCount; index++)
-            {
-                allows[index] = new();
-                entered[index] = new();
-                int generationIndex = index;
-                workers[index] = Task.Run(() => HoldBusyLease(
-                    pool,
-                    generationIndex + 1,
-                    generationIndex + 1,
-                    allows[generationIndex],
-                    entered[generationIndex]));
-
-                Assert.True(entered[index].Wait(TimeSpan.FromSeconds(10)));
-                pool.ReleaseLeasesToGarbageCollector();
-                Assert.Equal(index + 1, pool.RetiredGenerationCountForTest);
-            }
-
-            (int Slabs, int AvailableSlabs, int Bumps, int OwnerSegments) capacities =
-                pool.CurrentBankCapacitiesForTest;
-            int quarantineCapacity = pool.QuarantineCapacityForTest;
-            Assert.True(capacities.Slabs >= generationCount);
-            Assert.True(capacities.AvailableSlabs >= generationCount);
-            Assert.True(capacities.OwnerSegments >= generationCount);
-            Assert.True(quarantineCapacity >= generationCount);
-
-            int[] drainOrder = [0, 4, 1, 5, 2, 3];
-            for (int step = 0; step < drainOrder.Length; step++)
-            {
-                int index = drainOrder[step];
-                allows[index].Set();
-                Assert.Null(await workers[index].ConfigureAwait(true));
-                Assert.Equal(generationCount - step - 1, pool.RetiredGenerationCountForTest);
-                Assert.Equal(capacities, pool.CurrentBankCapacitiesForTest);
-                Assert.Equal(quarantineCapacity, pool.QuarantineCapacityForTest);
-            }
-
-            Assert.Equal([1L, 2L, 3L, 4L, 5L, 6L], pool.CurrentSegmentOrdinalsForTest);
-            ConcurrentPooled<int> fresh = pool.Rent(1, static writer => writer.Fill(default!));
-            Assert.Equal([1L, 2L, 3L, 4L, 5L, 6L], pool.CurrentSegmentOrdinalsForTest);
-            fresh.Dispose();
-            Assert.Equal(capacities, pool.CurrentBankCapacitiesForTest);
-        }
-        finally
-        {
-            foreach (ManualResetEventSlim allow in allows)
-            {
-                allow?.Set();
-            }
-
-            foreach (Task<Exception?> worker in workers)
-            {
-                if (worker is not null)
-                {
-                    try
-                    {
-                        _ = await worker.ConfigureAwait(true);
-                    }
-                    catch
-                    {
-                    }
-                }
-            }
-
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
-        }
-    }
-
-    [Fact]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures arbitrary callback or worker failures for lifecycle assertions.")]
-    public async Task PoolCumulativeQuarantineReservationsCoverEveryRetiredGeneration()
-    {
-        const int generationCount = 6;
-        NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        ManualResetEventSlim[] allows = new ManualResetEventSlim[generationCount];
-        ManualResetEventSlim[] entered = new ManualResetEventSlim[generationCount];
-        Task<Exception?>[] workers = new Task<Exception?>[generationCount];
-
-        try
-        {
-            for (int index = 0; index < generationCount; index++)
-            {
-                allows[index] = new();
-                entered[index] = new();
-                int generationIndex = index;
-                workers[index] = Task.Run(() => HoldBusyLease(
-                    pool,
-                    generationIndex + 1,
-                    generationIndex + 1,
-                    allows[generationIndex],
-                    entered[generationIndex]));
-
-                Assert.True(entered[index].Wait(TimeSpan.FromSeconds(10)));
-                pool.ReleaseLeasesToGarbageCollector();
-            }
-
-            (int Slabs, int AvailableSlabs, int Bumps, int OwnerSegments) capacities =
-                pool.CurrentBankCapacitiesForTest;
-            int quarantineCapacity = pool.QuarantineCapacityForTest;
-            Assert.True(quarantineCapacity >= generationCount);
-
-            for (int index = 0; index < generationCount; index++)
-            {
-                NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-                allows[index].Set();
-                NativeAllocationQuarantinedException failure =
-                    Assert.IsType<NativeAllocationQuarantinedException>(await workers[index].ConfigureAwait(true));
-                Assert.Equal("clear", failure.Boundary);
-                Assert.Equal(index + 1, pool.QuarantinedGenerationCountForTest);
-                Assert.Equal(index + 1, pool.QuarantinedSegmentCountForTest);
-                Assert.Equal(generationCount - index - 1, pool.RetiredGenerationCountForTest);
-                Assert.Equal(capacities, pool.CurrentBankCapacitiesForTest);
-                Assert.Equal(quarantineCapacity, pool.QuarantineCapacityForTest);
-            }
-
-            ConcurrentPooled<int> fresh = pool.Rent(1, static writer => writer.Fill(default!));
-            Assert.Equal([7L], pool.CurrentSegmentOrdinalsForTest);
-            fresh.Dispose();
-            Assert.Equal(capacities, pool.CurrentBankCapacitiesForTest);
-        }
-        finally
-        {
-            foreach (ManualResetEventSlim allow in allows)
-            {
-                allow?.Set();
-            }
-
-            foreach (Task<Exception?> worker in workers)
-            {
-                if (worker is not null)
-                {
-                    try
-                    {
-                        _ = await worker.ConfigureAwait(true);
-                    }
-                    catch
-                    {
-                    }
-                }
-            }
-
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
         }
     }
 
@@ -1211,37 +768,6 @@ public sealed class MechanismRegressionTests
         WeakReference weakOwner = new(owner!);
         owner = null;
         return weakOwner;
-    }
-
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures arbitrary callback or worker failures for lifecycle assertions.")]
-    private static Exception? HoldBusyLease(
-        NativeConcurrentPool<int> pool,
-        int length,
-        int value,
-        ManualResetEventSlim allowCallback,
-        ManualResetEventSlim? entered = null)
-    {
-        try
-        {
-            // A free record in this thread's cache lets Process run as a one-shot, which is not a lease;
-            // without one it rents an ordinary lease, which a pool-wide call refuses.
-            pool.Rent(length, 0).Dispose();
-            _ = pool.Process(
-                length,
-                value,
-                0,
-                (_, _) =>
-                {
-                    entered?.Set();
-                    allowCallback.Wait(TimeSpan.FromSeconds(10));
-                    return 0;
-                });
-            return null;
-        }
-        catch (Exception exception)
-        {
-            return exception;
-        }
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures arbitrary callback or worker failures for lifecycle assertions.")]

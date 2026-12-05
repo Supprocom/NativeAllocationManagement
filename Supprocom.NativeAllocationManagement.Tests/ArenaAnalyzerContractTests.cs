@@ -160,20 +160,20 @@ public sealed class ArenaAnalyzerContractTests
             {
                 public static void Run(int count)
                 {
-                    NativeConcurrentArena arena = new();
+                    NativeConcurrentPool<int> pool = new();
                     for (int index = 0; index < count; index++)
                     {
                         try
                         {
-                            { scoped ConcurrentArenaLease<int> first = arena.ScratchScoped<int>(2, static writer => writer.Fill(default!)); first.Access(view => view[0] = index); }
-                            { scoped ConcurrentArenaLease<int> second = arena.ScratchScoped<int>(2, static writer => writer.Fill(default!)); second.Access(view => view[0] = index + 1); }
+                            { scoped ConcurrentPooled<int> first = pool.LeaseScoped(2, static writer => writer.Fill(default!)); first.Access(view => view[0] = index); }
+                            { scoped ConcurrentPooled<int> second = pool.LeaseScoped(2, static writer => writer.Fill(default!)); second.Access(view => view[0] = index + 1); }
                         }
                         finally
                         {
-                            arena.RecycleScoped();
+                            pool.RecycleScoped();
                         }
                     }
-                    arena.Dispose();
+                    pool.Dispose();
                 }
             }
             """);
@@ -235,6 +235,44 @@ public sealed class ArenaAnalyzerContractTests
             }
             """);
         Assert.Contains("NAM1009", AnalyzerContractTests.NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+    }
+
+    [Fact]
+    public async Task PoolScopedAcquisitionsRequireTheMatchingCompletion()
+    {
+        ImmutableArray<Diagnostic> valid = await AnalyzerContractTests.AnalyzeAsync(
+            """
+            using Supprocom.NativeAllocationManagement;
+            public static class Sample
+            {
+                public static void Run()
+                {
+                    NativeConcurrentPool<int> pool = new();
+                    { scoped ConcurrentPooled<int> pooled = pool.LeaseScoped(2, static writer => writer.Fill(default!)); pooled.Access(static view => view[0] = 1); }
+                    pool.RecycleScoped();
+                    pool.Dispose();
+                }
+            }
+            """);
+        Assert.Empty(AnalyzerContractTests.NativeDiagnostics(valid));
+
+        ImmutableArray<Diagnostic> invalid = await AnalyzerContractTests.AnalyzeAsync(
+            """
+            using Supprocom.NativeAllocationManagement;
+            public static class Sample
+            {
+                public static void Run()
+                {
+                    NativeConcurrentPool<int> pool = new();
+                    ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
+                    value.Dispose();
+                    pool.Dispose();
+                }
+            }
+            """);
+        string[] invalidIds = AnalyzerContractTests.NativeDiagnostics(invalid);
+        Assert.Contains("NAM1018", invalidIds, StringComparer.Ordinal);
+        Assert.DoesNotContain("NAM1003", invalidIds, StringComparer.Ordinal);
     }
 
     [Fact]

@@ -110,48 +110,6 @@ public sealed class NativeExceptionDiagnosticContractTests
     }
 
     [Fact]
-    public void QuarantineDecisionNamesActualEndedGenerationSegmentAndFailureBoundary()
-    {
-        NativeMemoryTestHooks.Reset();
-        NativeMemoryBudget budget = new(4096);
-        NativeConcurrentPool<int> pool = new(budget, 0, 0, NativeMemoryReturn.Free, false);
-        try
-        {
-            NativeAllocationQuarantinedException? held = null;
-            try
-            {
-                // A free cached record makes Process a one-shot, which is not a lease.
-                pool.Rent(1, 0).Dispose();
-                _ = pool.Process(1, 42, 0, (view, _) =>
-                {
-                    pool.ReleaseLeasesToGarbageCollector();
-                    Assert.Equal(42, view[0]);
-                    NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-                    return 0;
-                });
-                Assert.Fail("Injected post-commit cleanup failure must quarantine.");
-            }
-            catch (NativeAllocationQuarantinedException failure) { held = failure; }
-            Assert.NotNull(held);
-            Verify(held, PoolKind, 0, 1, "DrainRetiredGeneration", 0, 2, NativeOwnerLifecycle.Active);
-            Assert.Equal(1L, held.SegmentOrdinal);
-            Assert.Equal("clear", held.Boundary);
-            Assert.IsType<InvalidOperationException>(held.InnerException);
-            Assert.Equal(1, pool.QuarantinedGenerationCountForTest);
-            Assert.Equal(1, pool.QuarantinedSegmentCountForTest);
-            Assert.True(budget.CaptureStatistics().CommittedBytes > 0);
-            Assert.Equal(0, budget.CaptureStatistics().FreeCount);
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
-            Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-            Verify(held, PoolKind, 0, 1, "DrainRetiredGeneration", 0, 2, NativeOwnerLifecycle.Active);
-            Assert.Equal(1L, held.SegmentOrdinal);
-            Assert.Equal("clear", held.Boundary);
-        }
-        finally { NativeMemoryTestHooks.Reset(); pool.Dispose(); }
-    }
-
-    [Fact]
     public void BackendFailureReportsRequestedExtentWithoutInventingPublishedAllocation()
     {
         NativeMemoryTestHooks.Reset();

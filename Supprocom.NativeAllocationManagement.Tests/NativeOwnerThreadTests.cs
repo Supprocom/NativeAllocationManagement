@@ -56,6 +56,50 @@ public sealed class NativeOwnerThreadTests
         Assert.True(Check(box));
     }
 
+    // A pool made on one thread is refused on another, shared or not; each thread's own
+    // shared pool rents correctly, and a disposed shared pool still throws and is replaced.
+    [Fact]
+    public void ForeignPoolsAreRefusedAndEachThreadsSharedPoolRents()
+    {
+        using NativePool<int> own = new();
+        using (own.Rent(4, 1))
+        {
+        }
+
+        NativePool<int> mine = NativePool<int>.Shared;
+        int mineValue = RentOne(mine, 3);
+        Assert.Equal(3, mineValue);
+
+        Exception? ownFailure = null, sharedFailure = null;
+        NativePool<int>? theirs = null;
+        int theirValue = 0;
+        TestThread.Run(() =>
+        {
+            ownFailure = Record.Exception(() => own.Rent(4, 1).Dispose());
+            sharedFailure = Record.Exception(() => mine.Rent(4, 1).Dispose());
+            theirs = NativePool<int>.Shared;
+            theirValue = RentOne(theirs, 5);
+        });
+
+        Assert.IsType<NativeAllocationStateException>(ownFailure);
+        Assert.IsType<NativeAllocationStateException>(sharedFailure);
+        Assert.NotSame(mine, theirs);
+        Assert.Equal(5, theirValue);
+        Assert.Equal(3, RentOne(mine, 3));
+
+        mine.Dispose();
+        Assert.Throws<NativeAllocationDisposedException>(() => mine.Rent(4, 1).Dispose());
+        NativePool<int> replacement = NativePool<int>.Shared;
+        Assert.NotSame(mine, replacement);
+        Assert.Equal(7, RentOne(replacement, 7));
+    }
+
+    private static int RentOne(NativePool<int> pool, int value)
+    {
+        using Pooled<int> lease = pool.Rent(4, value);
+        return lease.Read(static view => view.AsSpan()[0]);
+    }
+
     [Fact]
     public void ThreadSerialsAreNeverReused()
     {

@@ -79,18 +79,9 @@ internal static class PoolStress
     {
         int length = 1 << rng.Next(0, 15);
         length += rng.Next(length);
-        int kind = rng.Next(4);
-        if (kind == 3)
-        {
-            Verify(run, pool.Process<StressState, int, StressCheck<T>>(length, T.CreateTruncating(tag), (tag, 0, null, false)), "Process(length, value)");
-            return;
-        }
-
-        using ConcurrentPooled<T> lease = kind == 2 ? pool.RentUninitialized(length) : pool.Rent(length, T.CreateTruncating(tag));
-        if (kind != 2)
-        {
-            Verify(run, lease.Process<StressState, int, StressCheck<T>>(length, (tag, 0, null, false)), "Rent(length, value) content");
-        }
+        T value = T.CreateTruncating(tag);
+        using ConcurrentPooled<T> lease = pool.Rent(length, writer => writer.Fill(value));
+        Verify(run, lease.Process<StressState, int, StressCheck<T>>(length, (tag, 0, null, false)), "Rent(length, initializer) content");
 
         if (lease.Process<StressState, int, StressFill<T>>(length, (tag + 1, 1, marks, false)) != 0)
         {
@@ -127,7 +118,8 @@ internal static class PoolStress
                 int length = 1 << rng.Next(0, 13);
                 length += rng.Next(length);
                 bool filled = rng.Next(2) == 0;
-                NativeTransfer<T> transfer = filled ? pool.RentTransferable(length, T.CreateTruncating(tag)) : pool.RentTransferable(length, static writer => writer.Fill(T.Zero));
+                T value = filled ? T.CreateTruncating(tag) : T.Zero;
+                NativeTransfer<T> transfer = pool.RentTransferable(length, writer => writer.Fill(value));
                 Verify(run, transfer.Process<StressState, int, StressCheck<T>>((filled ? tag : 0, 0, null, false)), "transferable content");
                 if (transfer.Process<StressState, int, StressFill<T>>((tag + 1, 1, marks, false)) != 0)
                 {

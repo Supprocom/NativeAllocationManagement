@@ -425,12 +425,9 @@ public sealed class ArenaLifecycleTests
         GC.WaitForPendingFinalizers();
         Assert.False(weak.IsAlive);
         NativeConcurrentPool<object> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using (NativeConcurrentScope<object> scope = pool.BeginScope())
-        {
-            ConcurrentPooled<object> reused = scope.Lease(1, static writer => writer.Fill(default!));
-            Assert.Null(reused.Read(__namIndexedView => __namIndexedView[0]));
-        }
-
+        ConcurrentPooled<object> reused = pool.LeaseScoped(1, static writer => writer.Fill(default!));
+        Assert.Null(reused.Read(__namIndexedView => __namIndexedView[0]));
+        pool.RecycleScoped();
         pool.Dispose();
 
         NativeConcurrentArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
@@ -464,14 +461,11 @@ public sealed class ArenaLifecycleTests
     private static WeakReference CreateRecycledReference()
     {
         NativeConcurrentPool<object> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        ConcurrentPooled<object> pooled = pool.LeaseScoped(1, static writer => writer.Fill(default!));
         object held = new();
         WeakReference weak = new(held);
-        using (NativeConcurrentScope<object> scope = pool.BeginScope())
-        {
-            ConcurrentPooled<object> pooled = scope.Lease(1, static writer => writer.Fill(default!));
-            pooled.Access(__namIndexedView => __namIndexedView[0] = held);
-        }
-
+        pooled.Access(__namIndexedView => __namIndexedView[0] = held);
+        pool.RecycleScoped();
         held = null!;
         pool.Dispose();
         return weak;

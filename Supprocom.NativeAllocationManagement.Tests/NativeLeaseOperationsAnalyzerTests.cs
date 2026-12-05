@@ -84,14 +84,14 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void Run(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
+                    using NativeConcurrentPool<int> pool = new();
                     {
-                        scoped ConcurrentArenaLease<int> faces = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
-                        scoped ConcurrentArenaLease<int> vertices = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                        scoped ConcurrentPooled<int> faces = pool.LeaseScoped(1, static writer => writer.Fill(default!));
+                        scoped ConcurrentPooled<int> vertices = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                         NativeLeaseOperations.Access(faces, vertices, static (_, _) => { });
                         if (condition)
                         {
-                            arena.RecycleScoped();
+                            pool.RecycleScoped();
                         }
                     }
                 }
@@ -107,9 +107,9 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentArena arena = new();
-                    scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
-                    arena.RecycleScoped();
+                    using NativeConcurrentPool<int> pool = new();
+                    scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
+                    pool.RecycleScoped();
                     _ = value.Length;
                 }
             }
@@ -153,10 +153,10 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void Run(bool condition)
                 {
-                    using NativeConcurrentArena first = new();
-                    using NativeConcurrentArena second = new();
-                    scoped ConcurrentArenaLease<int> left = first.ScratchScoped<int>(1, static writer => writer.Fill(default!));
-                    scoped ConcurrentArenaLease<int> right = second.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                    using NativeConcurrentPool<int> first = new();
+                    using NativeConcurrentPool<int> second = new();
+                    scoped ConcurrentPooled<int> left = first.LeaseScoped(1, static writer => writer.Fill(default!));
+                    scoped ConcurrentPooled<int> right = second.LeaseScoped(1, static writer => writer.Fill(default!));
                     NativeLeaseOperations.Access(left, right, static (_, _) => { });
                     if (condition)
                     {
@@ -176,11 +176,11 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void Run(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
-                    scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                    using NativeConcurrentPool<int> pool = new();
+                    scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                     try
                     {
-                        scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                        scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                         NativeLeaseOperations.Access(value, value, static (_, _) => { });
                         if (condition)
                         {
@@ -189,7 +189,7 @@ public sealed class NativeLeaseOperationsAnalyzerTests
                     }
                     finally
                     {
-                        arena.RecycleScoped();
+                        pool.RecycleScoped();
                     }
                 }
             }
@@ -199,11 +199,11 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             .ToArray();
         Assert.Equal(2, exceptionalNative.Length);
         Diagnostic live = SingleExpected(exceptionalNative.Where(item => string.Equals(item.Id, "NAM1007", StringComparison.Ordinal)));
-        Assert.Contains("arena.RecycleScoped", (await live.Location.SourceTree!.GetTextAsync()).ToString(live.Location.SourceSpan), StringComparison.Ordinal);
+        Assert.Contains("pool.RecycleScoped", (await live.Location.SourceTree!.GetTextAsync()).ToString(live.Location.SourceSpan), StringComparison.Ordinal);
         Assert.Contains("value", live.Properties["NAM.Provenance"]!, StringComparison.Ordinal);
         Diagnostic missing = SingleExpected(exceptionalNative.Where(item => string.Equals(item.Id, "NAM1020", StringComparison.Ordinal)));
         Assert.Equal("NAM1020", missing.Properties["NAM.DiagnosticId"]);
-        Assert.Contains("arena", missing.Properties["NAM.Provenance"]!, StringComparison.Ordinal);
+        Assert.Contains("pool", missing.Properties["NAM.Provenance"]!, StringComparison.Ordinal);
 
         ImmutableArray<Diagnostic> premature = await AnalyzerContractTests.AnalyzeAsync(
             """
@@ -213,10 +213,10 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void Run(bool condition)
                 {
-                    using NativeConcurrentArena first = new();
-                    using NativeConcurrentArena second = new();
-                    scoped ConcurrentArenaLease<int> left = first.ScratchScoped<int>(1, static writer => writer.Fill(default!));
-                    scoped ConcurrentArenaLease<int> right = second.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                    using NativeConcurrentPool<int> first = new();
+                    using NativeConcurrentPool<int> second = new();
+                    scoped ConcurrentPooled<int> left = first.LeaseScoped(1, static writer => writer.Fill(default!));
+                    scoped ConcurrentPooled<int> right = second.LeaseScoped(1, static writer => writer.Fill(default!));
                     first.RecycleScoped();
                     NativeLeaseOperations.Access(left, right, static (_, _) => { });
                     second.RecycleScoped();
@@ -237,61 +237,61 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void ReturnBeforeRecycle(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
-                    scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                    using NativeConcurrentPool<int> pool = new();
+                    scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                     if (condition)
                     {
                         return;
                     }
 
-                    arena.RecycleScoped();
+                    pool.RecycleScoped();
                 }
 
                 public static void ThrowBeforeRecycle(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
-                    scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                    using NativeConcurrentPool<int> pool = new();
+                    scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                     if (condition)
                     {
                         throw new System.InvalidOperationException();
                     }
 
-                    arena.RecycleScoped();
+                    pool.RecycleScoped();
                 }
 
                 public static void ContinueBeforeRecycle()
                 {
-                    using NativeConcurrentArena arena = new();
+                    using NativeConcurrentPool<int> pool = new();
                     for (int index = 0; index != 2; index++)
                     {
-                        scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                        scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                         if (index == 0)
                         {
                             continue;
                         }
 
-                        arena.RecycleScoped();
+                        pool.RecycleScoped();
                     }
                 }
 
                 public static void BreakBeforeRecycle()
                 {
-                    using NativeConcurrentArena arena = new();
+                    using NativeConcurrentPool<int> pool = new();
                     while (true)
                     {
-                        scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                        scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                         break;
                     }
                 }
 
                 public static void GotoBeforeRecycle()
                 {
-                    using NativeConcurrentArena arena = new();
-                    scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                    using NativeConcurrentPool<int> pool = new();
+                    scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                     goto Exit;
-                    arena.RecycleScoped();
+                    pool.RecycleScoped();
                 Exit:
-                    _ = arena;
+                    _ = pool;
                 }
             }
             """);
@@ -310,23 +310,23 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void OuterRoot()
                 {
-                    using NativeConcurrentArena arena = new();
-                    scoped ConcurrentArenaLease<int> outer = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                    using NativeConcurrentPool<int> pool = new();
+                    scoped ConcurrentPooled<int> outer = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                     {
-                        scoped ConcurrentArenaLease<int> inner = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
-                        arena.RecycleScoped();
+                        scoped ConcurrentPooled<int> inner = pool.LeaseScoped(1, static writer => writer.Fill(default!));
+                        pool.RecycleScoped();
                     }
                 }
 
                 public static void AmbiguousAcquisition(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
-                    scoped ConcurrentArenaLease<int> value = condition
-                        ? arena.ScratchScoped<int>(1, static writer => writer.Fill(default!))
-                        : arena.ScratchScoped<int>(2, static writer => writer.Fill(default!));
+                    using NativeConcurrentPool<int> pool = new();
+                    scoped ConcurrentPooled<int> value = condition
+                        ? pool.LeaseScoped(1, static writer => writer.Fill(default!))
+                        : pool.LeaseScoped(2, static writer => writer.Fill(default!));
                     if (condition)
                     {
-                        arena.RecycleScoped();
+                        pool.RecycleScoped();
                     }
                 }
             }
@@ -346,17 +346,17 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentArena arena = new();
-                    scoped ConcurrentArenaLease<int> outer = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                    using NativeConcurrentPool<int> pool = new();
+                    scoped ConcurrentPooled<int> outer = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                     try
                     {
                         {
-                            scoped ConcurrentArenaLease<int> inner = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                            scoped ConcurrentPooled<int> inner = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                         }
                     }
                     finally
                     {
-                        arena.RecycleScoped();
+                        pool.RecycleScoped();
                     }
                 }
             }
@@ -382,16 +382,16 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void Run(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
+                    using NativeConcurrentPool<int> pool = new();
                     try
                     {
-                        scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                        scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                     }
                     finally
                     {
                         if (condition)
                         {
-                            arena.RecycleScoped();
+                            pool.RecycleScoped();
                         }
                     }
                 }
@@ -402,7 +402,7 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             diagnostics.Count(item => string.Equals(item.Id, "NAM1020", StringComparison.Ordinal)) == 1,
             string.Join(Environment.NewLine, diagnostics.Select(item => item.ToString())));
         Diagnostic diagnostic = diagnostics.First(item => string.Equals(item.Id, "NAM1020", StringComparison.Ordinal));
-        Assert.Contains("arena", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Contains("pool", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
         Assert.DoesNotContain(diagnostics, item => string.Equals(item.Id, "NAM1007", StringComparison.Ordinal));
     }
 
@@ -413,8 +413,8 @@ public sealed class NativeLeaseOperationsAnalyzerTests
         [
             "if (condition) { return; }",
             "if (condition) { throw new System.InvalidOperationException(); }",
-            "while (condition) { scoped ConcurrentArenaLease<int> inner = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!)); break; }",
-            "while (condition) { scoped ConcurrentArenaLease<int> inner = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!)); continue; }",
+            "while (condition) { scoped ConcurrentPooled<int> inner = pool.LeaseScoped(1, static writer => writer.Fill(default!)); break; }",
+            "while (condition) { scoped ConcurrentPooled<int> inner = pool.LeaseScoped(1, static writer => writer.Fill(default!)); continue; }",
             "if (condition) { goto Exit; }"
         ];
 
@@ -428,23 +428,23 @@ public sealed class NativeLeaseOperationsAnalyzerTests
                 {
                     public static void Run(bool condition)
                     {
-                        using NativeConcurrentArena arena = new();
-                        scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                        using NativeConcurrentPool<int> pool = new();
+                        scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                         {{body}}
-                        arena.RecycleScoped();
+                        pool.RecycleScoped();
                     Exit:
-                        _ = arena;
+                        _ = pool;
                     }
                 }
                 """);
 
             Diagnostic[] missing = diagnostics.Where(item => string.Equals(item.Id, "NAM1020", StringComparison.Ordinal)).ToArray();
             Assert.True(missing.Length == 1, string.Join(Environment.NewLine, diagnostics));
-            Assert.Contains("arena", missing[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+            Assert.Contains("pool", missing[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
             Assert.Equal("NAM1020", missing[0].Properties["NAM.DiagnosticId"]);
             Assert.Equal("Scoped native storage is not recycled on every exit", missing[0].Properties["NAM.Operation"]);
-            Assert.Contains("arena", missing[0].Properties["NAM.Provenance"]!, StringComparison.Ordinal);
-            Assert.Contains("arena.ScratchScoped", (await missing[0].Location.SourceTree!.GetTextAsync()).ToString(missing[0].Location.SourceSpan), StringComparison.Ordinal);
+            Assert.Contains("pool", missing[0].Properties["NAM.Provenance"]!, StringComparison.Ordinal);
+            Assert.Contains("pool.LeaseScoped", (await missing[0].Location.SourceTree!.GetTextAsync()).ToString(missing[0].Location.SourceSpan), StringComparison.Ordinal);
         }
     }
 
@@ -459,10 +459,10 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void Run(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
+                    using NativeConcurrentPool<int> pool = new();
                     try
                     {
-                        scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                        scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                         try
                         {
                             if (condition)
@@ -474,13 +474,13 @@ public sealed class NativeLeaseOperationsAnalyzerTests
                         {
                             if (condition)
                             {
-                                arena.RecycleScoped();
+                                pool.RecycleScoped();
                             }
                         }
                     }
                     finally
                     {
-                        arena.RecycleScoped();
+                        pool.RecycleScoped();
                     }
                 }
             }
@@ -492,7 +492,7 @@ public sealed class NativeLeaseOperationsAnalyzerTests
         Assert.Equal("NAM1007", liveRoot[0].Properties["NAM.DiagnosticId"]);
         Assert.Equal("Native return has live generation state", liveRoot[0].Properties["NAM.Operation"]);
         Assert.Contains("value", liveRoot[0].Properties["NAM.Provenance"]!, StringComparison.Ordinal);
-        Assert.Contains("arena.RecycleScoped", (await liveRoot[0].Location.SourceTree!.GetTextAsync()).ToString(liveRoot[0].Location.SourceSpan), StringComparison.Ordinal);
+        Assert.Contains("pool.RecycleScoped", (await liveRoot[0].Location.SourceTree!.GetTextAsync()).ToString(liveRoot[0].Location.SourceSpan), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -506,10 +506,10 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void CatchFilter(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
+                    using NativeConcurrentPool<int> pool = new();
                     try
                     {
-                        scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                        scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                         if (condition)
                         {
                             throw new System.InvalidOperationException();
@@ -520,7 +520,7 @@ public sealed class NativeLeaseOperationsAnalyzerTests
                     }
                     finally
                     {
-                        arena.RecycleScoped();
+                        pool.RecycleScoped();
                     }
                 }
             }
@@ -536,10 +536,10 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void Nested(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
+                    using NativeConcurrentPool<int> pool = new();
                     try
                     {
-                        scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                        scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                         try
                         {
                             if (condition)
@@ -553,7 +553,7 @@ public sealed class NativeLeaseOperationsAnalyzerTests
                     }
                     finally
                     {
-                        arena.RecycleScoped();
+                        pool.RecycleScoped();
                     }
                 }
             }
@@ -573,15 +573,15 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void CatchFilter(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
+                    using NativeConcurrentPool<int> pool = new();
                     try
                     {
-                        scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                        scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                         throw new System.InvalidOperationException();
                     }
                     catch (System.InvalidOperationException) when (condition)
                     {
-                        arena.RecycleScoped();
+                        pool.RecycleScoped();
                     }
                 }
             }
@@ -589,7 +589,7 @@ public sealed class NativeLeaseOperationsAnalyzerTests
 
         Diagnostic[] catchMissing = catchFilter.Where(item => string.Equals(item.Id, "NAM1020", StringComparison.Ordinal)).ToArray();
         SingleExpected(catchMissing);
-        Assert.Contains("arena", catchMissing[0].Properties["NAM.Provenance"]!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("pool", catchMissing[0].Properties["NAM.Provenance"]!, StringComparison.OrdinalIgnoreCase);
 
         ImmutableArray<Diagnostic> nestedFinally = await AnalyzerContractTests.AnalyzeAsync(
             """
@@ -599,10 +599,10 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void NestedFinally(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
+                    using NativeConcurrentPool<int> pool = new();
                     try
                     {
-                        scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                        scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                     }
                     finally
                     {
@@ -610,7 +610,7 @@ public sealed class NativeLeaseOperationsAnalyzerTests
                         {
                             if (condition)
                             {
-                                arena.RecycleScoped();
+                                pool.RecycleScoped();
                             }
                         }
                         finally
@@ -623,7 +623,7 @@ public sealed class NativeLeaseOperationsAnalyzerTests
 
         Diagnostic[] nestedMissing = nestedFinally.Where(item => string.Equals(item.Id, "NAM1020", StringComparison.Ordinal)).ToArray();
         SingleExpected(nestedMissing);
-        Assert.Contains("arena", nestedMissing[0].Properties["NAM.Provenance"]!, StringComparison.Ordinal);
+        Assert.Contains("pool", nestedMissing[0].Properties["NAM.Provenance"]!, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -637,10 +637,10 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void Run(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
+                    using NativeConcurrentPool<int> pool = new();
                     try
                     {
-                        scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                        scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                     }
                     finally
                     {
@@ -648,7 +648,7 @@ public sealed class NativeLeaseOperationsAnalyzerTests
                         {
                             if (condition && index == 1)
                             {
-                                arena.RecycleScoped();
+                                pool.RecycleScoped();
                             }
                         }
                     }
@@ -660,7 +660,7 @@ public sealed class NativeLeaseOperationsAnalyzerTests
         SingleExpected(missing);
         Assert.Equal("NAM1020", missing[0].Properties["NAM.DiagnosticId"]);
         Assert.Equal("Scoped native storage is not recycled on every exit", missing[0].Properties["NAM.Operation"]);
-        Assert.Contains("arena", missing[0].Properties["NAM.Provenance"]!, StringComparison.Ordinal);
+        Assert.Contains("pool", missing[0].Properties["NAM.Provenance"]!, StringComparison.Ordinal);
         Diagnostic[] ambiguous = diagnostics.Where(item => string.Equals(item.Id, "NAM1007", StringComparison.Ordinal)).ToArray();
         SingleExpected(ambiguous);
         Assert.Equal("NAM1007", ambiguous[0].Properties["NAM.DiagnosticId"]);
@@ -678,7 +678,7 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void Run(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
+                    using NativeConcurrentPool<int> pool = new();
                     try
                     {
                     }
@@ -686,11 +686,11 @@ public sealed class NativeLeaseOperationsAnalyzerTests
                     {
                         if (condition)
                         {
-                            arena.RecycleScoped();
+                            pool.RecycleScoped();
                         }
                         else
                         {
-                            arena.RecycleScoped();
+                            pool.RecycleScoped();
                         }
                     }
                 }
@@ -711,8 +711,8 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             {
                 public static void Run(bool condition)
                 {
-                    using NativeConcurrentArena arena = new();
-                    scoped ConcurrentArenaLease<int> value = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                    using NativeConcurrentPool<int> pool = new();
+                    scoped ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
                     try
                     {
                     }
@@ -720,7 +720,7 @@ public sealed class NativeLeaseOperationsAnalyzerTests
                     {
                         if (condition)
                         {
-                            arena.RecycleScoped();
+                            pool.RecycleScoped();
                         }
                     }
                 }
@@ -729,9 +729,9 @@ public sealed class NativeLeaseOperationsAnalyzerTests
 
         Diagnostic[] live = diagnostics.Where(item => string.Equals(item.Id, "NAM1007", StringComparison.Ordinal)).ToArray();
         SingleExpected(live);
-        Assert.Contains("arena.RecycleScoped", (await live[0].Location.SourceTree!.GetTextAsync()).ToString(live[0].Location.SourceSpan), StringComparison.Ordinal);
+        Assert.Contains("pool.RecycleScoped", (await live[0].Location.SourceTree!.GetTextAsync()).ToString(live[0].Location.SourceSpan), StringComparison.Ordinal);
         Assert.Equal("NAM1007", live[0].Properties["NAM.DiagnosticId"]);
-        Assert.Contains("arena", live[0].Properties["NAM.Provenance"]!, StringComparison.Ordinal);
+        Assert.Contains("pool", live[0].Properties["NAM.Provenance"]!, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -871,7 +871,7 @@ public sealed class NativeLeaseOperationsAnalyzerTests
             public static void Run()
             {
                 NativeConcurrentPool<int> pool = new();
-                ConcurrentPooled<int> lease = pool.Rent(4, 0);
+                ConcurrentPooled<int> lease = pool.Rent(4, static w => w.Fill(0));
                 int n = lease.Length;
                 {{statements}}
                 lease.Dispose();

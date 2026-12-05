@@ -180,7 +180,6 @@ public sealed class NativeTransferAnalyzerTests
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
             """
-            using System.Buffers;
             using Supprocom.NativeAllocationManagement;
 
             public static class Sample
@@ -188,8 +187,7 @@ public sealed class NativeTransferAnalyzerTests
                 public static void Run()
                 {
                     using NativeConcurrentPool<byte> pool = new();
-                    MemoryPool<byte> view = pool.AsMemoryPool();
-                    using (NativeTransfer<byte> raw = pool.RentTransferableUninitialized(32))
+                    using (NativeTransfer<byte> raw = pool.RentTransferable(32, static writer => writer.Fill(0)))
                     {
                     }
                 }
@@ -199,28 +197,6 @@ public sealed class NativeTransferAnalyzerTests
         Assert.True(
             AnalyzerContractTests.NativeDiagnostics(diagnostics).Length == 0,
             string.Join(Environment.NewLine, diagnostics));
-    }
-
-    [Fact]
-    public async Task AnUndisposedUninitializedTransferableIsTracked()
-    {
-        ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
-            """
-            using Supprocom.NativeAllocationManagement;
-
-            public static class Sample
-            {
-                public static void Run()
-                {
-                    using NativeConcurrentPool<byte> pool = new();
-                    NativeTransfer<byte> raw = pool.RentTransferableUninitialized(32);
-                }
-            }
-            """);
-
-        Assert.Contains(
-            "NAM1025",
-            AnalyzerContractTests.NativeDiagnostics(diagnostics), StringComparer.Ordinal);
     }
 
     [Fact]

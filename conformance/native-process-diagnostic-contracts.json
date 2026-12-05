@@ -39,7 +39,7 @@
       "definition": "Actual extents in retired or quarantined generation banks until drain, reuse or cleanup. A subset of outstanding storage, not an extra allocation. Can also belong to DetachedNativeBytes after owner-wide GC return while an entered operation still protects them; never sum these subsets as disjoint storage.",
       "implementation": ["NativeMemoryAccounting.cs#Interlocked.Add(ref _retiredNativeBytes, add ? bytes : -bytes);"],
       "overflow": "Exact gauge in the current measurement epoch, independently of completed-event history saturation.",
-      "additionalProofs": ["NativeProcessDiagnosticContractTests.RetiredProcessExtentIsObservedDuringBorrowAndRemovedAfterDrain", "NativeProcessDiagnosticContractTests.RetiredAndDetachedProcessSubsetsOverlapUntilEnteredBorrowDrains"]
+      "additionalProofs": ["RuntimeLifecycleTests.GarbageCollectorReturnDetachesPhysicalCleanupUntilGenerationOwnerFinalizes"]
     },
     {
       "name": "RetainedNativeBytes", "units": "bytes", "role": "derived-gauge",

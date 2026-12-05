@@ -86,15 +86,6 @@ public sealed class NativeMemoryLifetimeAnalyzerTests
         Assert.Contains("NAM1052", ids, StringComparer.Ordinal);
     }
 
-    [Fact]
-    public async Task LeaseMemoryAfterDisposeIsRejected()
-    {
-        string[] ids = await NativeIdsAsync(
-            "using NativeConcurrentPool<byte> pool = new(); ConcurrentPooled<byte> lease = pool.Rent(16, 0); Memory<byte> mem = lease.AsMemory(); lease.Dispose(); Fill(mem);");
-
-        Assert.Contains("NAM1052", ids, StringComparer.Ordinal);
-    }
-
     [Theory]
     [InlineData("using NativeTransfer<byte> buffer = NativeTransfer<byte>.CreateUninitialized(16); Memory<byte> mem = buffer.AsMemory(); Fill(mem); _ = mem.Span.Length;")]
     [InlineData("NativeTransfer<byte> buffer = NativeTransfer<byte>.CreateUninitialized(16); Memory<byte> mem = buffer.AsMemory(); Fill(mem); buffer.Dispose();")]
@@ -103,7 +94,6 @@ public sealed class NativeMemoryLifetimeAnalyzerTests
     [InlineData("NativeTransfer<byte>? source = NativeTransfer<byte>.CreateUninitialized(16); NativeTransfer<byte> moved = NativeTransfer<byte>.Move(ref source); Memory<byte> mem = moved.AsMemory(); Fill(mem); moved.Dispose();")]
     [InlineData("for (int i = 0; i < 3; i++) { using NativeTransfer<byte> buffer = NativeTransfer<byte>.CreateUninitialized(16); Memory<byte> mem = buffer.AsMemory(); Fill(mem); }")]
     [InlineData("NativeTransfer<byte> a = NativeTransfer<byte>.CreateUninitialized(16); NativeTransfer<byte> b = NativeTransfer<byte>.CreateUninitialized(16); Memory<byte> mem = b.AsMemory(); a.Dispose(); Fill(mem); b.Dispose();")]
-    [InlineData("using NativeConcurrentPool<byte> pool = new(); using ConcurrentPooled<byte> lease = pool.Rent(16, 0); Memory<byte> mem = lease.AsMemory(); Fill(mem);")]
     public async Task MemoryUsedWhileItsOwnerIsCurrentIsAccepted(string body)
     {
         string[] ids = await NativeIdsAsync(body);

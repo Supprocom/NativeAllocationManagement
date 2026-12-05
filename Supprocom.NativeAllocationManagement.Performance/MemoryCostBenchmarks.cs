@@ -49,10 +49,6 @@ internal static class MemoryCostBenchmarks
         using NativeTransfer<byte> transfer = NativeTransfer<byte>.CreateUninitialized(BufferSize);
         Memory<byte> transferMemory = transfer.AsMemory();
         Row("NativeTransfer.AsMemory()", ops, bytesPerOp: 0, bodyOps => SumSpan(transferMemory, bodyOps));
-
-        using IMemoryOwner<byte> poolOwner = MemoryBenchmarks.NamConcurrent.Rent(BufferSize);
-        Memory<byte> poolMemory = poolOwner.Memory;
-        Row("NamConcurrent Memory", ops, bytesPerOp: 0, bodyOps => SumSpan(poolMemory, bodyOps));
     }
 
     private static long SumSpan(Memory<byte> memory, int ops)
@@ -78,7 +74,6 @@ internal static class MemoryCostBenchmarks
         Row("ArrayPool adapter", ops, 0, bodyOps => PoolCycle(adapter, bodyOps));
         Row("NamMemoryPool (fresh)", ops, 0, bodyOps => PoolCycle(fresh, bodyOps));
         Row("NamReusingMemoryPool", ops, 0, bodyOps => PoolCycle(reusing, bodyOps));
-        Row("NamConcurrent", ops, 0, bodyOps => PoolCycle(MemoryBenchmarks.NamConcurrent, bodyOps));
         Row("cycle: Rent + Dispose only", ops, 0, bodyOps => PartialCycle(bodyOps, touchMemory: false, writeSpan: false));
         Row("cycle: Rent + .Memory + Dispose", ops, 0, bodyOps => PartialCycle(bodyOps, touchMemory: true, writeSpan: false));
         Row("cycle: Rent + .Memory.Span[0] + Dispose", ops, 0, bodyOps => PartialCycle(bodyOps, touchMemory: true, writeSpan: true));
@@ -104,9 +99,10 @@ internal static class MemoryCostBenchmarks
     private static long PartialCycle(int ops, bool touchMemory, bool writeSpan)
     {
         long sum = 0;
+        using MemoryPool<byte> pool = new MemoryBenchmarks.NamReusingMemoryPool();
         for (int index = 0; index < ops; index++)
         {
-            using IMemoryOwner<byte> owner = MemoryBenchmarks.NamConcurrent.Rent(BufferSize);
+            using IMemoryOwner<byte> owner = pool.Rent(BufferSize);
             if (touchMemory)
             {
                 sum += owner.Memory.Length;
@@ -199,7 +195,6 @@ internal static class MemoryCostBenchmarks
         Row("ArrayPool adapter", ops, 0, bodyOps => HandOver(adapter, bodyOps), processWide: true);
         Row("NamMemoryPool (fresh)", ops, 0, bodyOps => HandOver(fresh, bodyOps), processWide: true);
         Row("NamReusingMemoryPool", ops, 0, bodyOps => HandOver(reusing, bodyOps), processWide: true);
-        Row("NamConcurrent", ops, 0, bodyOps => HandOver(MemoryBenchmarks.NamConcurrent, bodyOps), processWide: true);
     }
 
     private static long HandOver(MemoryPool<byte> pool, int ops)
@@ -276,11 +271,6 @@ internal static class MemoryCostBenchmarks
             Memory<byte> transferMemory = transfer.AsMemory();
             ReportAddress("NativeTransfer", NativeAlignedBuffer.AddressOf(transferMemory.Span));
             Row("-> NativeTransfer storage", chunks, BufferSize, _ => ReadPass(handle, transferMemory.Span));
-
-            using IMemoryOwner<byte> owner = MemoryBenchmarks.NamConcurrent.Rent(BufferSize);
-            Memory<byte> poolMemory = owner.Memory;
-            ReportAddress("NamConcurrent", NativeAlignedBuffer.AddressOf(poolMemory.Span));
-            Row("-> NamConcurrent buffer", chunks, BufferSize, _ => ReadPass(handle, poolMemory.Span));
 
             using NativeAlignedBuffer aligned64 = NativeAlignedBuffer.Allocate(BufferSize, 64);
             ReportAddress("AlignedAlloc 64", NativeAlignedBuffer.AddressOf(aligned64.Span));

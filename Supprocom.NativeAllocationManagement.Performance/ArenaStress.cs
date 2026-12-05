@@ -82,14 +82,14 @@ internal static class ArenaStress
     {
         int length = 1 << rng.Next(0, 12);
         length += rng.Next(length);
-        bool uninitialized = rng.Next(3) == 0;
-        ConcurrentArenaLease<T> lease = uninitialized ? arena.ScratchUninitialized<T>(length) : arena.Scratch(length, T.CreateTruncating(tag));
-        if (!uninitialized && lease.Process<StressState, int, StressCheck<T>>((tag, 0, null, false)) != 0)
+        T value = T.CreateTruncating(tag);
+        ConcurrentArenaLease<T> lease = arena.Scratch<T>(length, writer => writer.Fill(value));
+        if (Run<T, StressCheck<T>>(lease, (tag, 0, null, false)) != 0)
         {
-            run.Fail("Scratch(length, value) content is wrong");
+            run.Fail("Scratch(length, initializer) content is wrong");
         }
 
-        if (lease.Process<StressState, int, StressFill<T>>((tag + 1, 1, marks, false)) != 0)
+        if (Run<T, StressFill<T>>(lease, (tag + 1, 1, marks, false)) != 0)
         {
             run.Fail("a range was handed out while still in use");
         }
@@ -99,11 +99,16 @@ internal static class ArenaStress
             Thread.Yield();
         }
 
-        if (lease.Process<StressState, int, StressCheck<T>>((tag + 1, 1, marks, false)) != 0)
+        if (Run<T, StressCheck<T>>(lease, (tag + 1, 1, marks, false)) != 0)
         {
             run.Fail("tag read-back is wrong");
         }
     }
+
+    private static int Run<T, TProcessor>(ConcurrentArenaLease<T> lease, StressState state)
+        where T : unmanaged, INumber<T>
+        where TProcessor : struct, INativeSpanProcessor<T, StressState, int> =>
+        lease.Read(view => TProcessor.Invoke(view.AsSpan(), in state));
 
     // Each child thread becomes a lane owner for a few batches, then exits.
     private static long Spawn<T>(NativeConcurrentArena arena, StressRun run, ReaderWriterLockSlim gate, ConcurrentDictionary<nint, byte> marks, int id)

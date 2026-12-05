@@ -649,6 +649,16 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         return released;
     }
 
+    // A shared pool that leaves Active on its own thread is dropped from the thread's slot, so the
+    // Shared getter needs no lifecycle compare: a non-null slot is an active pool.
+    private void ForgetShared()
+    {
+        if (_isShared)
+        {
+            t_shared = null;
+        }
+    }
+
     /// <summary>Ends worker-thread use and converts this pool into cleanup-only authority.</summary>
     public void Retire()
     {
@@ -660,6 +670,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
 
         _lifecycle = NativeOwnerLifecycle.Returned;
+        ForgetShared();
         Volatile.Write(ref _retirementState, 1);
     }
 
@@ -685,7 +696,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     {
         // The thread check also yields the thread's reuse slot and spare guard.
         NativeThreadState thread = NativeThreadState.Current;
-        if (_isShared ? !ReferenceEquals(t_shared, this) : thread.Serial != _owner.Serial)
+        if (thread.Serial != _owner.Serial)
         {
             ThrowWrongThread(nameof(Dispose));
         }
@@ -707,6 +718,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
 
         _lifecycle = NativeOwnerLifecycle.Disposed;
+        ForgetShared();
         if (_returnMemoryOnDispose == NativeMemoryReturn.Free)
         {
             FreeAll();
@@ -1397,9 +1409,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ValidateThread(string operation)
     {
-        if (_isShared
-            ? ReferenceEquals(t_shared, this)
-            : _owner.IsCurrent())
+        if (_owner.IsCurrent())
         {
             return;
         }

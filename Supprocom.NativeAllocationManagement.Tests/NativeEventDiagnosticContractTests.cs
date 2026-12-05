@@ -91,60 +91,6 @@ public sealed class NativeEventDiagnosticContractTests
         ]);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RetiredAndQuarantinedGenerationsVerifyEveryEventField(bool quarantine)
-    {
-        nuint extent = OperatingSystem.IsWindows() ? 4u : 64u;
-        NativeMemoryBudget budget = new(128, 64);
-        long before = Stopwatch.GetTimestamp();
-        NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
-        long owner = pool.Id;
-        try
-        {
-            NativeAllocationQuarantinedException? failure = null;
-            try
-            {
-                // A free cached record makes Process a one-shot, which is not a lease: its entered
-                // operation is what a pool-wide release retires the generation around.
-                pool.Rent(1, 0).Dispose();
-                _ = pool.Process(1, 42, 0, (view, _) =>
-                {
-                    pool.ReleaseLeasesToGarbageCollector();
-                    Assert.Equal(42, view[0]);
-                    Assert.Equal((long)extent, budget.CaptureStatistics().CommittedBytes);
-                    if (quarantine) NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-                    return 0;
-                });
-            }
-            catch (NativeAllocationQuarantinedException exception) { failure = exception; }
-            if (quarantine) Assert.IsType<NativeAllocationQuarantinedException>(failure);
-            else Assert.Null(failure);
-        }
-        finally { NativeMemoryTestHooks.Reset(); pool.Dispose(); }
-        List<NativeTraceDiagnosticOracle.Expected> expected =
-        [
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Admitted, extent, 0, (long)extent, owner),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Allocated, extent, (long)extent, 0, owner, ordinal: 1),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationRetired, extent, (long)extent, 0, owner, correlation: 0, generation: 0)
-        ];
-        if (quarantine)
-        {
-            expected.Add(NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationQuarantined, extent, (long)extent, 0, owner, correlation: 0, generation: 0));
-            expected.Add(NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationReleased, 0, (long)extent, 0, owner, correlation: 1, generation: 1));
-            expected.Add(NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Released, extent, 0, 0, owner, ordinal: 1));
-            expected.Add(NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationReleased, extent, 0, 0, owner, correlation: 0, generation: 0));
-        }
-        else
-        {
-            expected.Add(NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationReleased, 0, (long)extent, 0, owner, correlation: 0, generation: 0));
-            expected.Add(NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Released, extent, 0, 0, owner, ordinal: 1));
-            expected.Add(NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationReleased, extent, 0, 0, owner, correlation: 1, generation: 1));
-        }
-        NativeEventDiagnosticOracle.Verify(budget, before, expected.ToArray());
-    }
-
     [Fact]
     public void DetachedGenerationCompletesOneOfTheTwoLegalFinalizerOrders()
     {

@@ -157,11 +157,6 @@ internal static class Program
             return await PooledPerformanceRegression.RunCommandAsync(args).ConfigureAwait(false);
         }
 
-        if (args is ["--concurrent-pool-held-probe"])
-        {
-            return ConcurrentPoolHeldLeaseProbe.RunCommand();
-        }
-
         if (args.Length != 0 && string.Equals(args[0], "--memory-native-handoff", StringComparison.Ordinal))
         {
             return await MemoryHandoffBenchmarks.RunCommandAsync(args).ConfigureAwait(false);
@@ -176,6 +171,11 @@ internal static class Program
             && args[0] is "--memory-echo" or "--memory-pipe-copy")
         {
             return await MemoryBenchmarks.RunCommandAsync(args).ConfigureAwait(false);
+        }
+
+        if (args.Length != 0 && string.Equals(args[0], "--shared-pool-rent", StringComparison.Ordinal))
+        {
+            return SharedPoolRentProbe.RunCommand(args);
         }
 
         if (args is ["--pool-size-class-probe"])

@@ -112,7 +112,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
     public Task ReturnIsReported() => AssertSiteErrorAsync(
         Run(
             "_ = Make(); // site: NAM1013 for the escaped lease; NAM1003 also fires on 'l' inside Make",
-            "static ConcurrentPooled<int> Make()\n{\nNativeConcurrentPool<int> p = new();\nConcurrentPooled<int> l = p.Rent(4, 0);\nreturn l;\n}"),
+            "static ConcurrentPooled<int> Make()\n{\nNativeConcurrentPool<int> p = new();\nConcurrentPooled<int> l = p.Rent(4, static w => w.Fill(0));\nreturn l;\n}"),
         "NAM1013");
 
     [Fact]
@@ -179,7 +179,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
     // The using-declared variable itself is out of scope after its block.
     [Fact]
     public Task CapacityOfScopedUsingVarOutOfScopeIsACompilerError() => AssertCompilerErrorAsync(
-        Run("{\nusing ConcurrentPooled<int> inner = pool.Rent(4, 0);\n}\n_ = inner.Capacity;"),
+        Run("{\nusing ConcurrentPooled<int> inner = pool.Rent(4, static w => w.Fill(0));\n}\n_ = inner.Capacity;"),
         "CS0103");
 
     [Fact]
@@ -216,14 +216,14 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
         Run("for (int i = 0; i < 2; i++)\n{\n_ = lease.Capacity; // site\nlease.Dispose();\n}", dispose: false),
         null);
 
-    // ConcurrentPooled has no move or transfer API (only Rent/RentUninitialized and a scope's Lease produce it, and Dispose
+    // ConcurrentPooled has no move or transfer API (only Rent and LeaseScoped produce it, and Dispose
     // ends it), so no move construct exists to test; copying is covered by the alias tests above.
 
     [Fact]
     public Task CapacityOfLeaseReturnedFromDisposingHelperIsReported() => AssertSiteErrorAsync(
         Run(
             "ConcurrentPooled<int> back = Make();\n_ = back.Capacity; // site",
-            "static ConcurrentPooled<int> Make()\n{\nNativeConcurrentPool<int> p = new();\nConcurrentPooled<int> l = p.Rent(4, 0);\nl.Dispose();\nreturn l;\n}"),
+            "static ConcurrentPooled<int> Make()\n{\nNativeConcurrentPool<int> p = new();\nConcurrentPooled<int> l = p.Rent(4, static w => w.Fill(0));\nl.Dispose();\nreturn l;\n}"),
         null);
 
     [Fact]
@@ -271,7 +271,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
             static void Run()
             {
                 NativeConcurrentPool<int> pool = new();
-                ConcurrentPooled<int> lease = pool.Rent(4, 0);
+                ConcurrentPooled<int> lease = pool.Rent(4, static w => w.Fill(0));
                 lease.Clear();
                 lease.Dispose();
                 pool.Dispose();
@@ -323,7 +323,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
             members,
             "\nstatic void Run()\n{\n",
             "NativeConcurrentPool<int> pool = new();\n",
-            "ConcurrentPooled<int> lease = pool.Rent(4, 0);\n",
+            "ConcurrentPooled<int> lease = pool.Rent(4, static w => w.Fill(0));\n",
             body,
             dispose ? "\nlease.Dispose();" : string.Empty,
             "\npool.Dispose();\n}\n}\n");
