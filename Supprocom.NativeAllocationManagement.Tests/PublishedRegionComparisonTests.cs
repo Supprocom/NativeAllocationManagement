@@ -67,27 +67,35 @@ public sealed class PublishedRegionComparisonTests
         bool candidateFloors = true;
         foreach ((string mode, double ceiling, bool useMedian) in new[] { ("Controlled", 1.10, true), ("Default", 1.25, false) })
         {
-            List<double> ratios = [];
+            // Controlled gates on the summed CPU-time ratio's median; Default on the best-sample Region CPU-time ratio's geometric
+            // mean (background tier-up JIT inflates sums). The other ratios are printed beside it and do not gate.
+            List<double> summed = [], best = [], wall = [];
             for (int pair = 0; pair < 8; pair++)
             {
-                Dictionary<string, double> region = [], best = [];
+                Dictionary<string, (double Wall, double Summed, double Best)> member = [];
                 foreach (string variant in pair % 2 == 0 ? variants : [.. variants.Reverse()])
                 {
-                    (bool passed, double regionTotal, double regionBest) = await RunPairMemberAsync(mode, pair, variant, root).ConfigureAwait(true);
+                    (bool passed, double wallTotal, double summedTotal, double bestSample) = await RunPairMemberAsync(mode, pair, variant, root).ConfigureAwait(true);
                     candidateFloors &= passed || !string.Equals(variant, "Candidate", StringComparison.Ordinal);
-                    region[variant] = regionTotal;
-                    best[variant] = regionBest;
+                    member[variant] = (wallTotal, summedTotal, bestSample);
                 }
 
-                ratios.Add(useMedian ? region["Candidate"] / region["Published"] : best["Candidate"] / best["Published"]);
+                (double candidateWall, double candidateSummed, double candidateBest) = member["Candidate"];
+                (double publishedWall, double publishedSummed, double publishedBest) = member["Published"];
+                summed.Add(candidateSummed / publishedSummed);
+                best.Add(candidateBest / publishedBest);
+                wall.Add(candidateWall / publishedWall);
+                _output.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"{mode} pair {pair}: summed {ClockName} ratio {summed[^1]:F3}, best-sample Region {ClockName} ratio {best[^1]:F3}, wall-time ratio {wall[^1]:F3}"));
             }
 
-            ratios.Sort();
-            double statistic = useMedian
-                ? (ratios[3] + ratios[4]) / 2
-                : Math.Exp(ratios.Average(Math.Log));
-            _output.WriteLine($"{mode}: candidate/published Region {(useMedian ? "CPU" : "best-sample CPU")} time {statistic:F3} ({(useMedian ? "median" : "geometric mean")}), ceiling {ceiling:F2}; ratios {string.Join(' ', ratios.Select(static r => r.ToString("F3", CultureInfo.InvariantCulture)))}");
-            Assert.True(statistic <= ceiling, $"{mode} candidate/published time ratio {statistic} exceeds {ceiling}.");
+            string statisticName = useMedian ? "median" : "geometric mean";
+            double summedStatistic = Statistic(summed, useMedian), bestStatistic = Statistic(best, useMedian), wallStatistic = Statistic(wall, useMedian);
+            string gatedName = useMedian ? $"summed {ClockName} ratio" : $"best-sample Region {ClockName} ratio";
+            double gated = useMedian ? summedStatistic : bestStatistic;
+            _output.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"{mode}: candidate/published {gatedName} {gated:F3} ({statisticName}, gated, ceiling {ceiling:F2}); summed {ClockName} ratio {summedStatistic:F3}, best-sample Region {ClockName} ratio {bestStatistic:F3}, wall-time ratio {wallStatistic:F3} ({statisticName}, reported)"));
+            Assert.True(gated <= ceiling, string.Create(CultureInfo.InvariantCulture, $"{mode} candidate/published {gatedName} {gated:F3} ({statisticName}) exceeds {ceiling:F2}."));
         }
 
         Assert.True(candidateFloors, "A candidate worker missed the Region floor.");
@@ -118,7 +126,7 @@ public sealed class PublishedRegionComparisonTests
         File.Copy(Path.Combine(worker, "PublishedRegionWorker.csproj.in"), Path.Combine(inputs, "PublishedRegionWorker.csproj"));
     }
 
-    private async Task<(bool Passed, double RegionTotal, double RegionBest)> RunPairMemberAsync(string mode, int pair, string variant, string root)
+    private async Task<(bool Passed, double WallTotal, double SummedTotal, double BestSample)> RunPairMemberAsync(string mode, int pair, string variant, string root)
     {
         string name = $"{mode}-{pair}-{variant}";
         string cpuPath = Path.Combine(root, name + ".cpu.json");
@@ -158,8 +166,6 @@ public sealed class PublishedRegionComparisonTests
         Assert.Equal(8, pairs.Length);
         List<double> speedups = [], clockSpeedups = [];
         double clockRegion = 0, clockManaged = 0;
-        // Process CPU time, not wall time: on a loaded machine descheduling inflates whichever process loses the CPU. Windows' coarse
-        // process-time ticks cannot resolve a 7 ms sample, so there (unloaded CI runners) wall time is the clock.
         string clock = OperatingSystem.IsWindows() ? "ElapsedMilliseconds" : "CpuMilliseconds";
         double regionTotal = 0, managedTotal = 0, regionBest = double.MaxValue;
         for (int index = 0; index < pairs.Length; index++)
@@ -213,7 +219,20 @@ public sealed class PublishedRegionComparisonTests
         // The floor the gate holds the candidate to is the same rule on the load-robust clock; the worker's own wall verdict is only checked above.
         clockSpeedups.Sort();
         bool floor = (clockSpeedups[3] + clockSpeedups[4]) / 2 >= 1.10 && (mode is "Default" || clockManaged / clockRegion >= 1.10);
-        return (floor, clockRegion, regionBest);
+        return (floor, regionTotal, clockRegion, regionBest);
+    }
+
+    // The worker records process CPU time (Environment.CpuUsage.TotalTime: user and kernel, so page faults and mapping count) beside
+    // wall time. CPU time leaves out time a thread is descheduled, which load inflates for whichever process loses the CPU; it also
+    // leaves out time blocked or waiting, which is acceptable here: the measured Region loop runs on one thread with an unbudgeted
+    // region whose kernel takes no lock (NativeRegionSimpleTests scans it), and nothing else contends the large-block cache gate.
+    // Windows' coarse process-time ticks cannot resolve a 7 ms sample, so there (unloaded CI runners) wall time is the clock.
+    private static string ClockName => OperatingSystem.IsWindows() ? "wall-time" : "CPU-time";
+
+    private static double Statistic(List<double> ratios, bool median)
+    {
+        List<double> sorted = [.. ratios.Order()];
+        return median ? (sorted[3] + sorted[4]) / 2 : Math.Exp(sorted.Average(Math.Log));
     }
 
     private static void AssertReported(double expected, JsonElement report, string property)
