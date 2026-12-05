@@ -152,19 +152,19 @@ public sealed class NativeConcurrentPool<T> : IDisposable
         return new ConcurrentPooled<T>(lease, length);
     }
 
-    /// <summary>Ends the active generation and releases its storage. Throws NativeAllocationInUseException while a lease or a scope is out.</summary>
+    /// <summary>Ends the active generation and releases its storage. Throws NativeAllocationInUseException while a lease is out.</summary>
     public void ReturnMemoryToNativeMemory() =>
         _kernel.ReturnMemoryToNativeMemory();
 
-    /// <summary>Ends the active generation and detaches its storage. Throws NativeAllocationInUseException while a lease or a scope is out.</summary>
+    /// <summary>Ends the active generation and detaches its storage. Throws NativeAllocationInUseException while a lease is out.</summary>
     public void ReturnMemoryToGarbageCollector() =>
         _kernel.ReturnMemoryToGarbageCollector();
 
-    /// <summary>Starts the next lease generation and reuses this one's storage. Throws NativeAllocationInUseException while a lease or a scope is out, or while a pool.Process callback runs.</summary>
+    /// <summary>Starts the next lease generation and reuses this one's storage. Throws NativeAllocationInUseException while a lease is out.</summary>
     public void ReleaseLeasesToNativeMemory() =>
         _kernel.ReleaseLeasesToNativeMemory();
 
-    /// <summary>Starts the next lease generation and reuses this one's storage; storage that a running pool.Process callback still uses stays with the ended generation until the callback returns. Throws NativeAllocationInUseException while a lease or a scope is out.</summary>
+    /// <summary>Starts the next lease generation and reuses this one's storage. Throws NativeAllocationInUseException while a lease is out.</summary>
     public void ReleaseLeasesToGarbageCollector() =>
         _kernel.ReleaseLeasesToGarbageCollector();
 
@@ -191,6 +191,6 @@ public sealed class NativeConcurrentPool<T> : IDisposable
             NativeTypeLayout.StorageSize<T>(),
             NativeTypeLayout.Alignment<T>());
 
-    /// <summary>Closes the owner after all native ownership returns. Throws NativeAllocationInUseException while a lease or a scope is out.</summary>
+    /// <summary>Closes the owner after all native ownership returns. Throws NativeAllocationInUseException while a lease is out.</summary>
     public void Dispose() => _kernel.Dispose();
 }
