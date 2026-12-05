@@ -109,11 +109,25 @@ public sealed class VoxelAllocatorDiagnosticContractTests
             // A pool-wide release is refused while the lease is out.
             Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
             Assert.Equal(23, value.Read(static view => view[0]));
+            // The disposed lease leaves a free cached record, so Process is a one-shot, not a lease: the release
+            // retires the generation under it, and the fault quarantines it as the operation ends.
             value.Dispose();
             try
             {
-                NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-                pool.ReleaseLeasesToGarbageCollector();
+                _ = pool.Process(1, 23, 0, (view, _) =>
+                {
+                    pool.ReleaseLeasesToGarbageCollector();
+                    PressureAllocatorDiagnosticSnapshot retired = VerifyCompleteMapping(pool.CaptureDiagnosticSnapshot());
+                    Assert.Equal(1, retired.RetiredGenerationCount);
+                    Assert.Equal(1, retired.RetiredSegmentCount);
+                    Assert.Equal(extent, retired.RetiredBytes);
+                    Assert.Equal(extent, retired.OutstandingNativeBytes);
+                    Assert.Equal(0, retired.QuarantinedGenerationCount);
+                    Assert.False(retired.CurrentGenerationQuarantined);
+                    Assert.Equal(23, view[0]);
+                    NativeMemoryTestHooks.FailAfterCommitBoundary(1);
+                    return 0;
+                });
             }
             catch (NativeAllocationQuarantinedException exception) { failure = exception; }
             Assert.NotNull(failure);
