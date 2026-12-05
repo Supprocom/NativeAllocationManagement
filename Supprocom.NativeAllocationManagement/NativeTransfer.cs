@@ -1142,6 +1142,8 @@ internal partial class NativeTransferControl<T>
         _capacity = 0;
         // _loneBorrow is not reset: it is zero once disposal succeeded, and a
         // stale borrow refused since then clears only the slot it took.
+        // Contrived: a stale alias entering a borrow at the instant of disposal and reuse can have
+        // its count erased here; its exit then throws "already zero" instead of corrupting the count.
         NativeOperationAdmission.Reset(ref _operationAdmission);
         _peakBorrows = 0;
         _borrowed = false;

@@ -25,6 +25,7 @@ public readonly struct NativeShared<T> : IDisposable where T : unmanaged
     }
 
     /// <summary>Gets the non-reusable payload identity, not an address.</summary>
+    // Contrived: after disposal the control may have been reused, and Id then names the new payload.
     public long Id => Control.Id;
     /// <summary>Gets this binding's immutable logical range length, not its retained backing cost.</summary>
     public int Length => _length;
@@ -235,6 +236,7 @@ public readonly struct NativeWeak<T> : IDisposable where T : unmanaged
     }
 
     /// <summary>Gets the non-reusable observed payload identity.</summary>
+    // Contrived: after disposal the control may have been reused, and Id then names the new payload.
     public long Id => Control.Id;
     /// <summary>Gets whether strong ownership has permanently expired; validates this observer's release identity.</summary>
     public bool IsExpired => Control.IsExpired(_slot, _version);
