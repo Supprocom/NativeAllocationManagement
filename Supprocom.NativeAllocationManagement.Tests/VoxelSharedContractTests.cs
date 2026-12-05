@@ -1701,9 +1701,9 @@ public sealed class VoxelSharedContractTests
         string stubs = Path.Combine(root, "stubs");
         Directory.CreateDirectory(repo);
         Directory.CreateDirectory(stubs);
-        Assert.Equal(0, RunBash(new ProcessStartInfo("bash") { WorkingDirectory = repo }, "-c",
+        Assert.Equal(0, RunBash(new ProcessStartInfo(TestBash.Path) { WorkingDirectory = repo }, "-c",
             "git init -q && git -c user.name=nam -c user.email=nam@localhost -c commit.gpgsign=false commit -q --allow-empty -m fixture").ExitCode);
-        string commit = RunBash(new ProcessStartInfo("bash") { WorkingDirectory = repo }, "-c", "git rev-parse HEAD").StandardOutput.Trim();
+        string commit = RunBash(new ProcessStartInfo(TestBash.Path) { WorkingDirectory = repo }, "-c", "git rev-parse HEAD").StandardOutput.Trim();
         string version = "1.0.0+" + commit + suffix;
         foreach (string binary in (string[])[
             "Harness/bin/Release/net10.0/VoxelChunkPipeline.Harness.dll",
@@ -1746,7 +1746,7 @@ public sealed class VoxelSharedContractTests
     private static (int ExitCode, string StandardOutput, string StandardError) RunWrapper(
         string repo, string stubs, string? hang, params string[] arguments)
     {
-        ProcessStartInfo start = new("bash") { WorkingDirectory = repo };
+        ProcessStartInfo start = new(TestBash.Path) { WorkingDirectory = repo };
         start.Environment["PATH"] = stubs + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
         start.Environment["STUB_LOG"] = Path.Combine(stubs, "calls.log");
         if (hang is not null)
@@ -3923,7 +3923,7 @@ public sealed class VoxelSharedContractTests
         RunBash(
             string script,
             params string[] arguments)
-        => RunBash(new ProcessStartInfo("bash"), script, arguments);
+        => RunBash(new ProcessStartInfo(TestBash.Path), script, arguments);
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "VSTHRD002", Justification = "This synchronous subprocess fixture drains both streams after the child has exited, without a synchronization context.")]
     private static (

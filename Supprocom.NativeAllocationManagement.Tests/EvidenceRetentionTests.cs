@@ -98,7 +98,7 @@ public sealed class EvidenceRetentionTests
     {
         string root = RepositoryTestPaths.Root;
         string commit = (await RunAsync("git", root, "rev-parse", "HEAD").ConfigureAwait(true)).StandardOutput.Trim();
-        AllocatorPerformanceRegressionTests.WorkerResult result = await RunAsync("bash", root,
+        AllocatorPerformanceRegressionTests.WorkerResult result = await RunAsync(TestBash.Path, root,
             Path.Combine(".github", "ci", "retain.sh"), "linux-x64", evidence, upload, commit).ConfigureAwait(true);
         Assert.Equal(result.StandardError.Length == 0 ? 0 : 1, result.ExitCode);
         return result.StandardError;

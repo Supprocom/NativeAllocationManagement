@@ -13,6 +13,8 @@ export DOTNET_GENERATE_ASPNET_CERTIFICATE=false DOTNET_CLI_USE_MSBUILD_SERVER=0 
 export UseSharedCompilation=false ContinuousIntegrationBuild=true UseArtifactsOutput=true ArtifactsPath=$ev/build
 export NUGET_PACKAGES=$ev/restore-cache NAM_RUN_VOXEL_DEMO=1 NAM_RETAIN_PACKAGE_EVIDENCE=1 NAM_EVIDENCE_ROOT=$ev
 export TMPDIR=$ev/tmp TMP=$ev/tmp TEMP=$ev/tmp
+# Tests start this bash: on Windows a bare "bash" resolves to System32's WSL launcher before PATH.
+export NAM_BASH=$BASH; if command -v cygpath >/dev/null; then NAM_BASH=$(cygpath -w "$BASH"); fi
 
 # A runner or caller must not steer JIT or tiering: the gates set their own.
 # Case-insensitive: Windows reads environment names that way.
