@@ -31,14 +31,17 @@ internal static partial class NativeGeneratedScenarios
                 int slot = reader;
                 readers[slot] = Task.Run(() =>
                 {
-                    using ConcurrentPooled<int> value = pool.Rent(1, writer => writer.Write(payload + slot));
+                    // A free cached record makes Process a one-shot, which is not a lease: a pool-wide
+                    // release refuses while a lease is out, so only a one-shot reader keeps a retired generation busy.
+                    pool.Rent(1, 0).Dispose();
                     try
                     {
-                        value.Access(view =>
+                        _ = pool.Process(1, payload + slot, 0, (view, _) =>
                         {
                             entered.Signal();
                             if (!exits[slot].Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Generated reader exit was not released.");
                             Require(view[0] == payload + slot, "retirement invalidated an entered reader");
+                            return 0;
                         });
                         return false;
                     }

@@ -366,8 +366,9 @@ public sealed class NativeMemoryTraceTests
         NativeMemoryBudget budget = new(128, traceCapacity: 32);
         using NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
         long extent = budget.CaptureStatistics().CommittedBytes;
-        using ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Write(42));
-        lease.Access(view =>
+        // A free cached record makes Process a one-shot, which is not a lease.
+        pool.Rent(1, 0).Dispose();
+        _ = pool.Process(1, 42, 0, (view, _) =>
         {
             pool.ReleaseLeasesToGarbageCollector();
             Assert.Equal(42, view[0]);
@@ -375,6 +376,7 @@ public sealed class NativeMemoryTraceTests
             Assert.Equal(extent, pool.CaptureDiagnosticSnapshot().OutstandingNativeBytes);
             Assert.Equal(extent, pool.CaptureDiagnosticSnapshot().PeakOutstandingNativeBytes);
             Assert.Equal(0, pool.CaptureDiagnosticSnapshot().DetachedNativeBytes);
+            return 0;
         });
         NativeMemoryTraceEvent[] events = CaptureTrace(budget);
         NativeMemoryTraceEvent retired = AssertOne(events, entry => entry.Kind == NativeMemoryTraceKind.GenerationRetired);
@@ -403,16 +405,18 @@ public sealed class NativeMemoryTraceTests
         long extent = budget.CaptureStatistics().CommittedBytes;
         try
         {
-            using ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Write(42));
             NativeAllocationQuarantinedException? failure = null;
             try
             {
-                lease.Access(view =>
-            {
-                pool.ReleaseLeasesToGarbageCollector();
-                Assert.Equal(42, view[0]);
-                NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-            });
+                // A free cached record makes Process a one-shot, which is not a lease.
+                pool.Rent(1, 0).Dispose();
+                _ = pool.Process(1, 42, 0, (view, _) =>
+                {
+                    pool.ReleaseLeasesToGarbageCollector();
+                    Assert.Equal(42, view[0]);
+                    NativeMemoryTestHooks.FailAfterCommitBoundary(1);
+                    return 0;
+                });
             }
             catch (NativeAllocationQuarantinedException exception) { failure = exception; }
             Assert.NotNull(failure);
@@ -521,18 +525,20 @@ public sealed class NativeMemoryTraceTests
         NativeGenerationOwner? retainedOwner = null;
         NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner((operation, owner) =>
         {
-            if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
+            if (string.Equals(operation, nameof(ConcurrentPooled<string>.Access), StringComparison.Ordinal))
             {
                 retainedOwner = owner;
             }
         });
         try
         {
-            using NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
-            using ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Write(42));
-            lease.Access(static view => Assert.Equal(42, view[0]));
+            // Reference storage keeps the admitted operation path, which reports the generation owner.
+            using NativeConcurrentPool<string> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
+            using ConcurrentPooled<string> lease = pool.Rent(1, static writer => writer.Write("42"));
+            lease.Access(static view => Assert.Equal("42", view[0]));
             Assert.NotNull(retainedOwner);
             long id = pool.Id;
+            lease.Dispose();
             pool.ReturnMemoryToGarbageCollector();
             NativeMemoryTraceEvent detached = AssertOne(CaptureTrace(budget), entry =>
                 entry.Kind == NativeMemoryTraceKind.GenerationDetached);

@@ -109,16 +109,18 @@ public sealed class NativeConcurrentPoolMemoryPoolTests
     }
 
     [Fact]
-    public void UnpinnedOwnersOutlivingThePoolThrowOnAccessAndDisposeQuietly()
+    public void PoolDisposeWithAnOwnerOutIsRefusedAndTheMemoryThrowsAfterBoth()
     {
         NativeConcurrentPool<byte> pool = new();
         IMemoryOwner<byte> owner = pool.AsMemoryPool().Rent(64);
         Memory<byte> memory = owner.Memory;
         memory.Span[0] = 1;
+        Assert.Throws<NativeAllocationInUseException>(pool.Dispose);
+        Assert.Equal(1, memory.Span[0]);
+        owner.Dispose();
+        owner.Dispose();
         pool.Dispose();
         Assert.Throws<ObjectDisposedException>(() => memory.Span.Length);
-        owner.Dispose();
-        owner.Dispose();
     }
 
     [Fact]

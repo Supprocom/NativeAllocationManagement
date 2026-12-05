@@ -11,6 +11,15 @@ Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Process<TState, TRe
 Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Process<TState, TResult>(int length, T value, TState state, Supprocom.NativeAllocationManagement.NativeSpanStateProcessor<T, TState, TResult>! processor) -> TResult
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Free = 1 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Reuse = 0 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
+Supprocom.NativeAllocationManagement.ConcurrentPooledExtensions
+static Supprocom.NativeAllocationManagement.ConcurrentPooledExtensions.AsSpan<T>(this in Supprocom.NativeAllocationManagement.ConcurrentPooled<T> lease) -> System.Span<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.LeaseScoped(int length, Supprocom.NativeAllocationManagement.NativeLeaseInitializer<T>! initializer) -> Supprocom.NativeAllocationManagement.ConcurrentPooled<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.RecycleScoped() -> void
+Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.BeginScope() -> Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>
+Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>
+Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.Dispose() -> void
+Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.Lease(int length, Supprocom.NativeAllocationManagement.NativeLeaseInitializer<T>! initializer) -> Supprocom.NativeAllocationManagement.ConcurrentPooled<T>
+Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.NativeConcurrentScope() -> void
 *REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.InitializedPayloadBytes.get -> long
 *REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.PeakInitializedPayloadBytes.get -> long
 *REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.InitializedPayloadBytes.get -> long

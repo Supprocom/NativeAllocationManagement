@@ -191,7 +191,7 @@ internal static class PoolStress
         return total;
     }
 
-    // Statistics and trim run beside the workers; pool-wide release and return invalidate leases (or refuse while one is out).
+    // Statistics and trim run beside the workers; pool-wide release and return refuse while a lease is out.
     private static long Maintain(NativeConcurrentPool<int> ints, NativeConcurrentPool<byte> bytes, StressRun run)
     {
         Random rng = new();

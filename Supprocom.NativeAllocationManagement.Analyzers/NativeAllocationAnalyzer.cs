@@ -108,6 +108,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             Region = runtimeAssembly.GetTypeByMetadataName(
                 Namespace + "NativeRegion");
+            ConcurrentScope = runtimeAssembly.GetTypeByMetadataName(
+                Namespace + "NativeConcurrentScope`1");
             ConcurrentPool = runtimeAssembly.GetTypeByMetadataName(
                 Namespace + "NativeConcurrentPool`1");
             Arena = runtimeAssembly.GetTypeByMetadataName(
@@ -160,6 +162,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal INamedTypeSymbol? Pool { get; }
 
         internal INamedTypeSymbol? Region { get; }
+
+        // The pool's scope is a region-like owner: a using declaration ends it and its leases.
+        internal INamedTypeSymbol? ConcurrentScope { get; }
 
         internal INamedTypeSymbol? ConcurrentPool { get; }
 
@@ -296,6 +301,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 || Is(type, PreparedPool)
                 || Is(type, ConcurrentPool)
                 || Is(type, Region)
+                || Is(type, ConcurrentScope)
                 || Is(type, Arena)
                 || Is(type, ConcurrentArena);
         }
@@ -679,7 +685,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 SyntaxNode syntax = parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_context.CancellationToken)
                     ?? method.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_context.CancellationToken)
                     ?? throw new InvalidOperationException("The NativeRegion parameter has no source declaration.");
-                Report(NativeAllocationDiagnosticDescriptors.RegionMustBeUsing, syntax, parameter.Name);
+                Report(LexicalDescriptor(parameter.Type), syntax, parameter.Name);
             }
         }
 
@@ -2525,6 +2531,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             OwnerState? owner = GetOwner(instance);
             OwnerState? borrowedOwner = null;
 
+            if (string.Equals(operation.TargetMethod.Name, "BeginScope", StringComparison.Ordinal)
+                && NativeSymbols.Is(operation.Type, _symbols.ConcurrentScope))
+            {
+                RegisterOwner(operation);
+            }
+
             if (handle is not null)
             {
                 if (!CheckHandleUse(handle, operation.Syntax, operation.TargetMethod.Name))
@@ -2982,7 +2994,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             if (value is not null && value is not IObjectCreationOperation
-                && !IsHandleCreatingInvocation(value) && !IsPooledMoveInvocation(value))
+                && !IsScopeCreation(value) && !IsHandleCreatingInvocation(value) && !IsPooledMoveInvocation(value))
             {
                 Target target = GetTarget(operation.Target);
                 if (IsHandleType(value.Type) && GetHandle(value) is HandleState handle)
@@ -3034,7 +3046,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             if (value is not null && value is not IObjectCreationOperation
-                && !IsHandleCreatingInvocation(value) && !IsPooledMoveInvocation(value))
+                && !IsScopeCreation(value) && !IsHandleCreatingInvocation(value) && !IsPooledMoveInvocation(value))
             {
                 Target target = new(operation.Symbol, operation.Syntax);
                 if (IsHandleType(value.Type) && GetHandle(value) is HandleState handle)
@@ -5637,14 +5649,17 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        private void RegisterOwner(IObjectCreationOperation operation)
+        // A new owner, or a pool's BeginScope result, which a using declaration ends like a region.
+        private void RegisterOwner(IOperation operation)
         {
             Target target = FindTarget(operation);
             bool isRegion = IsNativeRegion(operation.Type);
             bool isUsing = isRegion
                 ? IsDirectRegionUsingSyntax(operation.Syntax, target.Symbol)
                 : IsUsingSyntax(operation.Syntax, target.Symbol);
-            bool requiresDeterministicReturn = IsNativeArena(operation.Type) || RequiresDeterministicReturn(operation);
+            IObjectCreationOperation? creation = operation as IObjectCreationOperation;
+            bool requiresDeterministicReturn = IsNativeArena(operation.Type)
+                || (creation is not null && RequiresDeterministicReturn(creation));
             TextSpan? regionScope = isRegion && isUsing ? GetUsingScope(operation.Syntax, target.Symbol) : null;
 
             if (target.Symbol is null)
@@ -5652,7 +5667,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 if (isRegion)
                 {
                     Report(
-                        NativeAllocationDiagnosticDescriptors.RegionMustBeUsing,
+                        LexicalDescriptor(operation.Type),
                         operation.Syntax,
                         "the temporary owner");
                 }
@@ -5682,7 +5697,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && IsStableFieldOwner(stableField);
             owner.ScopedOwnerEligible = target.Symbol is ILocalSymbol
                 && (!isRegion || isUsing);
-            switch (GetDeclarationActivation(operation))
+            switch (creation is null ? DeclarationActivation.Active : GetDeclarationActivation(creation))
             {
                 case DeclarationActivation.Unleased:
                     owner.Unleased = true;
@@ -5695,12 +5710,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (isRegion && !isUsing)
             {
-                Report(NativeAllocationDiagnosticDescriptors.RegionMustBeUsing, operation.Syntax, target.Symbol.Name);
+                Report(LexicalDescriptor(operation.Type), operation.Syntax, target.Symbol.Name);
             }
 
             if (isRegion && target.Symbol is IFieldSymbol)
             {
-                Report(NativeAllocationDiagnosticDescriptors.RegionMustBeUsing, operation.Syntax, target.Symbol.Name);
+                Report(LexicalDescriptor(operation.Type), operation.Syntax, target.Symbol.Name);
             }
 
             if (requiresDeterministicReturn
@@ -5775,7 +5790,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             Target target = FindTarget(operation);
-            bool scopedAcquisition = AcquisitionName(operation.TargetMethod.Name) is "LeaseScoped" or "ScratchScoped";
+            bool scopedAcquisition = AcquisitionName(operation.TargetMethod.Name) is "ScratchScoped";
             if (target.Symbol is null
                 && !scopedAcquisition
                 && (owner.IsArena || owner.IsRegion)
@@ -6046,7 +6061,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
                 return;
             }
-            if (AcquisitionName(name) is "Rent" or "TryRent" or "TryScratch" or "TryScratchScoped" or "Lease" or "Scratch" or "LeaseScoped" or "ScratchScoped"
+            if (AcquisitionName(name) is "Rent" or "TryRent" or "TryScratch" or "TryScratchScoped" or "Lease" or "Scratch" or "ScratchScoped" or "BeginScope"
                 || (string.Equals(name, "Process", StringComparison.Ordinal) && NativeSymbols.Is(owner.Type, _symbols.Pool)))
             {
                 CheckOwnerActive(owner, syntax, name);
@@ -6263,7 +6278,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (string.Equals(name, "Dispose", StringComparison.Ordinal))
             {
-                if (owner.IsUsing && !owner.IsRegion)
+                if (owner.IsUsing && (!owner.IsRegion || NativeSymbols.Is(owner.Type, _symbols.ConcurrentScope)))
                 {
                     Report(NativeAllocationDiagnosticDescriptors.ScopedLifecycle, syntax, owner.DisplayName, name);
                     return;
@@ -6459,7 +6474,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     {
                         Report(NativeAllocationDiagnosticDescriptors.InvalidLifecycle, invocation, owner.DisplayName, lifecycleName);
                     }
-                    else if (owner.IsUsing && !owner.IsRegion && lifecycleName is not ("Reset" or "RecycleScoped"))
+                    else if (owner.IsUsing && (!owner.IsRegion || NativeSymbols.Is(owner.Type, _symbols.ConcurrentScope)) && lifecycleName is not ("Reset" or "RecycleScoped"))
                     {
                         Report(
                             NativeAllocationDiagnosticDescriptors.ScopedLifecycle,
@@ -6674,6 +6689,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
             }
         }
+
+        // pool.BeginScope() creates the scope owner; it is not an alias of the pool.
+        private bool IsScopeCreation(IOperation value) =>
+            value is IInvocationOperation invocation
+            && string.Equals(invocation.TargetMethod.Name, "BeginScope", StringComparison.Ordinal)
+            && NativeSymbols.Is(value.Type, _symbols.ConcurrentScope);
 
         private OwnerState? GetOwner(IOperation? operation)
         {
@@ -8084,8 +8105,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             return operation is IInvocationOperation invocation
                 && AcquisitionName(invocation.TargetMethod.Name) is var name
-                && (((name is "Rent" or "LeaseScoped") && IsNativePool(invocation.TargetMethod.ContainingType))
-                    || ((name is "Lease" or "LeaseScoped") && IsNativeRegion(invocation.TargetMethod.ContainingType))
+                && ((string.Equals(name, "Rent", StringComparison.Ordinal) && IsNativePool(invocation.TargetMethod.ContainingType))
+                    || (string.Equals(name, "Lease", StringComparison.Ordinal) && IsNativeRegion(invocation.TargetMethod.ContainingType))
                     || ((name is "Scratch" or "ScratchScoped") && IsNativeArena(invocation.TargetMethod.ContainingType)));
         }
 
@@ -8110,8 +8131,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         };
 
         private bool IsNonRetainingCompositeLeaseOperation(IInvocationOperation operation) =>
-            (operation.TargetMethod.Name is "Access" or "InitializeScoped" or "TryInitializeScoped")
-            && NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.LeaseOperations);
+            ((operation.TargetMethod.Name is "Access" or "InitializeScoped" or "TryInitializeScoped")
+                && NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.LeaseOperations))
+            // The AsSpan extension takes the lease by in and keeps nothing.
+            || (string.Equals(operation.TargetMethod.Name, "AsSpan", StringComparison.Ordinal)
+                && string.Equals(operation.TargetMethod.ContainingType.Name, "ConcurrentPooledExtensions", StringComparison.Ordinal)
+                && string.Equals(operation.TargetMethod.ContainingNamespace.ToDisplayString(), "Supprocom.NativeAllocationManagement", StringComparison.Ordinal));
 
         private bool IsScopedGroupInitialization(IInvocationOperation operation) =>
             string.Equals(operation.TargetMethod.Name, "InitializeScoped", StringComparison.Ordinal)
@@ -8323,8 +8348,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private bool IsNativeRegion(ITypeSymbol? type)
         {
-            return NativeSymbols.Is(type, _symbols.Region);
+            return NativeSymbols.Is(type, _symbols.Region)
+                || NativeSymbols.Is(type, _symbols.ConcurrentScope);
         }
+
+        // Same NAM1006 rule; a scope gets its own wording.
+        private DiagnosticDescriptor LexicalDescriptor(ITypeSymbol? type) =>
+            NativeSymbols.Is(type, _symbols.ConcurrentScope)
+                ? NativeAllocationDiagnosticDescriptors.ScopeMustBeUsing
+                : NativeAllocationDiagnosticDescriptors.RegionMustBeUsing;
 
         private bool IsNativeArena(ITypeSymbol? type)
         {

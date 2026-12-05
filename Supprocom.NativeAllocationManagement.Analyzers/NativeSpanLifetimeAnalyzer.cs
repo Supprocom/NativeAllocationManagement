@@ -341,7 +341,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
 
             if (_symbols.IsLeaseAsSpan(invocation))
             {
-                IOperation? receiver = invocation.Instance is null ? null : Unwrap(invocation.Instance);
+                IOperation? receiver = Symbols.AsSpanReceiver(invocation) is { } receiverOperation ? Unwrap(receiverOperation) : null;
                 if (receiver is IInvocationOperation acquisition && _symbols.IsAcquisition(acquisition.TargetMethod))
                 {
                     return new SpanFact(null, SymbolOf(acquisition.Instance), acquisition.TargetMethod.Name.IndexOf("Scoped", StringComparison.Ordinal) >= 0, null, isMemory: false);
@@ -556,11 +556,12 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         private readonly INamedTypeSymbol? _preparedPooled;
         private readonly INamedTypeSymbol? _arenaLease;
         private readonly INamedTypeSymbol? _local;
+        private readonly INamedTypeSymbol? _concurrentPooled;
         private readonly INamedTypeSymbol? _arena;
         private readonly INamedTypeSymbol? _region;
+        private readonly INamedTypeSymbol? _scope;
         private readonly INamedTypeSymbol? _transfer;
         private readonly INamedTypeSymbol? _shared;
-        private readonly INamedTypeSymbol? _concurrentPooled;
 
         internal Symbols(Compilation compilation)
         {
@@ -574,17 +575,18 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             _preparedPooled = runtime.GetTypeByMetadataName(Namespace + "PreparedPooled`1");
             _arenaLease = runtime.GetTypeByMetadataName(Namespace + "ArenaLease`1");
             _local = runtime.GetTypeByMetadataName(Namespace + "Local`1");
+            _concurrentPooled = runtime.GetTypeByMetadataName(Namespace + "ConcurrentPooled`1");
             _arena = runtime.GetTypeByMetadataName(Namespace + "NativeArena");
             _region = runtime.GetTypeByMetadataName(Namespace + "NativeRegion");
+            _scope = runtime.GetTypeByMetadataName(Namespace + "NativeConcurrentScope`1");
             _transfer = runtime.GetTypeByMetadataName(Namespace + "NativeTransfer`1");
             _shared = runtime.GetTypeByMetadataName(Namespace + "NativeShared`1");
-            _concurrentPooled = runtime.GetTypeByMetadataName(Namespace + "ConcurrentPooled`1");
         }
 
         internal bool IsAvailable => _pooled is not null;
 
         internal bool IsLease(ITypeSymbol? type) =>
-            Is(type, _pooled) || Is(type, _preparedPooled) || Is(type, _arenaLease) || Is(type, _local);
+            Is(type, _pooled) || Is(type, _preparedPooled) || Is(type, _arenaLease) || Is(type, _local) || Is(type, _concurrentPooled);
 
         // The owners whose AsMemory() hands out a Memory<T> bound to their lifetime.
         internal bool IsMemoryOwner(ITypeSymbol? type) =>
@@ -601,17 +603,25 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             && string.Equals(invocation.TargetMethod.Name, "AsMemory", StringComparison.Ordinal)
             && IsMemoryOwner(invocation.TargetMethod.ContainingType);
 
-        internal bool IsBumpOwner(ITypeSymbol? type) => Is(type, _arena) || Is(type, _region);
+        internal bool IsBumpOwner(ITypeSymbol? type) => Is(type, _arena) || Is(type, _region) || Is(type, _scope);
 
         // Span may be visible through several reference assemblies; match its definition by name.
         internal static bool IsSpan(ITypeSymbol? type) =>
             type is INamedTypeSymbol named
             && named.OriginalDefinition.ToDisplayString() is "System.Span<T>" or "System.ReadOnlySpan<T>";
 
+        // The concurrent lease's AsSpan is an extension: its receiver is the first argument.
         internal bool IsLeaseAsSpan(IOperation operation) =>
             operation is IInvocationOperation invocation
             && string.Equals(invocation.TargetMethod.Name, "AsSpan", StringComparison.Ordinal)
-            && IsLease(invocation.TargetMethod.ContainingType);
+            && (invocation.TargetMethod.IsExtensionMethod
+                ? IsLease(AsSpanReceiver(invocation)?.Type)
+                : IsLease(invocation.TargetMethod.ContainingType));
+
+        internal static IOperation? AsSpanReceiver(IInvocationOperation invocation) =>
+            invocation.TargetMethod.IsExtensionMethod && invocation.Arguments.Length != 0
+                ? invocation.Arguments[0].Value
+                : invocation.Instance;
 
         internal bool IsAcquisition(IMethodSymbol method) =>
             method.Name is "Rent" or "TryRent" or "Scratch" or "ScratchScoped" or "TryScratch" or "TryScratchScoped" or "Lease"

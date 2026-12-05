@@ -157,6 +157,11 @@ internal static class Program
             return await PooledPerformanceRegression.RunCommandAsync(args).ConfigureAwait(false);
         }
 
+        if (args is ["--concurrent-pool-held-probe"])
+        {
+            return ConcurrentPoolHeldLeaseProbe.RunCommand();
+        }
+
         if (args.Length != 0 && string.Equals(args[0], "--memory-native-handoff", StringComparison.Ordinal))
         {
             return await MemoryHandoffBenchmarks.RunCommandAsync(args).ConfigureAwait(false);

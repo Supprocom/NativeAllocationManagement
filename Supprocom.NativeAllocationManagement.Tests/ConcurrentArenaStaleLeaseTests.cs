@@ -38,5 +38,6 @@ public sealed class ConcurrentArenaStaleLeaseTests
         fresh.Access(view => seen = view[0]);
         Assert.False(reached, "composite (arena, stale) let a stale lease run");
         Assert.Equal("new", seen);
+        partner.Dispose();
     }
 }

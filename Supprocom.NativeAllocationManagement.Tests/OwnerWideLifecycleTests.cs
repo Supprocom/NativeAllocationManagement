@@ -18,6 +18,7 @@ public sealed class OwnerWideLifecycleTests
             {
                 ConcurrentPooled<int> current = pool.Rent(1, static writer => writer.Fill(default!));
                 current.Access(__namIndexedView => __namIndexedView[0] = 7);
+                current.Dispose();
 
                 NativeAllocationInUseException rejection =
                     Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
@@ -159,6 +160,7 @@ public sealed class OwnerWideLifecycleTests
             {
                 ConcurrentPooled<int> current = pool.Rent(1, static writer => writer.Fill(default!));
                 current.Access(__namIndexedView => __namIndexedView[0] = 8);
+                current.Dispose();
                 long freeBeforeReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
 
                 pool.ReturnMemoryToGarbageCollector();
@@ -166,8 +168,9 @@ public sealed class OwnerWideLifecycleTests
                 Assert.Equal(freeBeforeReturn, NativeMemoryTestHooks.Snapshot().FreeCount);
                 pool.LeaseFromMemory();
                 ConcurrentPooled<int> fresh = pool.Rent(1, static writer => writer.Fill(default!));
-                Assert.Equal([4L], pool.CurrentSegmentOrdinalsForTest);
+                Assert.Equal([5L], pool.CurrentSegmentOrdinalsForTest);
                 Assert.Equal(0, fresh.Read(__namIndexedView => __namIndexedView[0]));
+                fresh.Dispose();
                 long freeBeforeStrictReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
                 pool.ReturnMemoryToNativeMemory();
                 Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
@@ -241,10 +244,8 @@ public sealed class OwnerWideLifecycleTests
         List<NativeGenerationOwner> retainedOwners = [];
         NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner((operation, owner) =>
         {
-            if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
-            {
-                retainedOwners.Add(owner);
-            }
+            _ = operation;
+            retainedOwners.Add(owner);
         });
         long detachedBytesAfterFinalization = -1;
 
@@ -363,10 +364,8 @@ public sealed class OwnerWideLifecycleTests
         NativeGenerationOwner? retainedOwner = null;
         NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner((operation, owner) =>
         {
-            if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
-            {
-                retainedOwner = owner;
-            }
+            _ = operation;
+            retainedOwner = owner;
         });
         BusyGenerationSet busy = StartBusyPoolGenerations(pool, 1);
         long freeBeforeFreshReturn = -1;
@@ -801,13 +800,18 @@ public sealed class OwnerWideLifecycleTests
     {
         try
         {
-            ConcurrentPooled<int> lease = pool.Rent(length, static writer => writer.Fill(default!));
-            lease.Access(__namIndexedView => __namIndexedView[0] = value);
-            lease.Access(_ =>
-            {
-                entry.Set();
-                allow.Wait(TimeSpan.FromSeconds(10));
-            });
+            // A free cached record makes Process a one-shot, which is not a lease.
+            pool.Rent(1, 0).Dispose();
+            _ = pool.Process(
+                length,
+                value,
+                0,
+                (_, _) =>
+                {
+                    entry.Set();
+                    allow.Wait(TimeSpan.FromSeconds(10));
+                    return 0;
+                });
             return null;
         }
         catch (Exception exception)

@@ -177,8 +177,9 @@ public sealed class NativeTransferDiagnosticsTests
         Assert.Equal(pool.Id, alias.CaptureSnapshot().OwnerId);
         Assert.True(alias.CaptureSnapshot().AllocationId > 0);
         Assert.Equal(extent, alias.CaptureSnapshot().OwnedBackingBytes);
-        pool.ReturnMemoryToGarbageCollector();
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
         alias.Dispose();
+        pool.ReturnMemoryToGarbageCollector();
         Assert.Equal(1, alias.CaptureSnapshot().PayloadReturnCount);
         GC.Collect();
         GC.WaitForPendingFinalizers();
@@ -292,29 +293,32 @@ public sealed class NativeTransferDiagnosticsTests
     }
 
     [Fact]
-    public void AllocatorNativeReturnRevokesAuthorityWithoutInventingControlCleanup()
+    public void AllocatorNativeReturnIsRefusedWhileOwnedAndThenLeavesNoControlCleanup()
     {
         NativeMemoryBudget budget = new(128);
         using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
         NativeTransfer<int> owner = pool.RentTransferable(1, static writer => writer.Write(42));
         long extent = owner.CaptureSnapshot().OwnedBackingBytes;
-        pool.ReturnMemoryToNativeMemory();
-        NativeTransferStatistics invalid = owner.CaptureSnapshot();
-        Assert.Equal(NativeTransferLifecycle.Invalidated, invalid.Lifecycle);
-        Assert.False(invalid.BindingIsActive);
-        Assert.Equal(0, invalid.LiveUniqueOwnerCount);
-        Assert.Equal(0, invalid.OwnedBackingBytes);
-        Assert.Equal(extent, invalid.PeakOwnedBackingBytes);
-        Assert.True(invalid.HasReturnObligation);
-        Assert.Equal(0, invalid.PayloadReturnCount);
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
+        NativeTransferStatistics live = owner.CaptureSnapshot();
+        Assert.True(live.BindingIsActive);
+        Assert.Equal(1, live.LiveUniqueOwnerCount);
+        Assert.Equal(extent, live.OwnedBackingBytes);
+        Assert.True(live.HasReturnObligation);
+        Assert.Equal(0, live.PayloadReturnCount);
         owner.Dispose();
+        Assert.False(owner.CaptureSnapshot().BindingIsActive);
+        Assert.Equal(0, owner.CaptureSnapshot().LiveUniqueOwnerCount);
+        pool.ReturnMemoryToNativeMemory();
+        Assert.Equal(NativeTransferLifecycle.Returned, owner.CaptureSnapshot().Lifecycle);
+        Assert.Equal(extent, owner.CaptureSnapshot().PeakOwnedBackingBytes);
         Assert.False(owner.CaptureSnapshot().HasReturnObligation);
         Assert.Equal(1, owner.CaptureSnapshot().PayloadReturnCount);
         Assert.Equal(1, budget.CaptureStatistics().FreeCount);
     }
 
     [Fact]
-    public void EnteredBorrowAcrossGcDetachRemainsInitializedWithoutLiveBindingAuthority()
+    public void EnteredBorrowRefusesGcDetachUntilTheTransferIsDisposed()
     {
         NativeMemoryBudget budget = new(128);
         using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
@@ -322,16 +326,15 @@ public sealed class NativeTransferDiagnosticsTests
         long extent = owner.CaptureSnapshot().OwnedBackingBytes;
         owner.Access(view =>
         {
-            pool.ReturnMemoryToGarbageCollector();
+            Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
             NativeTransferStatistics entered = owner.CaptureSnapshot();
-            Assert.False(entered.BindingIsActive);
-            Assert.Equal(0, entered.LiveUniqueOwnerCount);
             Assert.Equal(1, entered.ActiveBorrowCount);
             Assert.Equal(extent, entered.OwnedBackingBytes);
             Assert.Equal(42, view[0]);
         });
         Assert.Equal(extent, owner.CaptureSnapshot().OwnedBackingBytes);
         owner.Dispose();
+        pool.ReturnMemoryToGarbageCollector();
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();

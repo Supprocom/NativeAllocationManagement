@@ -106,11 +106,12 @@ public sealed class NativeOwnerDiagnosticContractTests
         };
         try
         {
-            using ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Write(42));
             NativeAllocationQuarantinedException? failure = null;
             try
             {
-                value.Access(view =>
+                // A free cached record makes Process a one-shot, which is not a lease.
+                pool.Rent(1, 0).Dispose();
+                _ = pool.Process(1, 42, 0, (view, _) =>
                 {
                     pool.ReleaseLeasesToGarbageCollector();
                     NativeOwnerDiagnosticOracle.VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected,
@@ -118,6 +119,7 @@ public sealed class NativeOwnerDiagnosticContractTests
                     Assert.Equal(42, view[0]);
                     Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
                     if (quarantine) NativeMemoryTestHooks.FailAfterCommitBoundary(1);
+                    return 0;
                 });
             }
             catch (NativeAllocationQuarantinedException exception) { failure = exception; }

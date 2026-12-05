@@ -216,7 +216,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
         Run("for (int i = 0; i < 2; i++)\n{\n_ = lease.Capacity; // site\nlease.Dispose();\n}", dispose: false),
         null);
 
-    // ConcurrentPooled has no move or transfer API (only Rent/RentUninitialized/LeaseScoped produce it and Dispose
+    // ConcurrentPooled has no move or transfer API (only Rent/RentUninitialized and a scope's Lease produce it, and Dispose
     // ends it), so no move construct exists to test; copying is covered by the alias tests above.
 
     [Fact]
