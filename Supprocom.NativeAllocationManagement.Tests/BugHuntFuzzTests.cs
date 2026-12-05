@@ -95,41 +95,41 @@ public sealed class BugHuntFuzzTests
                     case 0:
                     case 1:
                     case 2:
-                    {
-                        if (live[slot]) break;
-                        int n = Lengths[rnd.Next(Lengths.Length)];
-                        int b = rnd.Next(1000) * 1000;
-                        bool inject = rnd.Next(6) == 0;
-                        if (inject) NativeMemoryTestHooks.FailNextAllocation();
-                        try
                         {
-                            if (op == 0)
+                            if (live[slot]) break;
+                            int n = Lengths[rnd.Next(Lengths.Length)];
+                            int b = rnd.Next(1000) * 1000;
+                            bool inject = rnd.Next(6) == 0;
+                            if (inject) NativeMemoryTestHooks.FailNextAllocation();
+                            try
                             {
-                                slots.At(slot) = pool.Rent(n, w => { for (int i = 0; i < n; i++) w.Write(b + i); });
+                                if (op == 0)
+                                {
+                                    slots.At(slot) = pool.Rent(n, w => { for (int i = 0; i < n; i++) w.Write(b + i); });
+                                }
+                                else if (op == 1)
+                                {
+                                    slots.At(slot) = pool.Rent(n, -b - 1);
+                                }
+                                else
+                                {
+                                    slots.At(slot) = pool.RentUninitialized(n);
+                                    Span<int> s = slots.At(slot).AsSpan();
+                                    for (int i = 0; i < s.Length; i++) s[i] = b + i;
+                                }
                             }
-                            else if (op == 1)
+                            catch (NativeAllocationFailedException) when (inject)
                             {
-                                slots.At(slot) = pool.Rent(n, -b - 1);
+                                Drain();
+                                break;
                             }
-                            else
-                            {
-                                slots.At(slot) = pool.RentUninitialized(n);
-                                Span<int> s = slots.At(slot).AsSpan();
-                                for (int i = 0; i < s.Length; i++) s[i] = b + i;
-                            }
-                        }
-                        catch (NativeAllocationFailedException) when (inject)
-                        {
-                            Drain();
+                            baseValue[slot] = b;
+                            constant[slot] = op == 1;
+                            len[slot] = n; live[slot] = true;
+                            Assert.Equal(n, slots.At(slot).Length);
+                            Assert.True(slots.At(slot).Capacity >= n);
                             break;
                         }
-                        baseValue[slot] = b;
-                        constant[slot] = op == 1;
-                        len[slot] = n; live[slot] = true;
-                        Assert.Equal(n, slots.At(slot).Length);
-                        Assert.True(slots.At(slot).Capacity >= n);
-                        break;
-                    }
                     case 3:
                     case 4:
                         if (!live[slot]) break;
@@ -143,32 +143,32 @@ public sealed class BugHuntFuzzTests
                         pool.TrimRetainedMemoryByBytes((nuint)rnd.Next(0, 100_000));
                         break;
                     case 7:
-                    {
-                        // Initializer that throws partway.
-                        int n = Lengths[rnd.Next(1, Lengths.Length)];
-                        Assert.Throws<InvalidOperationException>(() =>
-                            pool.Rent(n, w => { w.Write(1); throw new InvalidOperationException("x"); }));
-                        break;
-                    }
+                        {
+                            // Initializer that throws partway.
+                            int n = Lengths[rnd.Next(1, Lengths.Length)];
+                            Assert.Throws<InvalidOperationException>(() =>
+                                pool.Rent(n, w => { w.Write(1); throw new InvalidOperationException("x"); }));
+                            break;
+                        }
                     case 8:
-                    {
-                        // Move to a free slot.
-                        if (!live[slot]) break;
-                        int to = rnd.Next(PoolSlots.Count);
-                        if (live[to]) break;
-                        Pooled<int> moved = Pooled<int>.Move(ref slots.At(slot));
-                        slots.At(to) = moved;
-                        live[to] = true; live[slot] = false;
-                        len[to] = len[slot]; baseValue[to] = baseValue[slot]; constant[to] = constant[slot];
-                        break;
-                    }
+                        {
+                            // Move to a free slot.
+                            if (!live[slot]) break;
+                            int to = rnd.Next(PoolSlots.Count);
+                            if (live[to]) break;
+                            Pooled<int> moved = Pooled<int>.Move(ref slots.At(slot));
+                            slots.At(to) = moved;
+                            live[to] = true; live[slot] = false;
+                            len[to] = len[slot]; baseValue[to] = baseValue[slot]; constant[to] = constant[slot];
+                            break;
+                        }
                     default:
-                    {
-                        int n = Lengths[rnd.Next(Lengths.Length)];
-                        int r = pool.Process(n, 7, 0, static (span, state) => span.Length == 0 ? 0 : span[^1]);
-                        Assert.Equal(n == 0 ? 0 : 7, r);
-                        break;
-                    }
+                        {
+                            int n = Lengths[rnd.Next(Lengths.Length)];
+                            int r = pool.Process(n, 7, 0, static (span, state) => span.Length == 0 ? 0 : span[^1]);
+                            Assert.Equal(n == 0 ? 0 : 7, r);
+                            break;
+                        }
                 }
 
                 for (int i = 0; i < PoolSlots.Count; i++)

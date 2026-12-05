@@ -91,53 +91,53 @@ public sealed class BugHuntFuzz2Tests
                 case 1:
                 case 2:
                 case 3:
-                {
-                    int n = Lengths[rnd.Next(Lengths.Length)];
-                    int b = rnd.Next(1000) * 1000;
-                    bool sc = rnd.Next(2) == 0;
-                    bool inject = rnd.Next(6) == 0;
-                    if (inject) NativeMemoryTestHooks.FailNextAllocation();
-                    ArenaLease<int> lease;
-                    try
                     {
-                        if (op == 0 || op == 3)
+                        int n = Lengths[rnd.Next(Lengths.Length)];
+                        int b = rnd.Next(1000) * 1000;
+                        bool sc = rnd.Next(2) == 0;
+                        bool inject = rnd.Next(6) == 0;
+                        if (inject) NativeMemoryTestHooks.FailNextAllocation();
+                        ArenaLease<int> lease;
+                        try
                         {
-                            lease = sc ? arena.ScratchScoped<int>(n, w => { for (int i = 0; i < n; i++) w.Write(b + i); })
-                                       : arena.Scratch<int>(n, w => { for (int i = 0; i < n; i++) w.Write(b + i); });
+                            if (op == 0 || op == 3)
+                            {
+                                lease = sc ? arena.ScratchScoped<int>(n, w => { for (int i = 0; i < n; i++) w.Write(b + i); })
+                                           : arena.Scratch<int>(n, w => { for (int i = 0; i < n; i++) w.Write(b + i); });
+                            }
+                            else if (op == 1)
+                            {
+                                lease = sc ? arena.ScratchScoped(n, -b - 1) : arena.Scratch(n, -b - 1);
+                            }
+                            else
+                            {
+                                lease = sc ? arena.ScratchScopedUninitialized<int>(n) : arena.ScratchUninitialized<int>(n);
+                                Span<int> s = lease.AsSpan();
+                                for (int i = 0; i < s.Length; i++) s[i] = b + i;
+                            }
                         }
-                        else if (op == 1)
+                        catch (NativeAllocationFailedException) when (inject)
                         {
-                            lease = sc ? arena.ScratchScoped(n, -b - 1) : arena.Scratch(n, -b - 1);
+                            BugHuntFuzzTests.Drain();
+                            break;
                         }
-                        else
-                        {
-                            lease = sc ? arena.ScratchScopedUninitialized<int>(n) : arena.ScratchUninitialized<int>(n);
-                            Span<int> s = lease.AsSpan();
-                            for (int i = 0; i < s.Length; i++) s[i] = b + i;
-                        }
-                    }
-                    catch (NativeAllocationFailedException) when (inject)
-                    {
-                        BugHuntFuzzTests.Drain();
+                        slots.At(slot) = lease;
+                        baseValue[slot] = b;
+                        constant[slot] = op == 1;
+                        len[slot] = n; live[slot] = true; scoped[slot] = sc;
                         break;
                     }
-                    slots.At(slot) = lease;
-                    baseValue[slot] = b;
-                    constant[slot] = op == 1;
-                    len[slot] = n; live[slot] = true; scoped[slot] = sc;
-                    break;
-                }
                 case 4:
-                {
-                    int n = Lengths[rnd.Next(1, Lengths.Length)];
-                    bool sc = rnd.Next(2) == 0;
-                    Assert.Throws<InvalidOperationException>(() =>
                     {
-                        NativeLeaseInitializer<int> init = w => { w.Write(1); throw new InvalidOperationException("x"); };
-                        if (sc) arena.ScratchScoped(n, init); else arena.Scratch(n, init);
-                    });
-                    break;
-                }
+                        int n = Lengths[rnd.Next(1, Lengths.Length)];
+                        bool sc = rnd.Next(2) == 0;
+                        Assert.Throws<InvalidOperationException>(() =>
+                        {
+                            NativeLeaseInitializer<int> init = w => { w.Write(1); throw new InvalidOperationException("x"); };
+                            if (sc) arena.ScratchScoped(n, init); else arena.Scratch(n, init);
+                        });
+                        break;
+                    }
                 case 5:
                     arena.Reset();
                     Array.Clear(live);
@@ -153,25 +153,25 @@ public sealed class BugHuntFuzz2Tests
                     arena.TrimRetainedMemoryByBytes((nuint)rnd.Next(0, 200_000));
                     break;
                 case 9:
-                {
-                    // Growth while a span is held through Access.
-                    if (!live[slot]) break;
-                    int n = Lengths[rnd.Next(Lengths.Length)];
-                    int bb = baseValue[slot]; int ln = len[slot];
-                    slots.At(slot).Access(view =>
                     {
-                        view.AsSpan();
-                    });
-                    break;
-                }
+                        // Growth while a span is held through Access.
+                        if (!live[slot]) break;
+                        int n = Lengths[rnd.Next(Lengths.Length)];
+                        int bb = baseValue[slot]; int ln = len[slot];
+                        slots.At(slot).Access(view =>
+                        {
+                            view.AsSpan();
+                        });
+                        break;
+                    }
                 default:
-                {
-                    int n = Lengths[rnd.Next(Lengths.Length)];
-                    ArenaLease<int> t = arena.Scratch(n, 5);
-                    // leave it untracked
-                    _ = t;
-                    break;
-                }
+                    {
+                        int n = Lengths[rnd.Next(Lengths.Length)];
+                        ArenaLease<int> t = arena.Scratch(n, 5);
+                        // leave it untracked
+                        _ = t;
+                        break;
+                    }
             }
 
             for (int i = 0; i < ArenaSlots.Count; i++)
@@ -263,45 +263,45 @@ public sealed class BugHuntFuzz2Tests
                 case 0:
                 case 1:
                 case 2:
-                {
-                    int n = Lengths[rnd.Next(Lengths.Length)];
-                    int b = rnd.Next(1000) * 1000;
-                    bool inject = rnd.Next(6) == 0;
-                    if (inject) NativeMemoryTestHooks.FailNextAllocation();
-                    IntPtr made;
-                    try
                     {
-                        made = MakeLocal(ref region, op, n, b);
-                    }
-                    catch (NativeAllocationFailedException) when (inject)
-                    {
-                        BugHuntFuzzTests.Drain();
+                        int n = Lengths[rnd.Next(Lengths.Length)];
+                        int b = rnd.Next(1000) * 1000;
+                        bool inject = rnd.Next(6) == 0;
+                        if (inject) NativeMemoryTestHooks.FailNextAllocation();
+                        IntPtr made;
+                        try
+                        {
+                            made = MakeLocal(ref region, op, n, b);
+                        }
+                        catch (NativeAllocationFailedException) when (inject)
+                        {
+                            BugHuntFuzzTests.Drain();
+                            break;
+                        }
+                        ptr[slot] = made;
+                        baseValue[slot] = b;
+                        constant[slot] = op == 1;
+                        len[slot] = n; live[slot] = true;
                         break;
                     }
-                    ptr[slot] = made;
-                    baseValue[slot] = b;
-                    constant[slot] = op == 1;
-                    len[slot] = n; live[slot] = true;
-                    break;
-                }
                 case 3:
-                {
-                    int n = Lengths[rnd.Next(1, Lengths.Length)];
-                    bool threw = false;
-                    try { region.Lease<int>(n, w => { w.Write(1); throw new InvalidOperationException("x"); }); }
-                    catch (InvalidOperationException) { threw = true; }
-                    Assert.True(threw);
-                    break;
-                }
+                    {
+                        int n = Lengths[rnd.Next(1, Lengths.Length)];
+                        bool threw = false;
+                        try { region.Lease<int>(n, w => { w.Write(1); throw new InvalidOperationException("x"); }); }
+                        catch (InvalidOperationException) { threw = true; }
+                        Assert.True(threw);
+                        break;
+                    }
                 case 4:
                     break;
                 default:
-                {
-                    int n = Lengths[rnd.Next(Lengths.Length)];
-                    Local<int> t = region.Lease(n, 5);
-                    _ = t;
-                    break;
-                }
+                    {
+                        int n = Lengths[rnd.Next(Lengths.Length)];
+                        Local<int> t = region.Lease(n, 5);
+                        _ = t;
+                        break;
+                    }
             }
 
             for (int i = 0; i < LocalSlots.Count; i++)
