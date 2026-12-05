@@ -106,6 +106,26 @@ public sealed class NativePreparedArenaAnalyzerTests
         Assert.Contains("NAM1018", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
+    [Fact]
+    public async Task ResetClearsThePreparedOnlyMarkWithThePendingScopedSet()
+    {
+        string source = Wrap("""
+            bool c = System.Environment.TickCount > 0;
+            if (c)
+            {
+                arena.TryScratchScoped<int>(2, static writer => writer.Fill(1), out ArenaLease<int> a);
+                arena.Reset();
+            }
+            else
+            {
+                arena.TryScratchScoped<int>(2, static writer => writer.Fill(2), out ArenaLease<int> b);
+            }
+            arena.RecycleScoped();
+            """);
+        AssertCompiles(source);
+        Assert.NotEmpty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
+    }
+
     private static string Wrap(string body) => $$"""
         using Supprocom.NativeAllocationManagement;
         public static class Sample

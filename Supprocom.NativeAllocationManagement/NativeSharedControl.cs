@@ -364,6 +364,8 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
     // Returns null when the payload has expired.
     internal NativeTransferControl<T>? TryEnterWeakRead(int slot, long version)
     {
+        // Contrived: a reference recycled after release can name another control's payload here;
+        // the expired check below and _released in BeginReleaseIfReady keep that harmless.
         WeakReference<NativeTransferControl<T>>? reference = Volatile.Read(ref _payload);
         if (reference is null || !reference.TryGetTarget(out NativeTransferControl<T>? payload))
         {
