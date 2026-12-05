@@ -41,4 +41,29 @@ public sealed class BudgetParkedReuseTests
 
         Assert.Equal(1_000_000, committed);
     }
+
+    // The large-block cache is process-wide. A budgeted owner that takes a larger kept block must not
+    // charge its budget more than it asked for, or the commit depends on what other threads returned.
+    [Fact]
+    public void ABudgetedBuilderCommitsItsOwnCapacityAfterALargerBlockWasKept()
+    {
+        NativeMemoryBudget first = new(4_000_000);
+        using (NativeBuilder<byte> larger = new(first, 1000 * 1024))
+        {
+            larger.Append(1);
+        }
+
+        NativeMemoryBudget second = new(2_000_000);
+        NativeTransfer<byte>? result;
+        using (NativeBuilder<byte> builder = new(second, 1_000_000))
+        {
+            builder.Append(42);
+            result = builder.Complete();
+        }
+
+        long committed = second.CaptureStatistics().CommittedBytes;
+        NativeTransfer<byte> owned = NativeTransfer<byte>.Move(ref result);
+        owned.Dispose();
+        Assert.Equal(1_000_000, committed);
+    }
 }
