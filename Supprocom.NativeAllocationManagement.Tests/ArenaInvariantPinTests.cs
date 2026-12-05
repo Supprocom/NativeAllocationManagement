@@ -54,7 +54,7 @@ public sealed class ArenaInvariantPinTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000", Justification = "The arena is left undisposed on purpose; the test checks what its finalizer frees.")]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000", Justification = "The arena is left undisposed on purpose: the test reads statistics while the owner becomes unreachable.")]
     private static long StatisticsOfUnreferencedArena()
     {
         NativeArena arena = new(preAllocateBytes: 4096, NativeMemoryReturn.Free);
