@@ -30,8 +30,9 @@ done <<<"$specials"
 git archive --format=tar.gz --output="$ev/retention-source.tar.gz" "$commit"
 git status --porcelain >"$ev/retention-source-status.txt"
 # Regular files only: hashing a runtime pipe left by a killed process would block.
-(cd "$ev" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum) >"$ev.manifest"
+# GNU sha256sum on Windows defaults to binary mode ("hash *path"); the manifest uses the text form everywhere.
+(cd "$ev" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum | sed 's/^\([0-9a-f]\{64\}\) \*/\1  /') >"$ev.manifest"
 mv "$ev.manifest" "$ev/MANIFEST.sha256"
 mkdir -p "$upload"
 tar --warning=no-file-ignored -czf "$upload/nam-$rid.tar.gz" -C "$ev" . # skips the dead sockets checked above
-(cd "$upload" && sha256sum "nam-$rid.tar.gz" | tee bundle.sha256)
+(cd "$upload" && sha256sum "nam-$rid.tar.gz" | sed 's/^\([0-9a-f]\{64\}\) \*/\1  /' | tee bundle.sha256)

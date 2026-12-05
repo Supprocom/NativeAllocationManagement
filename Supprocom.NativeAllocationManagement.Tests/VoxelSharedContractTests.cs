@@ -1635,7 +1635,7 @@ public sealed class VoxelSharedContractTests
         }
         finally
         {
-            Directory.Delete(Path.GetDirectoryName(repo)!, recursive: true);
+            DeleteTree(Path.GetDirectoryName(repo)!);
         }
     }
 
@@ -1654,7 +1654,7 @@ public sealed class VoxelSharedContractTests
         }
         finally
         {
-            Directory.Delete(Path.GetDirectoryName(repo)!, recursive: true);
+            DeleteTree(Path.GetDirectoryName(repo)!);
         }
     }
 
@@ -1686,7 +1686,7 @@ public sealed class VoxelSharedContractTests
         }
         finally
         {
-            Directory.Delete(Path.GetDirectoryName(repo)!, recursive: true);
+            DeleteTree(Path.GetDirectoryName(repo)!);
         }
     }
 
@@ -3924,6 +3924,17 @@ public sealed class VoxelSharedContractTests
             string script,
             params string[] arguments)
         => RunBash(new ProcessStartInfo(TestBash.Path), script, arguments);
+
+    // Git writes its object files read-only, which Windows refuses to delete.
+    private static void DeleteTree(string path)
+    {
+        foreach (string file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+        {
+            File.SetAttributes(file, FileAttributes.Normal);
+        }
+
+        Directory.Delete(path, recursive: true);
+    }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "VSTHRD002", Justification = "This synchronous subprocess fixture drains both streams after the child has exited, without a synchronization context.")]
     private static (
