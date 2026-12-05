@@ -146,6 +146,33 @@ public sealed class NativeConcurrentPoolBlockLookupTests
         Assert.Equal(0, Volatile.Read(ref cache.Revoked));
     }
 
+    // The lookup returns a table entry without reading Revoked, so a dropped
+    // cache must leave the table: otherwise the reusing thread would find the
+    // exited owner's revoked cache on every rent and never record its own.
+    [Fact]
+    public void AfterADropTheReusingThreadsOwnCacheIsFoundThroughTheBlockTable()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        NativeOwnerKernel kernel = pool.KernelForTransfer;
+        (NativePoolThreadCache exited, nuint block) = RunExitedOwner(pool);
+
+        new ConcurrentPooled<int>(kernel.RentFilledAtBlockForTest(block, 4, 1), 4).Dispose();
+        _ = pool.GetStatistics();
+        Assert.Equal(1, Volatile.Read(ref exited.Revoked));
+
+        for (int index = 0; index < 3; index++)
+        {
+            new ConcurrentPooled<int>(kernel.RentFilledAtBlockForTest(block, 4, index), 4).Dispose();
+        }
+
+        NativePoolThreadCache? own = kernel.ThreadCacheForTest();
+        Assert.NotNull(own);
+        Assert.NotSame(exited, own);
+        Assert.Equal(block, own!.OwnerBlock);
+        Assert.Equal(0, Volatile.Read(ref own.Revoked));
+        pool.ReleaseLeasesToNativeMemory();
+    }
+
     // A thread that rents and returns until its cache records its block, then
     // ends holding one lease of eight elements.
     private static (NativePoolThreadCache Cache, nuint Block) RunExitedOwner(NativeConcurrentPool<int> pool)

@@ -322,6 +322,9 @@ public readonly ref struct ConcurrentArenaLease<T>
         _scopeEpoch = long.MinValue;
     }
 
+    // Without a lane cache, only the arena's own fast thread makes a lease this
+    // way: each of NativeConcurrentArena's three calls sits behind
+    // IsArenaFastThread. CanEnterLocalOperation relies on that.
     internal ConcurrentArenaLease(
         NativeOwnerKernel kernel,
         NativeArenaAllocation allocation)
@@ -510,7 +513,7 @@ public readonly ref struct ConcurrentArenaLease<T>
         ArgumentNullException.ThrowIfNull(action);
         NativeOwnerKernel kernel = GetKernel(nameof(Access));
         if (IsArenaFast
-            && kernel.CanUseArenaFastLocalOperation)
+            && CanEnterLocalOperation)
         {
             NativeArenaLocalOperationToken localToken =
                 kernel.EnterArenaFastLocalOperation(
@@ -562,7 +565,7 @@ public readonly ref struct ConcurrentArenaLease<T>
         ArgumentNullException.ThrowIfNull(action);
         NativeOwnerKernel kernel = GetKernel(nameof(Read));
         if (IsArenaFast
-            && kernel.CanUseArenaFastLocalOperation)
+            && CanEnterLocalOperation)
         {
             NativeArenaLocalOperationToken localToken =
                 kernel.EnterArenaFastLocalOperation(
@@ -621,7 +624,7 @@ public readonly ref struct ConcurrentArenaLease<T>
             NativeArenaLocalOperationToken localToken = default;
             NativePoolThreadCache? cache = null;
             int epoch = 0;
-            if (kernel.CanUseArenaFastLocalOperation)
+            if (CanEnterLocalOperation)
             {
                 localToken = kernel.EnterArenaFastLocalOperation(CreateArenaAllocation(), nameof(Process));
             }
@@ -748,9 +751,12 @@ public readonly ref struct ConcurrentArenaLease<T>
         [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out NativePoolThreadCache? cache,
         out int epoch)
     {
-        if (IsArenaFast && !RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+        // Only a range from a lane carries a lane cache. A range the arena's own
+        // fast thread scratched has none, and that thread has no lane, so the
+        // lookup it took here could only miss.
+        if (_laneCache is NativePoolThreadCache lane && !RuntimeHelpers.IsReferenceOrContainsReferences<T>())
         {
-            return kernel.TryEnterArenaLaneOperation(_laneCache, CreateArenaAllocation(), out cache, out epoch);
+            return kernel.TryEnterArenaLaneOperation(lane, CreateArenaAllocation(), out cache, out epoch);
         }
 
         cache = null;
@@ -761,6 +767,15 @@ public readonly ref struct ConcurrentArenaLease<T>
     private bool IsArenaFast =>
         _allocationState is null
         && _generationState is not null;
+
+    // Whether an arena-fast lease is on the arena's own fast thread, known from
+    // the lease instead of a thread-static read: the lease is a ref struct, so
+    // it is used on the thread that scratched it, and that thread was the fast
+    // thread exactly when the range came without a lane cache (see the
+    // constructor). Operation hooks need the token path, which reports entries.
+    private bool CanEnterLocalOperation =>
+        _laneCache is null
+        && !NativeMemoryTestHooks.OperationHooksEnabled;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private IntPtr GetArenaPointer() => new(_payload);
