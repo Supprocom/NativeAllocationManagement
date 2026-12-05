@@ -44,6 +44,7 @@ public sealed class NativeOwnershipMarkerTests
             Has(method, "NativeTransferFactoryAttribute")
                 || OtherTransferReturners.Contains(method.DeclaringType!.Name + "." + method.Name, StringComparer.Ordinal),
             method.ToString()));
-        Assert.Equal(3, returners.Count(method => Has(method, "NativeTransferFactoryAttribute")));
+        // RentTransferable with an initializer; the by-value and uninitialized overloads were unshipped and removed.
+        Assert.Equal(1, returners.Count(method => Has(method, "NativeTransferFactoryAttribute")));
     }
 }
