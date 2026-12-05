@@ -20,23 +20,8 @@ public sealed class NativeConcurrentArenaLaneCacheTests
             ConcurrentArenaLease<int> filled = arena.Scratch(16, 5);
             Assert.True(initialized.HasLaneCacheForTest);
             Assert.True(filled.HasLaneCacheForTest);
-            Assert.Equal(80, initialized.Process<int, int, Sum>(0));
             Assert.Equal(5, initialized.Read(static view => view[15]));
             arena.ReleaseLeasesToNativeMemory();
-        }
-    }
-
-    private readonly struct Sum : INativeSpanProcessor<int, int, int>
-    {
-        public static int Invoke(scoped Span<int> values, scoped in int state)
-        {
-            int sum = state;
-            foreach (ref readonly int value in values)
-            {
-                sum += value;
-            }
-
-            return sum;
         }
     }
 }

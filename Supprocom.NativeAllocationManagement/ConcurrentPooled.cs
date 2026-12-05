@@ -77,22 +77,6 @@ public readonly ref struct ConcurrentPooled<T>
         }
     }
 
-    // The span behind ConcurrentPooledExtensions.AsSpan: the Capacity check (one id compare and
-    // one lifecycle compare, a stale or returned handle throws through the validated path),
-    // then the slab address the record already holds. A pool record always lives in a slab.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal Span<T> CheckedSpan()
-    {
-        NativeAllocation record = GetAllocationState(nameof(ConcurrentPooledExtensions.AsSpan));
-        if (record.Id != _allocationId
-            || record.Lifecycle != NativeAllocationLifecycle.Active)
-        {
-            EnterOperation(nameof(ConcurrentPooledExtensions.AsSpan)).Dispose();
-        }
-
-        return NativeOwnerKernel.CachedSpan<T>(record, _length);
-    }
-
     /// <summary>Clears the logical range.</summary>
     public void Clear()
     {
@@ -241,11 +225,9 @@ public readonly ref struct ConcurrentPooled<T>
         return ProcessThroughToken<TState, TResult, TProcessor>(length, in state);
     }
 
-    // Out of line, so a caller inlining Process inlines the processor once. Internal for the
-    // pool's uncached one-shot Process, whose callback must keep the admission a strict release
-    // refuses on (the direct view above takes none).
+    // Out of line, so a caller inlining Process inlines the processor once.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal TResult ProcessThroughToken<TState, TResult, TProcessor>(
+    private TResult ProcessThroughToken<TState, TResult, TProcessor>(
         int length,
         scoped in TState state)
         where TState : allows ref struct
@@ -262,39 +244,6 @@ public readonly ref struct ConcurrentPooled<T>
         }
     }
 
-    /// <summary>Gets a <see cref="Memory{T}"/> over the logical range, for synchronous code that waits on memory-based I/O.</summary>
-    /// <returns>The memory; repeated calls on the same lease allocate nothing.</returns>
-    /// <remarks>
-    /// The memory is valid only while this lease is. After <see cref="Dispose"/>, reading its
-    /// <see cref="Memory{T}.Span"/> throws <see cref="ObjectDisposedException"/>.
-    /// Pinning it keeps the storage alive: disposing the lease while pinned does not throw, and the
-    /// lease is returned after the last pin is released. The memory can be used from another thread
-    /// while this lease is live. Requires storage without managed references.
-    /// </remarks>
-    /// <exception cref="NotSupportedException"><typeparamref name="T"/> is or contains a reference type.</exception>
-    public Memory<T> AsMemory()
-    {
-        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            throw new NotSupportedException("Memory<T> requires storage without managed references.");
-        }
-
-        NativeAllocation allocation = GetAllocationState(nameof(AsMemory));
-        if (allocation.LeaseMemory is NativeLeaseMemoryManager<T> cached && cached.AllocationId == _allocationId)
-        {
-            if (!cached.IsLive)
-            {
-                throw new ObjectDisposedException(nameof(ConcurrentPooled<T>), "AsMemory cannot run after disposal.");
-            }
-
-            return cached.CachedMemory;
-        }
-
-        // The operation validates the lease with the pool's own checks and exceptions.
-        EnterOperation(nameof(AsMemory)).Dispose();
-        return NativeLeaseMemoryManager<T>.Create(GetKernel(nameof(AsMemory)), allocation, _allocationId, _length).CachedMemory;
-    }
-
     /// <summary>Returns this synchronized lease exactly once.</summary>
     public void Dispose() =>
         Return(_allocationState, _allocationId);
@@ -306,12 +255,6 @@ public readonly ref struct ConcurrentPooled<T>
         NativeAllocation? allocation,
         long allocationId)
     {
-        // A lease whose Memory<T> is pinned returns after the last unpin.
-        if (allocation?.LeaseMemory is { } memory && memory.TryDeferReturn(allocationId))
-        {
-            return;
-        }
-
         if (allocation?.CacheOwner is NativePoolThreadCache cache
             && NativeOwnerKernel.TryReturnCachedLease(cache, allocation, allocationId))
         {

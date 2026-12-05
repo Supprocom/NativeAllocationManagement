@@ -247,69 +247,6 @@ public sealed class NativeAllocatorBudgetTests
         Assert.Equal(1, buffer.ReleaseCount);
     }
 
-    [Fact]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The regression captures the deliberately injected drain exception and always joins the bounded worker before cleanup.")]
-    public async Task RetiredAndQuarantinedBackingCannotEscapeItsBudgetCharge()
-    {
-        NativeMemoryTestHooks.Reset();
-        long extent = OperatingSystem.IsWindows() ? sizeof(int) : 64;
-        NativeMemoryBudget budget = new(extent);
-        using NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
-        using ManualResetEventSlim entered = new();
-        using ManualResetEventSlim allowCallback = new();
-        Task<Exception?>? worker = null;
-        try
-        {
-            worker = Task.Run(() =>
-            {
-                try
-                {
-                    // A free cached record makes Process a one-shot, which is not a lease.
-                    pool.Rent(1, 0).Dispose();
-                    _ = pool.Process(1, 7, 0, (_, _) =>
-                    {
-                        entered.Set();
-                        allowCallback.Wait(TimeSpan.FromSeconds(10));
-                        return 0;
-                    });
-                    return null;
-                }
-                catch (Exception exception)
-                {
-                    return exception;
-                }
-            });
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
-            pool.ReleaseLeasesToGarbageCollector();
-            Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-            Assert.Equal(extent, pool.CaptureDiagnosticSnapshot().RetiredBytes);
-            NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-            allowCallback.Set();
-            Assert.IsType<NativeAllocationQuarantinedException>(await worker.ConfigureAwait(true));
-            NativeOwnerDiagnosticSnapshot quarantined = pool.CaptureDiagnosticSnapshot();
-            Assert.Equal(1, quarantined.QuarantinedSegmentCount);
-            Assert.Equal(extent, quarantined.RetiredBytes);
-            Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-            Assert.Throws<NativeMemoryBudgetExceededException>(() =>
-            {
-                using ConcurrentPooled<int> fresh = pool.Rent(1, static writer => writer.Fill(0));
-            });
-            Assert.Equal(0, budget.CaptureStatistics().FreeCount);
-        }
-        finally
-        {
-            allowCallback.Set();
-            if (worker is not null)
-            {
-                _ = await worker.ConfigureAwait(true);
-            }
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
-        }
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(1, budget.CaptureStatistics().FreeCount);
-    }
-
     private sealed unsafe class AlignedBuffer : SafeBuffer
     {
         internal AlignedBuffer(nuint bytes) : base(ownsHandle: true)

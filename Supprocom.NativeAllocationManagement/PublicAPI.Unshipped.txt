@@ -1,25 +1,8 @@
 #nullable enable
-Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Rent(int length, T value) -> Supprocom.NativeAllocationManagement.ConcurrentPooled<T>
-Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.RentUninitialized(int length) -> Supprocom.NativeAllocationManagement.ConcurrentPooled<T>
-static Supprocom.NativeAllocationManagement.NativeTransferPoolExtensions.RentTransferable<T>(this Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>! pool, int length, T value) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
-Supprocom.NativeAllocationManagement.NativeConcurrentArena.Scratch<T>(int length, T value) -> Supprocom.NativeAllocationManagement.ConcurrentArenaLease<T>
-Supprocom.NativeAllocationManagement.NativeConcurrentArena.ScratchUninitialized<T>(int length) -> Supprocom.NativeAllocationManagement.ConcurrentArenaLease<T>
-Supprocom.NativeAllocationManagement.ConcurrentArenaLease<T>.Process<TState, TResult, TProcessor>(scoped in TState state) -> TResult
 Supprocom.NativeAllocationManagement.NativeWeak<T>.TryProcess<TState, TResult, TProcessor>(scoped in TState state, out TResult result) -> bool
 Supprocom.NativeAllocationManagement.NativeWeak<T>.TryRead<TResult>(Supprocom.NativeAllocationManagement.NativeReadOnlyLeaseFunc<T, TResult>! action, out TResult result) -> bool
-Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Process<TState, TResult, TProcessor>(int length, T value, scoped in TState state) -> TResult
-Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Process<TState, TResult>(int length, T value, TState state, Supprocom.NativeAllocationManagement.NativeSpanStateProcessor<T, TState, TResult>! processor) -> TResult
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Free = 1 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Reuse = 0 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
-Supprocom.NativeAllocationManagement.ConcurrentPooledExtensions
-static Supprocom.NativeAllocationManagement.ConcurrentPooledExtensions.AsSpan<T>(this in Supprocom.NativeAllocationManagement.ConcurrentPooled<T> lease) -> System.Span<T>
-*REMOVED*Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.LeaseScoped(int length, Supprocom.NativeAllocationManagement.NativeLeaseInitializer<T>! initializer) -> Supprocom.NativeAllocationManagement.ConcurrentPooled<T>
-*REMOVED*Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.RecycleScoped() -> void
-Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.BeginScope() -> Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>
-Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>
-Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.Dispose() -> void
-Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.Lease(int length, Supprocom.NativeAllocationManagement.NativeLeaseInitializer<T>! initializer) -> Supprocom.NativeAllocationManagement.ConcurrentPooled<T>
-Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.NativeConcurrentScope() -> void
 *REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.InitializedPayloadBytes.get -> long
 *REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.PeakInitializedPayloadBytes.get -> long
 *REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.InitializedPayloadBytes.get -> long
@@ -33,11 +16,7 @@ Supprocom.NativeAllocationManagement.NativeConcurrentScope<T>.NativeConcurrentSc
 *REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.PeakInitializedPayloadBytes.init -> void
 *REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.PeakInitializedPayloadBytes.get -> long
 Supprocom.NativeAllocationManagement.NativeMemoryBudget.TryReserve<T>(int length, System.TimeSpan timeout, System.Threading.CancellationToken cancellationToken, out Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>? reservation, out Supprocom.NativeAllocationManagement.NativeMemoryAdmissionExhaustionReason reason) -> bool
-static Supprocom.NativeAllocationManagement.NativeTransferPoolExtensions.RentTransferableUninitialized<T>(this Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>! pool, int length) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
 Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCount.get -> long
 Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCount.init -> void
 Supprocom.NativeAllocationManagement.NativeTransfer<T>.AsMemory() -> System.Memory<T>
 Supprocom.NativeAllocationManagement.NativeShared<T>.AsMemory() -> System.ReadOnlyMemory<T>
-Supprocom.NativeAllocationManagement.ConcurrentPooled<T>.AsMemory() -> System.Memory<T>
-Supprocom.NativeAllocationManagement.NativeConcurrentPoolExtensions
-static Supprocom.NativeAllocationManagement.NativeConcurrentPoolExtensions.AsMemoryPool(this Supprocom.NativeAllocationManagement.NativeConcurrentPool<byte>! pool) -> System.Buffers.MemoryPool<byte>!

@@ -98,31 +98,22 @@ public sealed class NativeMemoryTests
     }
 
     [Fact]
-    public void SharedAndLeaseAsMemoryAllocateNothingWhenRepeated()
+    public void SharedAsMemoryAllocatesNothingWhenRepeated()
     {
         NativeTransfer<byte>? source = NativeTransfer<byte>.Create(new byte[] { 1, 2, 3, 4 });
         NativeShared<byte> shared = NativeShared<byte>.Create(ref source, new(2, 0));
-        using NativeConcurrentPool<byte> pool = new();
         using (shared)
         {
-            ConcurrentPooled<byte> lease = pool.Rent(32, 5);
-            try
+            long sink = shared.AsMemory().Length;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int index = 0; index < 10_000; index++)
             {
-                long sink = shared.AsMemory().Length + lease.AsMemory().Length;
-                long before = GC.GetAllocatedBytesForCurrentThread();
-                for (int index = 0; index < 10_000; index++)
-                {
-                    sink += shared.AsMemory().Span.Length + lease.AsMemory().Span.Length;
-                }
+                sink += shared.AsMemory().Span.Length;
+            }
 
-                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-                Assert.True(sink > 0);
-                Assert.Equal(0, allocated);
-            }
-            finally
-            {
-                lease.Dispose();
-            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.True(sink > 0);
+            Assert.Equal(0, allocated);
         }
     }
 
@@ -345,118 +336,6 @@ public sealed class NativeMemoryTests
         Assert.NotNull(source);
         handle.Dispose();
         source.Value.Dispose();
-    }
-
-    [Fact]
-    public void LeaseMemoryRoundTripsAndThrowsAfterDispose()
-    {
-        using NativeConcurrentPool<byte> pool = new();
-        Memory<byte> memory;
-        using (ConcurrentPooled<byte> lease = pool.Rent(32, 0))
-        {
-            memory = lease.AsMemory();
-            Fill(memory, 1);
-            Assert.Equal(32, memory.Length);
-            Assert.Equal(4, lease.AsMemory().Span[3]);
-        }
-
-        Assert.Throws<ObjectDisposedException>(() => memory.Span.Length);
-        Assert.Throws<ObjectDisposedException>(() => memory.Pin());
-
-        using ConcurrentPooled<byte> next = pool.Rent(32, 0);
-        Assert.Throws<ObjectDisposedException>(() => memory.Span.Length);
-        Assert.Equal(32, next.AsMemory().Length);
-    }
-
-    [Fact]
-    public void LeaseMemoryOfReferenceTypesIsRefused()
-    {
-        using NativeConcurrentPool<string> pool = new();
-        using ConcurrentPooled<string> lease = pool.Rent(4, "x");
-        NotSupportedException? refused = null;
-        try
-        {
-            _ = lease.AsMemory();
-        }
-        catch (NotSupportedException failure)
-        {
-            refused = failure;
-        }
-
-        Assert.NotNull(refused);
-    }
-
-    [Fact]
-    public void LeasePinKeepsTheRecordFromBeingReused()
-    {
-        using NativeConcurrentPool<byte> pool = new();
-        MemoryHandle handle;
-        ConcurrentPooled<byte> lease = pool.Rent(32, 7);
-        Memory<byte> memory = lease.AsMemory();
-        handle = memory.Pin();
-        lease.Dispose();
-
-        using (ConcurrentPooled<byte> other = pool.Rent(32, 1))
-        {
-            unsafe
-            {
-                byte* pinned = (byte*)handle.Pointer;
-                for (int index = 0; index < 32; index++)
-                {
-                    Assert.Equal(7, pinned[index]);
-                }
-            }
-        }
-
-        Assert.Throws<ObjectDisposedException>(() => memory.Span.Length);
-        handle.Dispose();
-
-        using ConcurrentPooled<byte> reused = pool.Rent(32, 2);
-        Assert.Equal(2, reused.AsMemory().Span[0]);
-    }
-
-    [Fact]
-    public async Task LeasePinReleasedOnAnotherThreadCompletesTheReturn()
-    {
-        using NativeConcurrentPool<byte> pool = new();
-        MemoryHandle handle = RentPinAndDispose(pool);
-
-        await Task.Run(handle.Dispose).ConfigureAwait(true);
-
-        Assert.Equal(3, RentFirst(pool));
-    }
-
-    private static MemoryHandle RentPinAndDispose(NativeConcurrentPool<byte> pool)
-    {
-        ConcurrentPooled<byte> lease = pool.Rent(32, 7);
-        MemoryHandle handle = lease.AsMemory().Pin();
-        lease.Dispose();
-        return handle;
-    }
-
-    private static byte RentFirst(NativeConcurrentPool<byte> pool)
-    {
-        using ConcurrentPooled<byte> again = pool.Rent(32, 3);
-        return again.AsMemory().Span[31];
-    }
-
-    [Fact]
-    public void LeaseMemoryIsUsableFromAnotherThreadWhileLive()
-    {
-        using NativeConcurrentPool<byte> pool = new();
-        using ConcurrentPooled<byte> lease = pool.Rent(16, 9);
-        Memory<byte> memory = lease.AsMemory();
-        byte value = 0;
-        MemoryHandle handle = default;
-        Thread worker = new(() =>
-        {
-            value = memory.Span[15];
-            handle = memory.Pin();
-        });
-        worker.Start();
-        worker.Join();
-        Assert.Equal(9, value);
-        handle.Dispose();
     }
 
     private sealed unsafe class UnmanagedMemory : MemoryManager<byte>

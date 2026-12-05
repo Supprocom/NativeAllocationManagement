@@ -96,7 +96,7 @@
     },
     {
       "type": "Supprocom.NativeAllocationManagement.NativeAllocationQuarantinedException",
-      "eventProof": "NativeExceptionDiagnosticContractTests.QuarantineDecisionNamesActualEndedGenerationSegmentAndFailureBoundary",
+      "eventProof": "NativeExceptionDiagnosticContractTests.BackendFailureReportsRequestedExtentWithoutInventingPublishedAllocation",
       "properties": [
         "Supprocom.NativeAllocationManagement.NativeAllocationException.OwnerKind",
         "Supprocom.NativeAllocationManagement.NativeAllocationException.Generation",
@@ -188,7 +188,7 @@
       "overflow": "Existing checked/saturating producer rules apply before the decision; property reads perform no arithmetic or wrapping. Valid zero identity/state values remain model-specific.",
       "availability": "Always present as supplied by this exact decision factory; zero is not proof that an unsampled aggregate was measured. CLR inherited fields are a separate domain.",
       "implementation": "NativeAllocationExceptions.cs#Operation = operation;",
-      "positiveProof": "NativeExceptionDiagnosticContractTests.QuarantineDecisionNamesActualEndedGenerationSegmentAndFailureBoundary",
+      "positiveProof": "NativeExceptionDiagnosticContractTests.BackendFailureReportsRequestedExtentWithoutInventingPublishedAllocation",
       "negativeProof": "NativeExceptionDiagnosticContractTests.DefaultHandleContainsActualAbsenceNotInventedOwnerState"
     },
     {
@@ -266,8 +266,8 @@
       "overflow": "Existing checked/saturating producer rules apply before the decision; property reads perform no arithmetic or wrapping. Valid zero identity/state values remain model-specific.",
       "availability": "Always present as supplied by this exact decision factory; zero is not proof that an unsampled aggregate was measured. CLR inherited fields are a separate domain.",
       "implementation": "NativeAllocationExceptions.cs#SegmentOrdinal = segmentOrdinal;",
-      "positiveProof": "NativeExceptionDiagnosticContractTests.QuarantineDecisionNamesActualEndedGenerationSegmentAndFailureBoundary",
-      "negativeProof": "NativeExceptionDiagnosticContractTests.QuarantineDecisionNamesActualEndedGenerationSegmentAndFailureBoundary"
+      "positiveProof": "NativeExceptionDiagnosticContractTests.BackendFailureReportsRequestedExtentWithoutInventingPublishedAllocation",
+      "negativeProof": "NativeExceptionDiagnosticContractTests.BackendFailureReportsRequestedExtentWithoutInventingPublishedAllocation"
     },
     {
       "key": "Supprocom.NativeAllocationManagement.NativeAllocationQuarantinedException.Boundary",
@@ -279,8 +279,8 @@
       "overflow": "Existing checked/saturating producer rules apply before the decision; property reads perform no arithmetic or wrapping. Valid zero identity/state values remain model-specific.",
       "availability": "Always present as supplied by this exact decision factory; zero is not proof that an unsampled aggregate was measured. CLR inherited fields are a separate domain.",
       "implementation": "NativeAllocationExceptions.cs#Boundary = boundary;",
-      "positiveProof": "NativeExceptionDiagnosticContractTests.QuarantineDecisionNamesActualEndedGenerationSegmentAndFailureBoundary",
-      "negativeProof": "NativeExceptionDiagnosticContractTests.QuarantineDecisionNamesActualEndedGenerationSegmentAndFailureBoundary"
+      "positiveProof": "NativeExceptionDiagnosticContractTests.BackendFailureReportsRequestedExtentWithoutInventingPublishedAllocation",
+      "negativeProof": "NativeExceptionDiagnosticContractTests.BackendFailureReportsRequestedExtentWithoutInventingPublishedAllocation"
     },
     {
       "key": "Supprocom.NativeAllocationManagement.NativeAllocationFailedException.RequestedBytes",

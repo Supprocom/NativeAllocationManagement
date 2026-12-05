@@ -263,7 +263,7 @@ public sealed class AnalyzerContractTests
             "using System;\nusing Supprocom.NativeAllocationManagement;\nstatic class Sample\n{\n",
             members,
             "\nstatic void Run()\n{\n",
-            "NativeConcurrentPool<int> pool = new();\nConcurrentPooled<int> lease = pool.Rent(4, 0);\n",
+            "NativeConcurrentPool<int> pool = new();\nConcurrentPooled<int> lease = pool.Rent(4, static w => w.Fill(0));\n",
             body,
             "\nlease.Dispose();\npool.Dispose();\n}\n}\n");
         string[] lines = source.Split('\n');

@@ -26,46 +26,6 @@ public static class NativeTransferPoolExtensions
             lease,
             "NativeConcurrentPool.RentTransferable");
     }
-
-    /// <summary>Rents a range filled with one value for destructive ownership transfer, without an initializer callback.</summary>
-    /// <param name="pool">The synchronized pool.</param>
-    /// <param name="length">The complete initialized element count.</param>
-    /// <param name="value">The value written to every element before publication.</param>
-    [NativeReceiverBorrow]
-    [NativeTransferFactory]
-    public static NativeTransfer<T> RentTransferable<T>(
-        this NativeConcurrentPool<T> pool,
-        int length,
-        T value)
-        where T : unmanaged
-    {
-        ArgumentNullException.ThrowIfNull(pool);
-        NativeOwnerKernel kernel = pool.KernelForTransfer;
-        NativePoolLease lease = kernel.RentTransferableFilled(length, value, fill: true);
-        return NativePoolTransferControl<T>.Publish(
-            kernel,
-            lease,
-            "NativeConcurrentPool.RentTransferable");
-    }
-
-    /// <summary>Rents a transferable range without writing its elements.</summary>
-    /// <param name="pool">The synchronized pool.</param>
-    /// <param name="length">The element count; contents are unspecified until written.</param>
-    [NativeReceiverBorrow]
-    [NativeTransferFactory]
-    public static NativeTransfer<T> RentTransferableUninitialized<T>(
-        this NativeConcurrentPool<T> pool,
-        int length)
-        where T : unmanaged
-    {
-        ArgumentNullException.ThrowIfNull(pool);
-        NativeOwnerKernel kernel = pool.KernelForTransfer;
-        NativePoolLease lease = kernel.RentTransferableFilled(length, default(T), fill: false);
-        return NativePoolTransferControl<T>.Publish(
-            kernel,
-            lease,
-            "NativeConcurrentPool.RentTransferable");
-    }
 }
 
 /// <summary>A heap-storable value capability with destructive unique ownership.</summary>
