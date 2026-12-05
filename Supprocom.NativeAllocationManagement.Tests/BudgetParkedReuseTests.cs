@@ -44,22 +44,23 @@ public sealed unsafe class BudgetParkedReuseTests
         Assert.Equal(1_000_000, committed);
     }
 
-    // The large-block cache is process-wide. A budgeted owner that takes a larger kept block must not
+    // The large-block cache is process-wide (blocks of 256 KiB or more; an arena keeps a dedicated large
+    // segment there). A budgeted owner that takes a larger kept block must not
     // charge its budget more than it asked for, or the commit depends on what other threads returned.
     [Fact]
     public void ABudgetedBuilderCommitsItsOwnCapacityAfterALargerBlockWasKept()
     {
-        NativeMemoryBudget first = new(4_000_000);
+        NativeMemoryBudget first = new(16_000_000);
         nint kept;
         using (NativeArena arena = new(first, 0, NativeMemoryReturn.Reuse))
         {
-            kept = (nint)Unsafe.AsPointer(ref arena.ScratchUninitialized<byte>(1000 * 1024).AsSpan()[0]);
+            kept = (nint)Unsafe.AsPointer(ref arena.ScratchUninitialized<byte>((3 * 1024 * 1024) + 4096).AsSpan()[0]);
         }
 
         Assert.True(NativeLargeBlocks.HoldsForTest((void*)kept));
-        NativeMemoryBudget second = new(2_000_000);
+        NativeMemoryBudget second = new(16_000_000);
         NativeTransfer<byte>? result;
-        using (NativeBuilder<byte> builder = new(second, 1_000_000))
+        using (NativeBuilder<byte> builder = new(second, 3_000_000))
         {
             builder.Append(42);
             result = builder.Complete();
@@ -68,6 +69,6 @@ public sealed unsafe class BudgetParkedReuseTests
         long committed = second.CaptureStatistics().CommittedBytes;
         NativeTransfer<byte> owned = NativeTransfer<byte>.Move(ref result);
         owned.Dispose();
-        Assert.Equal(1_000_000, committed);
+        Assert.Equal(3_000_000, committed);
     }
 }
