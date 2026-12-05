@@ -1,14 +1,20 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Supprocom.NativeAllocationManagement;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 public sealed class ArenaInvariantPinTests
 {
-    private struct Odd3 { public byte A, B, C; }
-    private struct Odd24 { public long A, B, C; }
-    private struct Mixed { public byte A; public long B; public short C; }
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct Odd3(byte A, byte B, byte C);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct Odd24(long A, long B, long C);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct Mixed(byte A, long B, short C);
 
     // The arena bump aligns with a mask, so every alignment it receives must be
     // a power of two. No public API takes an alignment; they come from here.
@@ -48,6 +54,7 @@ public sealed class ArenaInvariantPinTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000", Justification = "The arena is left undisposed on purpose; the test checks what its finalizer frees.")]
     private static long StatisticsOfUnreferencedArena()
     {
         NativeArena arena = new(preAllocateBytes: 4096, NativeMemoryReturn.Free);
