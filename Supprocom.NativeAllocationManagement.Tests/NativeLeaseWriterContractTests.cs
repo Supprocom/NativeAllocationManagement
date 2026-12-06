@@ -13,14 +13,9 @@ public sealed class NativeLeaseWriterContractTests
         {
             Assert.Equal(length, writer.Length);
             Assert.Equal(length, writer.Remaining);
-            NativeSequentialLeaseWriter<int> sequential = writer.BeginSequentialRange(0, length);
-            for (int index = 0; index < length; index++) sequential.Write(index + 17);
-            Assert.Equal(length, writer.Remaining);
-            sequential.Complete();
+            for (int index = 0; index < length; index++) writer.Write(index + 17);
             Assert.Equal(0, writer.Remaining);
-            Assert.Equal(length, writer.ReadInitializedSpan(0, length).Length);
             for (int index = 0; index < length; index++) writer.WriteAt(index, writer.ReadInitialized(index) + 1);
-            writer.RewriteInitializedSpan(0, length).Fill(42);
             writer.Fill(0, length, 43);
         });
         Assert.Equal(length, lease.Length);
@@ -42,9 +37,7 @@ public sealed class NativeLeaseWriterContractTests
         {
             Assert.Equal(length, writer.Length);
             Assert.Equal(length, writer.Remaining);
-            NativeSequentialLeaseWriter<string> sequential = writer.BeginSequentialRange(0, length);
-            for (int index = 0; index < length; index++) sequential.Write("initial");
-            sequential.Complete();
+            for (int index = 0; index < length; index++) writer.Write("initial");
             Assert.Equal(0, writer.Remaining);
             for (int index = 0; index < length; index++)
             {
@@ -52,15 +45,6 @@ public sealed class NativeLeaseWriterContractTests
                 writer.WriteAt(index, "replacement");
             }
             writer.Fill(0, length, "final");
-            try
-            {
-                _ = writer.ReadInitializedSpan(0, length);
-                Assert.Fail("Rooted storage must not publish a direct span.");
-            }
-            catch (NotSupportedException)
-            {
-                Assert.Equal(0, writer.Remaining);
-            }
         });
         lease.Read(view =>
         {
@@ -90,11 +74,7 @@ public sealed class NativeLeaseWriterContractTests
             _ = region.Lease<int>(4, static writer =>
             {
                 writer.Write(17);
-                writer.InitializeRemaining(static values =>
-                {
-                    values[0] = 99;
-                    throw new InvalidOperationException("partial direct callback");
-                });
+                throw new InvalidOperationException("partial direct callback");
             });
             Assert.Fail("A failed callback must not publish a lease.");
         }

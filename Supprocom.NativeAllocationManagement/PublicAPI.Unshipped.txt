@@ -20,3 +20,18 @@ Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCou
 Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCount.init -> void
 Supprocom.NativeAllocationManagement.NativeTransfer<T>.AsMemory() -> System.Memory<T>
 Supprocom.NativeAllocationManagement.NativeShared<T>.AsMemory() -> System.ReadOnlyMemory<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.BeginSequentialRange(int start, int length) -> Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.InitializeRemaining(Supprocom.NativeAllocationManagement.NativeSpanInitializer<T>! initializer) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.ReadInitializedSpan(int start, int length) -> System.ReadOnlySpan<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.RewriteInitializedSpan(int start, int length) -> System.Span<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.WriteRangeAt(int start, scoped System.ReadOnlySpan<T> source) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Complete() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Fill(int length, T value) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Fill(T value) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Length.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.NativeSequentialLeaseWriter() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.ReadWritten(int index) -> T
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Write(scoped System.ReadOnlySpan<T> source) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Write(T value) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.WrittenCount.get -> int
