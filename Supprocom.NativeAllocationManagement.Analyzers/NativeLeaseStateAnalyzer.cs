@@ -699,7 +699,6 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
                 or "NativeBuilderWriter"
                 or "NativeLeaseView"
                 or "NativeLeaseWriter"
-                or "NativeSequentialLeaseWriter"
                 or "NativeWorkspace";
         }
 
