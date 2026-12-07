@@ -142,48 +142,6 @@ public sealed class NativeConcurrentArena : IDisposable
         return new ConcurrentArenaLease<T>(_kernel, allocation);
     }
 
-    /// <summary>Fills an ordinary range with one value before publication, without an initializer callback.</summary>
-    /// <param name="length">The complete initialized element count.</param>
-    /// <param name="value">The value written to every element before publication.</param>
-    public ConcurrentArenaLease<T> Scratch<T>(int length, T value)
-        where T : unmanaged =>
-        ScratchFilled(length, value, fill: true);
-
-    /// <summary>Publishes an ordinary range without writing its elements.</summary>
-    /// <param name="length">The element count.</param>
-    /// <remarks>The contents are unspecified: they may hold values an earlier lease in this process wrote. Write every element before reading it, or use <see cref="Scratch{T}(int, T)"/> for a filled range.</remarks>
-    public ConcurrentArenaLease<T> ScratchUninitialized<T>(int length)
-        where T : unmanaged =>
-        ScratchFilled(length, default(T), fill: false);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private ConcurrentArenaLease<T> ScratchFilled<T>(int length, T value, bool fill)
-        where T : unmanaged
-    {
-        int elementSize = Unsafe.SizeOf<T>();
-        nuint alignment = CalculateArenaAlignment(elementSize);
-        if (_kernel.IsArenaFastThread)
-        {
-            return new ConcurrentArenaLease<T>(
-                _kernel,
-                _kernel.LeaseArenaBumpFilled(length, elementSize, alignment, value, fill));
-        }
-
-        if (_kernel.TryLeaseArenaLaneFilled(length, elementSize, alignment, value, fill, out NativeArenaAllocation lane, out NativePoolThreadCache? laneCache))
-        {
-            return new ConcurrentArenaLease<T>(_kernel, lane, laneCache);
-        }
-
-        NativeRegionAllocation allocation = _kernel.LeaseBumpInitialized(
-            length,
-            elementSize,
-            alignment,
-            scoped: false,
-            containsReferences: false,
-            NativeOwnerKernel.FillInitializer(value));
-        return new ConcurrentArenaLease<T>(_kernel, allocation);
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static nuint CalculateArenaAlignment(int elementSize) =>
         elementSize >= IntPtr.Size
@@ -322,6 +280,9 @@ public readonly ref struct ConcurrentArenaLease<T>
         _scopeEpoch = long.MinValue;
     }
 
+    // Without a lane cache, only the arena's own fast thread makes a lease this
+    // way: each of NativeConcurrentArena's three calls sits behind
+    // IsArenaFastThread. CanEnterLocalOperation relies on that.
     internal ConcurrentArenaLease(
         NativeOwnerKernel kernel,
         NativeArenaAllocation allocation)
@@ -352,9 +313,14 @@ public readonly ref struct ConcurrentArenaLease<T>
 
     internal long GenerationForComposite => _generation;
 
+    // A region lease carries the id it was published with, so a record that was
+    // banked and rented again in this generation no longer matches. A fast
+    // arena lease has no record: its materialized record is current by construction.
     internal long AllocationIdForComposite =>
-        GetAllocationState(
-            "NativeLeaseOperations.Access").Id;
+        _allocationState is not null
+            ? _payload
+            : GetAllocationState(
+                "NativeLeaseOperations.Access").Id;
 
     internal NativeGeneration GenerationStateForComposite =>
         GetGenerationState("NativeLeaseOperations.Access");
@@ -505,7 +471,7 @@ public readonly ref struct ConcurrentArenaLease<T>
         ArgumentNullException.ThrowIfNull(action);
         NativeOwnerKernel kernel = GetKernel(nameof(Access));
         if (IsArenaFast
-            && kernel.CanUseArenaFastLocalOperation)
+            && CanEnterLocalOperation)
         {
             NativeArenaLocalOperationToken localToken =
                 kernel.EnterArenaFastLocalOperation(
@@ -557,7 +523,7 @@ public readonly ref struct ConcurrentArenaLease<T>
         ArgumentNullException.ThrowIfNull(action);
         NativeOwnerKernel kernel = GetKernel(nameof(Read));
         if (IsArenaFast
-            && kernel.CanUseArenaFastLocalOperation)
+            && CanEnterLocalOperation)
         {
             NativeArenaLocalOperationToken localToken =
                 kernel.EnterArenaFastLocalOperation(
@@ -595,97 +561,6 @@ public readonly ref struct ConcurrentArenaLease<T>
         finally
         {
             token.Dispose();
-        }
-    }
-
-    /// <summary>Runs one compile-time processor over the logical range, without a delegate.</summary>
-    /// <typeparam name="TState">The caller state type.</typeparam>
-    /// <typeparam name="TResult">The result type, which cannot contain the borrowed span.</typeparam>
-    /// <typeparam name="TProcessor">The processor; its static member is called without a delegate.</typeparam>
-    /// <remarks>Ranges of elements that are or contain references have no span view; use <see cref="Access"/> or <see cref="Read{TResult}"/>.</remarks>
-    public TResult Process<TState, TResult, TProcessor>(scoped in TState state)
-        where TState : allows ref struct
-        where TProcessor : struct, INativeSpanProcessor<T, TState, TResult>
-    {
-        // The creating thread and a lane's thread share one call of the
-        // processor, so a caller inlining this method inlines the processor
-        // once; anything else takes the general path out of line.
-        NativeOwnerKernel kernel = GetKernel(nameof(Process));
-        if (IsArenaFast)
-        {
-            NativeArenaLocalOperationToken localToken = default;
-            NativePoolThreadCache? cache = null;
-            int epoch = 0;
-            if (kernel.CanUseArenaFastLocalOperation)
-            {
-                localToken = kernel.EnterArenaFastLocalOperation(CreateArenaAllocation(), nameof(Process));
-            }
-            else if (!TryEnterLane(kernel, out cache, out epoch))
-            {
-                return ProcessThroughToken<TState, TResult, TProcessor>(in state);
-            }
-
-            // The operation is left inline after a normal return; only a
-            // failed processor takes the out-of-line exit, so no finally runs.
-            TResult result;
-            try
-            {
-                result = TProcessor.Invoke(new NativeLeaseView<T>(GetArenaPointer(), _length).AsSpan(), in state);
-            }
-            catch
-            {
-                ExitAfterFailure(kernel, _generationState!, cache, epoch, localToken);
-                throw;
-            }
-
-            if (cache is not null)
-            {
-                kernel.ExitCacheCountedOperation(_generationState!, cache, epoch);
-            }
-            else
-            {
-                localToken.Dispose();
-            }
-
-            return result;
-        }
-
-        return ProcessThroughToken<TState, TResult, TProcessor>(in state);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private TResult ProcessThroughToken<TState, TResult, TProcessor>(scoped in TState state)
-        where TState : allows ref struct
-        where TProcessor : struct, INativeSpanProcessor<T, TState, TResult>
-    {
-        NativeArenaOperationToken token = EnterOperation(nameof(Process));
-        try
-        {
-            return TProcessor.Invoke(token.GetView<T>().AsSpan(), in state);
-        }
-        finally
-        {
-            token.Dispose();
-        }
-    }
-
-    // Leaves a lane or local operation after a failed callback. Static, so
-    // the lease's address is never taken.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ExitAfterFailure(
-        NativeOwnerKernel kernel,
-        NativeGeneration generation,
-        NativePoolThreadCache? cache,
-        int epoch,
-        NativeArenaLocalOperationToken localToken)
-    {
-        if (cache is not null)
-        {
-            kernel.ExitCacheCountedOperation(generation, cache, epoch);
-        }
-        else
-        {
-            localToken.Dispose();
         }
     }
 
@@ -731,7 +606,7 @@ public readonly ref struct ConcurrentArenaLease<T>
             GetGenerationState(operation),
             allocation,
             _generation,
-            allocation.Id,
+            AllocationIdForComposite,
             operation);
     }
 
@@ -743,9 +618,12 @@ public readonly ref struct ConcurrentArenaLease<T>
         [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out NativePoolThreadCache? cache,
         out int epoch)
     {
-        if (IsArenaFast && !RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+        // Only a range from a lane carries a lane cache. A range the arena's own
+        // fast thread scratched has none, and that thread has no lane, so the
+        // lookup it took here could only miss.
+        if (_laneCache is NativePoolThreadCache lane && !RuntimeHelpers.IsReferenceOrContainsReferences<T>())
         {
-            return kernel.TryEnterArenaLaneOperation(_laneCache, CreateArenaAllocation(), out cache, out epoch);
+            return kernel.TryEnterArenaLaneOperation(lane, CreateArenaAllocation(), out cache, out epoch);
         }
 
         cache = null;
@@ -756,6 +634,15 @@ public readonly ref struct ConcurrentArenaLease<T>
     private bool IsArenaFast =>
         _allocationState is null
         && _generationState is not null;
+
+    // Whether an arena-fast lease is on the arena's own fast thread, known from
+    // the lease instead of a thread-static read: the lease is a ref struct, so
+    // it is used on the thread that scratched it, and that thread was the fast
+    // thread exactly when the range came without a lane cache (see the
+    // constructor). Operation hooks need the token path, which reports entries.
+    private bool CanEnterLocalOperation =>
+        _laneCache is null
+        && !NativeMemoryTestHooks.OperationHooksEnabled;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private IntPtr GetArenaPointer() => new(_payload);

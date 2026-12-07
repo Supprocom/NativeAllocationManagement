@@ -105,7 +105,7 @@ internal static class NativeOwnershipFullCostMeasurement
             && (!sharing || shared is
             {
                 StrongBindingCount: 0, WeakBindingCount: 0, ActiveReadCount: 0,
-                OwnedBackingBytes: 0, InitializedPayloadBytes: 0, ManagedBankBytes: 0, Expired: true, PayloadReleased: true
+                OwnedBackingBytes: 0, ManagedBankBytes: 0, Expired: true, PayloadReleased: true
             }
                 && detached is { OwnedBackingBytes: 0, HasReturnObligation: false });
         bool accounting = !native || terminalBudget is { } actual && actual.AllocationCount == expectedAcquisitions

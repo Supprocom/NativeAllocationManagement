@@ -67,205 +67,6 @@ public sealed class RuntimeLifecycleTests
     }
 
     [Fact]
-    public void SequentialWriterPublishesOnlyItsCompleteValueRange()
-    {
-        NativeConcurrentPool<int> pool = new(
-            preLease: 6,
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-
-        ConcurrentPooled<int> lease = pool.Rent(
-            6,
-            static writer =>
-            {
-                NativeSequentialLeaseWriter<int> range =
-                    writer.BeginSequentialRange(0, 6);
-                range.Write(1);
-                range.Write(stackalloc int[] { 2, 3, 4 });
-                range.Fill(2, 5);
-                Assert.Equal(1, range.ReadWritten(0));
-                Assert.Equal(5, range.ReadWritten(5));
-                range.Complete();
-            });
-
-        Assert.Equal(1, lease.Read(__namIndexedView => __namIndexedView[0]));
-        Assert.Equal(2, lease.Read(__namIndexedView => __namIndexedView[1]));
-        Assert.Equal(3, lease.Read(__namIndexedView => __namIndexedView[2]));
-        Assert.Equal(4, lease.Read(__namIndexedView => __namIndexedView[3]));
-        Assert.Equal(5, lease.Read(__namIndexedView => __namIndexedView[4]));
-        Assert.Equal(5, lease.Read(__namIndexedView => __namIndexedView[5]));
-        lease.Dispose();
-        pool.Dispose();
-    }
-
-    [Fact]
-    public void SequentialWriterRejectsIncompleteAndExcessWrites()
-    {
-        NativeConcurrentPool<int> pool = new(
-            preLease: 4,
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-
-        Assert.Throws<InvalidOperationException>(
-            () => pool.Rent(
-                4,
-                static writer =>
-                {
-                    NativeSequentialLeaseWriter<int> range =
-                        writer.BeginSequentialRange(0, 4);
-                    try
-                    {
-                        _ = range.ReadWritten(0);
-                        throw new InvalidDataException(
-                            "The writer exposed an unwritten value.");
-                    }
-                    catch (InvalidOperationException)
-                    {
-                    }
-
-                    range.Write(1);
-                }));
-        Assert.Throws<InvalidOperationException>(
-            () => pool.Rent(
-                4,
-                static writer =>
-                {
-                    NativeSequentialLeaseWriter<int> range =
-                        writer.BeginSequentialRange(0, 2);
-                    range.Write(stackalloc int[] { 1, 2 });
-                    range.Write(3);
-                }));
-        Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
-
-        pool.Dispose();
-    }
-
-    [Fact]
-    public void SequentialWriterRejectsGapsAndRewritesInitializedRanges()
-    {
-        NativeConcurrentPool<int> pool = new(
-            preLease: 4,
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-
-        Assert.Throws<InvalidOperationException>(
-            () => pool.Rent(
-                4,
-                static writer =>
-                {
-                    _ = writer.BeginSequentialRange(1, 2);
-                    writer.Fill(0);
-                }));
-
-        ConcurrentPooled<int> lease = pool.Rent(
-            4,
-            static writer =>
-            {
-                NativeSequentialLeaseWriter<int> initial =
-                    writer.BeginSequentialRange(0, 4);
-                initial.Fill(7);
-                initial.Complete();
-
-                NativeSequentialLeaseWriter<int> replacement =
-                    writer.BeginSequentialRange(1, 2);
-                replacement.Write(stackalloc int[] { 11, 13 });
-                replacement.Complete();
-            });
-
-        Assert.Equal(7, lease.Read(__namIndexedView => __namIndexedView[0]));
-        Assert.Equal(11, lease.Read(__namIndexedView => __namIndexedView[1]));
-        Assert.Equal(13, lease.Read(__namIndexedView => __namIndexedView[2]));
-        Assert.Equal(7, lease.Read(__namIndexedView => __namIndexedView[3]));
-        lease.Dispose();
-        pool.Dispose();
-    }
-
-    [Fact]
-    public void InitializedValueSpanSupportsCheckedBulkRewrite()
-    {
-        NativeConcurrentPool<int> pool = new(
-            preLease: 5,
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-
-        ConcurrentPooled<int> lease = pool.Rent(
-            5,
-            static writer =>
-            {
-                writer.Fill(3);
-                Span<int> initialized =
-                    writer.RewriteInitializedSpan(1, 3);
-                initialized[0] = 5;
-                initialized[1] = 7;
-                initialized[2] = 11;
-            });
-
-        Assert.Equal(3, lease.Read(__namIndexedView => __namIndexedView[0]));
-        Assert.Equal(5, lease.Read(__namIndexedView => __namIndexedView[1]));
-        Assert.Equal(7, lease.Read(__namIndexedView => __namIndexedView[2]));
-        Assert.Equal(11, lease.Read(__namIndexedView => __namIndexedView[3]));
-        Assert.Equal(3, lease.Read(__namIndexedView => __namIndexedView[4]));
-        lease.Dispose();
-        pool.Dispose();
-    }
-
-    [Fact]
-    public void InitializedValueSpanRejectsUnwrittenAndReferenceStorage()
-    {
-        NativeConcurrentPool<int> values = new(
-            preLease: 2,
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-        Assert.Throws<InvalidOperationException>(
-            () => values.Rent(
-                2,
-                static writer =>
-                {
-                    writer.Write(1);
-                    _ = writer.RewriteInitializedSpan(0, 2);
-                }));
-        Assert.Equal(0, values.CurrentAllocationRecordCountForTest);
-        values.Dispose();
-
-        NativeConcurrentPool<object> references = new(
-            preLease: 2,
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-        Assert.Throws<NotSupportedException>(
-            () => references.Rent(
-                2,
-                static writer =>
-                {
-                    writer.Fill(new object());
-                    _ = writer.RewriteInitializedSpan(0, 2);
-                }));
-        Assert.Equal(0, references.CurrentAllocationRecordCountForTest);
-        Assert.Equal(0, references.CurrentReferenceRootCountForTest);
-        references.Dispose();
-    }
-
-    [Fact]
-    public void FailedSequentialReferenceWriteRemovesEveryRoot()
-    {
-        NativeConcurrentPool<object> pool = new(
-            preLease: 4,
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-        object first = new();
-        object second = new();
-
-        Assert.Throws<InvalidOperationException>(
-            () => pool.Rent(
-                4,
-                writer =>
-                {
-                    NativeSequentialLeaseWriter<object> range =
-                        writer.BeginSequentialRange(0, 4);
-                    range.Write(first);
-                    range.Write(second);
-                    throw new InvalidOperationException(
-                        "Stop the test initializer.");
-                }));
-
-        Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
-        Assert.Equal(0, pool.CurrentReferenceRootCountForTest);
-        pool.Dispose();
-    }
-
-    [Fact]
     public void InitializerReadsAndReplacesOnlyItsInitializedPrefix()
     {
         NativeConcurrentPool<int> pool = new(
@@ -592,12 +393,14 @@ public sealed class RuntimeLifecycleTests
         ConcurrentPooled<int> oldLease = pool.Rent(1, static writer => writer.Fill(default!));
         oldLease.Access(__namIndexedView => __namIndexedView[0] = 12);
 
+        ConcurrentPooled<int> copy = oldLease;
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
+        oldLease.Dispose();
+
         pool.ReturnMemoryToNativeMemory();
         long freeAfterReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
         Assert.True(freeAfterReturn >= 1);
-        NativeAllocationReturnedException exception = CaptureReturned(oldLease);
-        Assert.Contains("generation", exception.Message, StringComparison.OrdinalIgnoreCase);
-        oldLease.Dispose();
+        Assert.IsAssignableFrom<NativeAllocationException>(CaptureStale(copy));
 
         pool.LeaseFromMemory();
         ConcurrentPooled<int> newLease = pool.Rent(1, static writer => writer.Fill(default!));
@@ -628,11 +431,14 @@ public sealed class RuntimeLifecycleTests
     {
         NativeConcurrentPool<int> pool = new();
         ConcurrentPooled<int> oldLease = pool.Rent(1, static writer => writer.Fill(default!));
+        ConcurrentPooled<int> copy = oldLease;
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
+        oldLease.Dispose();
         pool.ReturnMemoryToGarbageCollector();
         pool.LeaseFromMemory();
         ConcurrentPooled<int> newLease = pool.Rent(1, static writer => writer.Fill(default!));
         Assert.Equal(0, newLease.Read(__namIndexedView => __namIndexedView[0]));
-        Assert.IsType<NativeAllocationReturnedException>(CaptureReturned(oldLease));
+        Assert.IsAssignableFrom<NativeAllocationException>(CaptureStale(copy));
         newLease.Dispose();
 
         pool.Dispose();
@@ -775,10 +581,10 @@ public sealed class RuntimeLifecycleTests
             4,
             static writer => writer.Fill(default!));
         lease.Access(static span => span.Fill(41));
+        lease.Dispose();
         pool.ReturnMemoryToGarbageCollector();
         long detachedBytes =
             NativeMemoryTestHooks.Snapshot().DetachedNativeBytes;
-        lease.Dispose();
         return detachedBytes;
     }
 
@@ -799,8 +605,8 @@ public sealed class RuntimeLifecycleTests
         }
 
         Assert.IsType<InvalidOperationException>(callbackException);
-        pool.ReturnMemoryToNativeMemory();
         lease.Dispose();
+        pool.ReturnMemoryToNativeMemory();
         pool.Dispose();
     }
 
@@ -822,9 +628,10 @@ public sealed class RuntimeLifecycleTests
         NativeConcurrentPool<int> pool = new();
         ConcurrentPooled<int> lease = pool.Rent(0, static writer => writer.Fill(default!));
         Assert.Equal(0, lease.Read(static span => span.Length));
-        pool.ReturnMemoryToNativeMemory();
-        Assert.IsType<NativeAllocationReturnedException>(CaptureReturned(lease));
+        ConcurrentPooled<int> copy = lease;
         lease.Dispose();
+        pool.ReturnMemoryToNativeMemory();
+        Assert.IsAssignableFrom<NativeAllocationException>(CaptureStale(copy));
         pool.Dispose();
     }
 
@@ -1108,6 +915,17 @@ public sealed class RuntimeLifecycleTests
             ConcurrentPooled<int> stale = pool.Rent(1, static writer => writer.Fill(default!));
             if (policy == NativeMemoryReturn.Free)
             {
+                Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
+            }
+            else
+            {
+                Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
+            }
+
+            ConcurrentPooled<int> copy = stale;
+            stale.Dispose();
+            if (policy == NativeMemoryReturn.Free)
+            {
                 pool.ReturnMemoryToNativeMemory();
             }
             else
@@ -1115,9 +933,9 @@ public sealed class RuntimeLifecycleTests
                 pool.ReturnMemoryToGarbageCollector();
             }
 
-            NativeAllocationReturnedException returned = CaptureReturned(stale);
+            NativeAllocationException returned = CaptureStale(copy);
             Assert.Equal(NativeOwnerLifecycle.Returned, returned.CurrentLifecycle);
-            Assert.True(returned.CurrentGeneration > returned.Generation);
+            Assert.True(returned.CurrentGeneration >= returned.Generation);
             Assert.DoesNotContain("0x", returned.Message, StringComparison.OrdinalIgnoreCase);
             if (policy == NativeMemoryReturn.Free)
             {
@@ -1128,7 +946,6 @@ public sealed class RuntimeLifecycleTests
                 Assert.Throws<NativeAllocationReturnedException>(pool.ReturnMemoryToGarbageCollector);
             }
 
-            stale.Dispose();
             pool.LeaseFromMemory();
             pool.Dispose();
             NativeAllocationDisposedException disposed = Assert.Throws<NativeAllocationDisposedException>(() => pool.Rent(1, static writer => writer.Fill(default!)));
@@ -1199,12 +1016,12 @@ public sealed class RuntimeLifecycleTests
         NativeConcurrentPool<long> pool = new(preLease: 4);
         ConcurrentPooled<long> lease = pool.Rent(4, static writer => writer.Fill(default!));
         long allocatedBytes = NativeMemoryTestHooks.Snapshot().OutstandingNativeBytes;
+        lease.Dispose();
         pool.ReturnMemoryToGarbageCollector();
         NativeMemoryTestMetrics detached = NativeMemoryTestHooks.Snapshot();
         Assert.True(allocatedBytes > 0);
         Assert.Equal(allocatedBytes, detached.DetachedNativeBytes);
         Assert.Equal(allocatedBytes, detached.OutstandingNativeBytes);
-        lease.Dispose();
         pool = null!;
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         GC.WaitForPendingFinalizers();
@@ -1216,8 +1033,8 @@ public sealed class RuntimeLifecycleTests
         NativeConcurrentPool<int> pool = new(preLease: 4);
         ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(default!));
         lease.Access(static span => span.Fill(1));
-        pool.ReturnMemoryToGarbageCollector();
         lease.Dispose();
+        pool.ReturnMemoryToGarbageCollector();
     }
 
     private static void RegionFallthrough()
@@ -1480,18 +1297,18 @@ public sealed class RuntimeLifecycleTests
         return null;
     }
 
-    private static NativeAllocationReturnedException CaptureReturned(ConcurrentPooled<int> lease)
+    private static NativeAllocationException CaptureStale(ConcurrentPooled<int> lease)
     {
         try
         {
             ReadFirst(lease);
         }
-        catch (NativeAllocationReturnedException exception)
+        catch (NativeAllocationException exception)
         {
             return exception;
         }
 
-        throw new Xunit.Sdk.XunitException("Expected NativeAllocationReturnedException.");
+        throw new Xunit.Sdk.XunitException("Expected NativeAllocationException.");
     }
 
     private static NativeAllocationDisposedException CaptureDisposed(Local<byte> local)

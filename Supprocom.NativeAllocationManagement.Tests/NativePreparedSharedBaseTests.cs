@@ -17,7 +17,7 @@ public sealed class NativePreparedSharedBaseTests
         Assert.Empty(shared.GetConstructors());
         Assert.Empty(shared.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly));
         FieldInfo[] fields = shared.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
-        Assert.Equal(23, fields.Length);
+        Assert.Equal(22, fields.Length);
         Assert.All(fields, static field => Assert.True(field.IsFamilyAndAssembly));
         Assert.Equal(3, fields.Count(static field => !field.FieldType.IsValueType));
         Type[] derived = shared.Assembly.GetTypes().Where(type => type.BaseType == shared).ToArray();

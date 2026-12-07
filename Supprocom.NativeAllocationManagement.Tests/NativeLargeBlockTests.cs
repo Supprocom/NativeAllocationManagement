@@ -59,19 +59,6 @@ public sealed unsafe class NativeLargeBlockTests
     }
 
     [Fact]
-    public void ABudgetedArenaFreesItsLargeSegment()
-    {
-        NativeMemoryBudget budget = new(64 * 1024 * 1024);
-        nint address;
-        using (NativeArena arena = new(budget, 0, NativeMemoryReturn.Reuse))
-        {
-            address = Address(arena.ScratchUninitialized<byte>(Bytes).AsSpan());
-        }
-
-        Assert.False(NativeLargeBlocks.HoldsForTest((void*)address));
-    }
-
-    [Fact]
     public void ATakenBlockIsAtLeastTheLengthAndAtMostTwice()
     {
         void* block = Allocate(Huge, out long metricsEpoch);
@@ -84,6 +71,24 @@ public sealed unsafe class NativeLargeBlockTests
         Assert.Equal(Huge, fittingBytes);
         Assert.Equal(metricsEpoch, fittingEpoch);
         Free(fitting, fittingBytes, fittingEpoch);
+    }
+
+    // A budgeted owner takes only a block of exactly its length, so its budget commits what it asked
+    // for; an unbudgeted owner still takes a longer one.
+    [Fact]
+    public void ABudgetedOwnerTakesOnlyABlockOfItsExactLength()
+    {
+        NativeMemoryBudget budget = new(4L * (long)Huge);
+        void* block = Allocate(Huge, out long metricsEpoch);
+        Assert.True(NativeLargeBlocks.TryKeep(block, Huge, metricsEpoch));
+        Assert.True(NativeLargeBlocks.TryTake(Huge - 64, Huge - 64, budget, out _, out _) == null);
+        void* unbudgeted = NativeLargeBlocks.TryTake(Huge - 64, Huge - 64, null, out nuint longerBytes, out long longerEpoch);
+        Assert.True(unbudgeted == block);
+        Assert.Equal(Huge, longerBytes);
+        Assert.True(NativeLargeBlocks.TryKeep(unbudgeted, longerBytes, longerEpoch));
+        void* exact = NativeLargeBlocks.TryTake(Huge, Huge, budget, out nuint exactBytes, out long exactEpoch);
+        Assert.True(exact == block);
+        Free(exact, exactBytes, exactEpoch);
     }
 
     // A kept block stays outstanding: keeping and taking it record nothing,

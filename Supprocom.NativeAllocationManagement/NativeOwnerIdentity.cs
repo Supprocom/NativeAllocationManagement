@@ -12,8 +12,8 @@ internal static class NativeOwnerIdentity
     // threads does not contend on one cache line.
     //
     // One construction-time number, never a registry or an address. Numbers
-    // increase within a thread; the checked claim cannot wrap and turn an old
-    // identity into a new owner.
+    // increase within a thread; a claim that wraps throws before an old
+    // identity can become a new owner.
     internal static long Next()
     {
         NativeMemoryAccounting.PrepareThread();
@@ -38,16 +38,8 @@ internal static class NativeOwnerIdentity
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long ClaimBlock(NativeThreadState thread)
     {
-        long end;
-        while (true)
-        {
-            long current = Volatile.Read(ref _claimedIds);
-            end = checked(current + BlockSize);
-            if (Interlocked.CompareExchange(ref _claimedIds, end, current) == current)
-            {
-                break;
-            }
-        }
+        long end = Interlocked.Add(ref _claimedIds, BlockSize);
+        if (end < 0) throw new OverflowException();
 
         long first = end - BlockSize + 1;
         thread.NextOwnerId = first + 1;

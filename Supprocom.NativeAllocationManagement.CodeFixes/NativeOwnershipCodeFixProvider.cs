@@ -66,8 +66,7 @@ public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
             if (reference.Parent is MemberAccessExpressionSyntax member && member.Expression == reference
                 && member.Parent is InvocationExpressionSyntax invocation
                 && model.GetSymbolInfo(invocation, cancellationToken).Symbol is IMethodSymbol method
-                && method.Name is "Dispose" or "Complete" or "Move" or "ReturnToNativeMemory" or "ReturnToGC"
-                    or "ReturnMemoryToNativeMemory" or "ReturnMemoryToGC" or "LeaseFromMemory") return false;
+                && method.Name is "Dispose" or "Complete" or "Move" or "ReturnMemoryToNativeMemory" or "ReturnMemoryToGarbageCollector" or "LeaseFromMemory") return false;
         }
         return true;
     }

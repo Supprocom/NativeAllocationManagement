@@ -83,6 +83,9 @@ public sealed class NativeLeaseOperationsTests
         Assert.Equal(35, arenaSecond.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(39, arenaThird.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(30, arenaFourth.Read(__namIndexedView => __namIndexedView[0]));
+        first.Dispose();
+        second.Dispose();
+        third.Dispose();
     }
 
     [Fact]
@@ -93,6 +96,8 @@ public sealed class NativeLeaseOperationsTests
         using NativeConcurrentPool<int> stalePool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         ConcurrentPooled<int> good = goodPool.Rent(1, static writer => writer.Fill(default!));
         ConcurrentPooled<int> stale = stalePool.Rent(1, static writer => writer.Fill(default!));
+        ConcurrentPooled<int> endedOwner = stale;
+        endedOwner.Dispose();
         stalePool.ReturnMemoryToNativeMemory();
 
         good.Access(__namIndexedView => __namIndexedView[0] = 40);
@@ -138,6 +143,10 @@ public sealed class NativeLeaseOperationsTests
         ConcurrentPooled<int> tripleFirst = tripleFirstPool.Rent(1, static writer => writer.Fill(default!));
         ConcurrentPooled<int> tripleStale = tripleSecondPool.Rent(1, static writer => writer.Fill(default!));
         ConcurrentPooled<int> tripleThird = tripleSecondPool.Rent(1, static writer => writer.Fill(default!));
+        ConcurrentPooled<int> tripleStaleOwner = tripleStale;
+        ConcurrentPooled<int> tripleThirdOwner = tripleThird;
+        tripleStaleOwner.Dispose();
+        tripleThirdOwner.Dispose();
         tripleSecondPool.ReturnMemoryToNativeMemory();
         NativeAllocationException? tripleFailure = null;
         try
@@ -197,6 +206,11 @@ public sealed class NativeLeaseOperationsTests
         Assert.Equal(14, second.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(15, third.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(16, fourth.Read(__namIndexedView => __namIndexedView[0]));
+        tripleFirst.Dispose();
+        pooledFirst.Dispose();
+        first.Dispose();
+        second.Dispose();
+        third.Dispose();
     }
 
     [Fact]
@@ -280,6 +294,9 @@ public sealed class NativeLeaseOperationsTests
         Assert.Equal(25, fifth.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(26, sixth.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(27, seventh.Read(__namIndexedView => __namIndexedView[0]));
+        first.Dispose();
+        second.Dispose();
+        third.Dispose();
     }
 
     [Fact]
@@ -310,6 +327,7 @@ public sealed class NativeLeaseOperationsTests
         });
 
         Assert.IsType<NativeAllocationInUseException>(strictFailure);
+        lease.Dispose();
         pool.ReturnMemoryToNativeMemory();
         pool.LeaseFromMemory();
         ConcurrentPooled<int> fresh = pool.Rent(1, static writer => writer.Fill(default!));
@@ -388,6 +406,8 @@ public sealed class NativeLeaseOperationsTests
         Assert.IsType<NativeAllocationInUseException>(transitionFailure);
         Assert.Equal(81, first.Read(__namIndexedView => __namIndexedView[0]));
         Assert.Equal(82, second.Read(__namIndexedView => __namIndexedView[0]));
+        first.Dispose();
+        second.Dispose();
     }
 
     [Fact]
@@ -403,11 +423,14 @@ public sealed class NativeLeaseOperationsTests
         });
 
         Assert.Equal("first-second", values.Read(__namIndexedView => __namIndexedView[1]));
+        ConcurrentPooled<string> staleValues = values;
+        Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
+        values.Dispose();
         pool.ReleaseLeasesToGarbageCollector();
         NativeAllocationException? staleFailure = null;
         try
         {
-            _ = values.Read(static view => view.Length);
+            _ = staleValues.Read(static view => view.Length);
         }
         catch (NativeAllocationException exception)
         {
@@ -478,11 +501,7 @@ public sealed class NativeLeaseOperationsTests
         }
 
         long logicalBytes = 2L * sizeof(int) + 2L * sizeof(long) + 2 + 2L * IntPtr.Size;
-        Assert.Equal(logicalBytes, arena.GetStatistics().InitializedPayloadBytes);
-        Assert.Equal(logicalBytes, arena.CaptureDiagnosticSnapshot().PeakInitializedPayloadBytes);
         arena.RecycleScoped();
-        Assert.Equal(0, arena.GetStatistics().InitializedPayloadBytes);
-        Assert.Equal(logicalBytes, arena.CaptureDiagnosticSnapshot().PeakInitializedPayloadBytes);
         source.Dispose();
     }
 
@@ -516,17 +535,12 @@ public sealed class NativeLeaseOperationsTests
             };
 
         InitializeAndVerify(source, arena, initializer);
-        Assert.Equal(31, arena.GetStatistics().InitializedPayloadBytes);
-        Assert.Equal(31, arena.CaptureDiagnosticSnapshot().PeakInitializedPayloadBytes);
         arena.RecycleScoped();
-        Assert.Equal(8, arena.GetStatistics().InitializedPayloadBytes);
         Assert.Equal(1, arena.CurrentAllocationRecordCountForTest);
         Assert.Equal(46, source.Read(static values => values[0] + values[1]));
         long reuseBefore =
             NativeMemoryTestHooks.Snapshot().ReclaimedRangeReuseCount;
         InitializeAndVerify(source, arena, initializer);
-        Assert.Equal(31, arena.GetStatistics().InitializedPayloadBytes);
-        Assert.Equal(31, arena.CaptureDiagnosticSnapshot().PeakInitializedPayloadBytes);
         NativeMemoryTestMetrics metrics =
             NativeMemoryTestHooks.Snapshot();
         Assert.True(metrics.ReclaimedRangeReuseCount > reuseBefore);
@@ -842,11 +856,7 @@ public sealed class NativeLeaseOperationsTests
         arena.RecycleScoped();
         long reuseBefore =
             NativeMemoryTestHooks.Snapshot().ReclaimedRangeReuseCount;
-        Assert.Equal(8, arena.GetStatistics().InitializedPayloadBytes);
-        Assert.Equal(57, arena.CaptureDiagnosticSnapshot().PeakInitializedPayloadBytes);
         InitializeAndVerify(source, arena, initializer);
-        Assert.Equal(57, arena.GetStatistics().InitializedPayloadBytes);
-        Assert.Equal(57, arena.CaptureDiagnosticSnapshot().PeakInitializedPayloadBytes);
         NativeMemoryTestMetrics metrics =
             NativeMemoryTestHooks.Snapshot();
         Assert.True(metrics.ReclaimedRangeReuseCount > reuseBefore);
@@ -975,8 +985,6 @@ public sealed class NativeLeaseOperationsTests
         Assert.True(failed);
         Assert.Equal(1, arena.CurrentAllocationRecordCountForTest);
         Assert.Equal(21, source.Read(__namIndexedView => __namIndexedView[0]));
-        Assert.Equal(4, arena.GetStatistics().InitializedPayloadBytes);
-        Assert.Equal(4, arena.CaptureDiagnosticSnapshot().PeakInitializedPayloadBytes);
         ConcurrentArenaLease<int> next = arena.Scratch<int>(
             1,
             static writer => writer.Write(34));

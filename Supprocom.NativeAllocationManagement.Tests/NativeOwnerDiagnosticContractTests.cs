@@ -46,12 +46,11 @@ public sealed class NativeOwnerDiagnosticContractTests
         Assert.Throws<InvalidOperationException>(() => workspace.Process(3, _ =>
         {
             NativeOwnerDiagnosticOracle.Statistics entered = expected with
-            { RequestedBytes = 12, InitializedPayloadBytes = 12, PeakInitializedPayloadBytes = 12, AvailableSegmentCount = 0 };
+            { RequestedBytes = 12, AvailableSegmentCount = 0 };
             NativeOwnerDiagnosticOracle.VerifyBoth(workspace.GetStatistics(), workspace.CaptureDiagnosticSnapshot(), entered,
                 NativeOwnerDiagnosticOracle.Structural.From(entered, epoch) with { ActiveRecords = 1 });
             throw new InvalidOperationException("Injected entered producer failure.");
         }, static view => view[0]));
-        expected = expected with { PeakInitializedPayloadBytes = 12 };
         NativeOwnerDiagnosticOracle.VerifyBoth(workspace.GetStatistics(), workspace.CaptureDiagnosticSnapshot(), expected,
             NativeOwnerDiagnosticOracle.Structural.From(expected, epoch) with { ActiveRecords = 1 });
         Assert.Throws<InvalidOperationException>(() => workspace.Read(static view => view[0]));
@@ -74,8 +73,7 @@ public sealed class NativeOwnerDiagnosticContractTests
                 Model = NativeOwnerModel.SingleWriterBuilder,
                 Lifecycle = NativeOwnerLifecycle.Disposed,
                 FreshSegmentAllocationCount = 1,
-                PeakOutstandingNativeBytes = 8,
-                PeakInitializedPayloadBytes = 8
+                PeakOutstandingNativeBytes = 8
             };
             NativeOwnerDiagnosticOracle.VerifyBoth(builder.GetStatistics(), builder.CaptureDiagnosticSnapshot(), expected,
                 NativeOwnerDiagnosticOracle.Structural.From(expected, epoch));
@@ -83,91 +81,6 @@ public sealed class NativeOwnerDiagnosticContractTests
             Assert.Equal(0, budget.CaptureStatistics().ReservedBytes);
         }
         finally { NativeMemoryTestHooks.Reset(); }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void EnteredRetirementAndQuarantineKeepEveryFieldChargedUntilActualCleanup(bool quarantine)
-    {
-        long epoch = NativeMemoryDiagnostics.Snapshot().MetricsEpoch;
-        long extent = OperatingSystem.IsWindows() ? 4 : 64;
-        NativeMemoryBudget budget = new(128);
-        NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
-        NativeOwnerDiagnosticOracle.Statistics expected = new()
-        {
-            OwnerId = pool.Id,
-            Model = NativeOwnerModel.SynchronizedPool,
-            Lifecycle = NativeOwnerLifecycle.Active,
-            Generation = 1,
-            RetiredBytes = extent,
-            RetiredSegmentCount = 1,
-            OutstandingNativeBytes = extent,
-            PeakOutstandingNativeBytes = extent,
-            PeakInitializedPayloadBytes = 4,
-            FreshSegmentAllocationCount = 1
-        };
-        try
-        {
-            using ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Write(42));
-            NativeAllocationQuarantinedException? failure = null;
-            try
-            {
-                value.Access(view =>
-                {
-                    pool.ReleaseLeasesToGarbageCollector();
-                    NativeOwnerDiagnosticOracle.VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected,
-                        NativeOwnerDiagnosticOracle.Structural.From(expected, epoch) with { OrdinaryTraversalIndex = 0, RetiredGenerationCount = 1 });
-                    Assert.Equal(42, view[0]);
-                    Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-                    if (quarantine) NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-                });
-            }
-            catch (NativeAllocationQuarantinedException exception) { failure = exception; }
-            if (quarantine)
-            {
-                Assert.NotNull(failure);
-                NativeOwnerDiagnosticOracle.VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected,
-                    NativeOwnerDiagnosticOracle.Structural.From(expected, epoch) with
-                    { OrdinaryTraversalIndex = 0, QuarantinedGenerationCount = 1, QuarantinedSegmentCount = 1 });
-            }
-            else
-            {
-                Assert.Null(failure);
-                expected = expected with
-                {
-                    RetiredBytes = 0,
-                    RetiredSegmentCount = 0,
-                    RetainedBytes = extent,
-                    UsableCapacityBytes = 4,
-                    SegmentCount = 1,
-                    AvailableSegmentCount = 1
-                };
-                NativeOwnerDiagnosticOracle.VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected,
-                    NativeOwnerDiagnosticOracle.Structural.From(expected, epoch) with { OrdinaryTraversalIndex = 0 });
-            }
-            Assert.Equal(0, budget.CaptureStatistics().FreeCount);
-        }
-        finally { NativeMemoryTestHooks.Reset(); pool.Dispose(); }
-        expected = expected with
-        {
-            Lifecycle = NativeOwnerLifecycle.Disposed,
-            Generation = 2,
-            RetiredBytes = 0,
-            RetiredSegmentCount = 0,
-            RetainedBytes = 0,
-            UsableCapacityBytes = 0,
-            SegmentCount = 0,
-            AvailableSegmentCount = 0,
-            OutstandingNativeBytes = 0
-        };
-        NativeOwnerDiagnosticOracle.VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected,
-            NativeOwnerDiagnosticOracle.Structural.From(expected, checked(epoch + 1)));
-        // The explicit hook reset in finally advances only the process identity;
-        // all independently modeled owner peaks/histories remain unchanged.
-        Assert.Equal(checked(epoch + 1), NativeMemoryDiagnostics.Snapshot().MetricsEpoch);
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(1, budget.CaptureStatistics().FreeCount);
     }
 
     [Fact]
@@ -205,7 +118,7 @@ public sealed class NativeOwnerDiagnosticContractTests
                     foreach (JsonElement proof in proofs.EnumerateArray()) VerifyTestReference(proof.GetString()!);
             }
         }
-        Assert.Equal(47, total);
+        Assert.Equal(43, total);
     }
 
     private static void VerifyImplementationReference(string reference)

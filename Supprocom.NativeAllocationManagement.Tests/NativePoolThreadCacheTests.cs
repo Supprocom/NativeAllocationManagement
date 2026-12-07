@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 // Synchronized pools keep per-thread record caches. These tests race owner
@@ -64,41 +67,9 @@ public sealed class NativePoolThreadCacheTests
         Assert.All(failures, static failure => Assert.Null(failure));
         Assert.True(revocations > 0);
         NativeOwnerStatistics statistics = pool.GetStatistics();
-        Assert.Equal(0, statistics.InitializedPayloadBytes);
+        Assert.Equal(0, statistics.RequestedBytes);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Equal(0, pool.CurrentInitializationCountForTest);
-    }
-
-    [Fact]
-    public void ACallbackRunningDuringRevocationExitsThroughTheGeneration()
-    {
-        using NativeConcurrentPool<int> pool = new();
-        using ManualResetEventSlim entered = new(false);
-        using ManualResetEventSlim release = new(false);
-        int result = 0;
-        Thread owner = new(() =>
-        {
-            using ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(5));
-            result = lease.Read(view =>
-            {
-                entered.Set();
-                Assert.True(release.Wait(Timeout));
-                return view[3];
-            });
-        });
-        owner.Start();
-        Assert.True(entered.Wait(Timeout));
-
-        Assert.Equal(16, pool.GetStatistics().InitializedPayloadBytes);
-        Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
-        Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
-        release.Set();
-        Assert.True(owner.Join(Timeout));
-
-        Assert.Equal(5, result);
-        Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
-        pool.ReleaseLeasesToNativeMemory();
     }
 
     [Fact]
@@ -128,44 +99,56 @@ public sealed class NativePoolThreadCacheTests
 
         Assert.Equal(9, result);
         Assert.Equal(0, pool.CurrentInitializationCountForTest);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
-    public void ReleasingLeasesInvalidatesACachedLeaseHeldByAnotherThread()
+    public void ReleasingLeasesIsRefusedWhileAnotherThreadHoldsACachedLeaseAndSucceedsAfterItsDispose()
     {
         using NativeConcurrentPool<int> pool = new();
         using ManualResetEventSlim rented = new(false);
+        using ManualResetEventSlim mayDispose = new(false);
+        using ManualResetEventSlim disposed = new(false);
         using ManualResetEventSlim released = new(false);
         NativeAllocationException? staleRead = null;
         int renewed = 0;
         Thread owner = new(() =>
         {
             ConcurrentPooled<int> lease = pool.Rent(3, static writer => writer.Fill(4));
+            ConcurrentPooled<int> copy = lease;
             rented.Set();
+            Assert.True(mayDispose.Wait(Timeout));
+            lease.Dispose();
+            disposed.Set();
             Assert.True(released.Wait(Timeout));
             try
             {
-                _ = lease.Read(static view => view[0]);
+                _ = copy.Read(static view => view[0]);
             }
             catch (NativeAllocationException exception)
             {
                 staleRead = exception;
             }
 
-            lease.Dispose();
             using ConcurrentPooled<int> next = pool.Rent(3, static writer => writer.Fill(8));
             renewed = next.Read(static view => view[2]);
         });
         owner.Start();
         Assert.True(rented.Wait(Timeout));
+        Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
+        Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
+        Assert.Throws<NativeAllocationInUseException>(pool.Dispose);
+        mayDispose.Set();
+        Assert.True(disposed.Wait(Timeout));
         pool.ReleaseLeasesToNativeMemory();
         released.Set();
         Assert.True(owner.Join(Timeout));
 
         Assert.IsAssignableFrom<NativeAllocationException>(staleRead);
         Assert.Equal(8, renewed);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -188,11 +171,193 @@ public sealed class NativePoolThreadCacheTests
         owner.Start();
         Assert.True(owner.Join(Timeout));
 
-        Assert.Equal(32, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(32, pool.GetStatistics().RequestedBytes);
         Assert.Equal(1, pool.CurrentAllocationRecordCountForTest);
         pool.ReleaseLeasesToNativeMemory();
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
+    }
+
+    [Fact]
+    public void AnExitedThreadsCachedLeaseDoesNotBlockDisposeEither()
+    {
+        NativeConcurrentPool<int> pool = new();
+        Thread owner = new(() => _ = pool.Rent(8, static writer => writer.Fill(3)));
+        owner.Start();
+        Assert.True(owner.Join(Timeout));
+
+        pool.Dispose();
+    }
+
+    [Fact]
+    public void AnExitedThreadsLockedLeaseDoesNotBlockReleaseLeasesOrDispose()
+    {
+        // A pool of a reference type has no thread cache: the lease is rented through the lock.
+        NativeConcurrentPool<string> pool = new();
+        Thread owner = new(() => _ = pool.Rent(2, static writer => writer.Fill("abandoned")));
+        owner.Start();
+        Assert.True(owner.Join(Timeout));
+
+        pool.ReleaseLeasesToNativeMemory();
+        Thread second = new(() => _ = pool.Rent(2, static writer => writer.Fill("abandoned")));
+        second.Start();
+        Assert.True(second.Join(Timeout));
+        pool.Dispose();
+    }
+
+    [Fact]
+    public void ACachedLeaseFoldedWhileItsThreadWasAliveStopsCountingWhenTheThreadEnds()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        using ManualResetEventSlim rented = new(false);
+        using ManualResetEventSlim exit = new(false);
+        Thread owner = new(() =>
+        {
+            _ = pool.Rent(8, static writer => writer.Fill(3));
+            rented.Set();
+            Assert.True(exit.Wait(Timeout));
+        });
+        owner.Start();
+        Assert.True(rented.Wait(Timeout));
+
+        // The fold moves the live thread's lease into the generation with its owner recorded.
+        _ = pool.GetStatistics();
+        Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
+        exit.Set();
+        Assert.True(owner.Join(Timeout));
+
+        pool.ReleaseLeasesToNativeMemory();
+    }
+
+    [Fact]
+    public void ALiveThreadsLockedLeaseRefusesEveryPoolWideCall()
+    {
+        using NativeConcurrentPool<string> pool = new();
+        using ManualResetEventSlim rented = new(false);
+        using ManualResetEventSlim exit = new(false);
+        Thread owner = new(() =>
+        {
+            using ConcurrentPooled<string> lease = pool.Rent(2, static writer => writer.Fill("held"));
+            rented.Set();
+            Assert.True(exit.Wait(Timeout));
+        });
+        owner.Start();
+        Assert.True(rented.Wait(Timeout));
+
+        NativeAllocationInUseException refused = Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
+        Assert.Contains("1 lease is still out; dispose it first. No lease generation was invalidated or reset.", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("1 lease is still out; dispose it first. No lease was invalidated, detached, or freed.", Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory).Message, StringComparison.Ordinal);
+        Assert.Contains("1 lease is still out; dispose it first. No current, retired, or quarantined generation was invalidated or freed.", Assert.Throws<NativeAllocationInUseException>(pool.Dispose).Message, StringComparison.Ordinal);
+        exit.Set();
+        Assert.True(owner.Join(Timeout));
+
+        pool.ReleaseLeasesToNativeMemory();
+    }
+
+    [Fact]
+    public void SeveralLeasesAreCountedInTheRefusalAndATransferableLeaseCountsWhileRented()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        ConcurrentPooled<int> first = pool.Rent(2, static writer => writer.Fill(1));
+        ConcurrentPooled<int> second = pool.Rent(2, static writer => writer.Fill(2));
+        Assert.Contains("2 leases are still out; dispose them first. ", Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory).Message, StringComparison.Ordinal);
+        first.Dispose();
+        second.Dispose();
+
+        NativeTransfer<int> transfer = pool.RentTransferable(2, static writer => writer.Fill(3));
+        Assert.Contains("1 lease is still out; dispose it first. ", Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory).Message, StringComparison.Ordinal);
+        transfer.Dispose();
+        pool.ReleaseLeasesToNativeMemory();
+    }
+
+    [Fact]
+    public void ADirectViewCallbackKeepsItsDataThroughRefusedReleasesAndTrims()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        using ManualResetEventSlim entered = new(false);
+        using ManualResetEventSlim release = new(false);
+        int sum = 0;
+        Thread owner = new(() =>
+        {
+            using ConcurrentPooled<int> lease = pool.Rent(64, 7);
+            sum = lease.Read(view =>
+            {
+                entered.Set();
+                Assert.True(release.Wait(Timeout));
+                int total = 0;
+                for (int index = 0; index < 64; index++)
+                {
+                    total += view[index];
+                }
+
+                return total;
+            });
+        });
+        owner.Start();
+        Assert.True(entered.Wait(Timeout));
+
+        // The direct view enters nothing: the lease out refuses the releases, and trims free only retained storage.
+        Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
+        _ = pool.TrimRetainedMemory();
+        _ = pool.TrimRetainedMemoryByBytes(1 << 20);
+        _ = pool.TrimRetainedMemoryByLeaseSize(64);
+        Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
+        release.Set();
+        Assert.True(owner.Join(Timeout));
+
+        Assert.Equal(7 * 64, sum);
+        pool.ReturnMemoryToGarbageCollector();
+    }
+
+    [Fact]
+    public void APoolWideCallRacingALeaseDisposeNeverSucceedsWhileTheLeaseIsOut()
+    {
+        using NativeConcurrentPool<int> pool = new();
+        // Odd while a lease is out: set after its rent, advanced before its dispose.
+        int phase = 0;
+        int violations = 0;
+        bool done = false;
+        Thread caller = new(() =>
+        {
+            for (int call = 0; !Volatile.Read(ref done); call++)
+            {
+                int before = Volatile.Read(ref phase);
+                try
+                {
+                    if ((call & 1) == 0)
+                    {
+                        pool.ReleaseLeasesToNativeMemory();
+                    }
+                    else
+                    {
+                        pool.ReleaseLeasesToGarbageCollector();
+                    }
+                }
+                catch (NativeAllocationInUseException)
+                {
+                    continue;
+                }
+
+                if ((before & 1) != 0 && Volatile.Read(ref phase) == before)
+                {
+                    Interlocked.Increment(ref violations);
+                }
+            }
+        });
+        caller.Start();
+        for (int round = 0; round < 2_000; round++)
+        {
+            ConcurrentPooled<int> lease = pool.Rent(4, round);
+            Volatile.Write(ref phase, (2 * round) + 1);
+            Assert.Equal(round, lease.Read(static view => view[3]));
+            Volatile.Write(ref phase, (2 * round) + 2);
+            lease.Dispose();
+        }
+
+        Volatile.Write(ref done, true);
+        Assert.True(caller.Join(Timeout));
+        Assert.Equal(0, violations);
     }
 
     [Fact]
@@ -220,8 +385,7 @@ public sealed class NativePoolThreadCacheTests
             foreach (NativeConcurrentPool<int> pool in pools)
             {
                 NativeOwnerStatistics statistics = pool.GetStatistics();
-                Assert.Equal(0, statistics.InitializedPayloadBytes);
-                Assert.Equal(16, statistics.PeakInitializedPayloadBytes);
+                Assert.Equal(0, statistics.RequestedBytes);
                 Assert.Equal(1, statistics.SegmentCount);
             }
         }
@@ -248,8 +412,7 @@ public sealed class NativePoolThreadCacheTests
         Assert.Equal(firstId + 2, scoped.AllocationIdForComposite);
 
         NativeOwnerStatistics statistics = pool.GetStatistics();
-        Assert.Equal(8, statistics.InitializedPayloadBytes);
-        Assert.Equal(48, statistics.PeakInitializedPayloadBytes);
+        Assert.Equal(8, statistics.RequestedBytes);
     }
 
     [Fact]
@@ -310,7 +473,7 @@ public sealed class NativePoolThreadCacheTests
         }
 
         Assert.Equal(segments, pool.GetStatistics().SegmentCount);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -388,7 +551,7 @@ public sealed class NativePoolThreadCacheTests
         Assert.True(consumer.Join(Timeout));
         Assert.Null(failure);
         NativeOwnerStatistics statistics = pool.GetStatistics();
-        Assert.Equal(0, statistics.InitializedPayloadBytes);
+        Assert.Equal(0, statistics.RequestedBytes);
         return statistics.SegmentCount;
     }
 
@@ -419,7 +582,7 @@ public sealed class NativePoolThreadCacheTests
 
         NativeOwnerStatistics statistics = pool.GetStatistics();
         Assert.Equal(single, statistics.SegmentCount);
-        Assert.Equal(0, statistics.InitializedPayloadBytes);
+        Assert.Equal(0, statistics.RequestedBytes);
     }
 
     [Fact]
@@ -445,34 +608,27 @@ public sealed class NativePoolThreadCacheTests
 
         Assert.Equal(6, result);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         pool.ReleaseLeasesToNativeMemory();
     }
 
     [Fact]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void CachedRentsProcessesAndReturnsAllocateNothingAfterWarmup()
     {
         using NativeConcurrentPool<int> pool = new();
-        // Round 0 warms up tiering; runtime work can still land on this thread
-        // now and then, so any later round that reads zero proves the path.
-        long delta = 0;
-        for (int round = 0; round < 4; round++)
+        // AllocationAssert explains which runtime JIT work, if any, excuses a non-zero round.
+        using AllocationAssert.Probe probe = AllocationAssert.Start();
+        do
         {
-            long allocated = GC.GetAllocatedBytesForCurrentThread();
+            probe.BeginRound();
             for (int iteration = 0; iteration < 10_000; iteration++)
             {
                 using ConcurrentPooled<int> lease = pool.Rent(16, static writer => writer.Fill(3));
                 _ = lease.Process<int, int, AllEqual>(16, 3);
             }
-
-            delta = GC.GetAllocatedBytesForCurrentThread() - allocated;
-            if (round > 0 && delta == 0)
-            {
-                break;
-            }
         }
-
-        Assert.Equal(0, delta);
+        while (probe.EndRound());
     }
 
     [Fact]
@@ -497,7 +653,7 @@ public sealed class NativePoolThreadCacheTests
         }
 
         Assert.IsType<NativeAllocationReturnedException>(staleRead);
-        Assert.Equal(16, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(16, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -557,14 +713,14 @@ public sealed class NativePoolThreadCacheTests
         owner.Start();
         Assert.True(BlockingProcessor.Entered.Wait(Timeout));
 
-        Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
+        Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
         BlockingProcessor.Release.Set();
         Assert.True(owner.Join(Timeout));
 
         Assert.Equal(6, result);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         pool.ReleaseLeasesToNativeMemory();
     }
 
@@ -611,7 +767,7 @@ public sealed class NativePoolThreadCacheTests
         }
 
         Assert.True(stale);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -622,7 +778,7 @@ public sealed class NativePoolThreadCacheTests
         int nested = 0;
         lease.Access(_ =>
         {
-            Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
+            Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
             using ConcurrentPooled<int> again = pool.Rent(2, static writer => writer.Fill(3));
             nested = again.Read(static view => view[1]);
         });
@@ -630,7 +786,7 @@ public sealed class NativePoolThreadCacheTests
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Equal(1, lease.Read(static view => view[1]));
         lease.Dispose();
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
     }
 
     [Fact]
@@ -673,7 +829,7 @@ public sealed class NativePoolThreadCacheTests
 
         // Both operations are folded into their generations, then their owners'
         // locks are held while the operations end.
-        Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
+        Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Equal(1, arena.CurrentGenerationActiveOperationsForTest);
         using ManualResetEventSlim held = new(false);
         using ManualResetEventSlim unlock = new(false);

@@ -364,14 +364,17 @@ public sealed class NativeBuilderBenchmarkTests
         NativeMemoryBudgetExceededException failure = await Assert.ThrowsAsync<NativeMemoryBudgetExceededException>(
             () => NativeBuilderBenchmark.RunNativeBatchAsync(options, 2, budget,
                 NativeBuilderBenchmarkImplementation.NativeBuilderBudgetedDirect));
+        Settle();
         NativeMemoryStatistics after = NativeMemoryDiagnostics.Snapshot();
         NativeMemoryBudgetStatistics ended = budget.CaptureStatistics();
         Assert.Equal((nuint)refusedBytes, failure.RequestedBytes);
-        Assert.Equal(before.OutstandingNativeBytes, after.OutstandingNativeBytes);
-        Assert.Equal(before.DetachedNativeBytes, after.DetachedNativeBytes);
-        Assert.Equal(before.RetiredNativeBytes, after.RetiredNativeBytes);
+        // Process-wide totals: while the batch awaits, another thread's ended state can be released (a new thread
+        // registering does it), which only lowers them; a leak here would raise them. The budget's counts below are exact.
+        Assert.True(after.OutstandingNativeBytes <= before.OutstandingNativeBytes, $"{after.OutstandingNativeBytes} > {before.OutstandingNativeBytes}");
+        Assert.True(after.DetachedNativeBytes <= before.DetachedNativeBytes, $"{after.DetachedNativeBytes} > {before.DetachedNativeBytes}");
+        Assert.True(after.RetiredNativeBytes <= before.RetiredNativeBytes, $"{after.RetiredNativeBytes} > {before.RetiredNativeBytes}");
         Assert.Equal(allocatedOwners, after.AllocationCount - before.AllocationCount);
-        Assert.Equal(allocatedOwners, after.FreeCount - before.FreeCount);
+        Assert.True(after.FreeCount - before.FreeCount >= allocatedOwners);
         Assert.Equal(0, ended.CommittedBytes);
         Assert.Equal(0, ended.ReservedBytes);
         Assert.Equal(0, ended.ActiveAllocationCount);

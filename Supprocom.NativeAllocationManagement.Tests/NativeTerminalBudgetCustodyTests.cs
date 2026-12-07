@@ -150,7 +150,7 @@ public sealed class NativeTerminalBudgetCustodyTests
     }
 
     [Fact]
-    public void PendingUniqueReturnKeepsItsTraceDomainAfterAllocatorClosure()
+    public void PendingUniqueReturnKeepsItsTraceDomainAndRefusesAllocatorClosure()
     {
         NativeTransfer<int> transfer = CreatePendingLateReturn(out NativeConcurrentPool<int> owner,
             out WeakReference<NativeMemoryBudget> budget);
@@ -159,10 +159,15 @@ public sealed class NativeTerminalBudgetCustodyTests
         {
             Collect();
             Assert.True(IsAlive(budget));
-            Assert.Equal(0, Observe(budget).CommittedBytes);
-            Assert.Equal(NativeTransferLifecycle.Invalidated, transfer.CaptureSnapshot().Lifecycle);
+            Assert.Throws<NativeAllocationInUseException>(owner.Dispose);
+            Assert.True(Observe(budget).CommittedBytes > 0);
         }
-        finally { AssertReturned(ReturnUniqueAndObserve(transfer, budget)); }
+        finally
+        {
+            _ = ReturnUniqueAndObserve(transfer, budget);
+            owner.Dispose();
+            AssertReturned(Observe(budget));
+        }
         Collect();
         Assert.False(IsAlive(budget));
         Assert.Equal(1, stale.CaptureSnapshot().PayloadReturnCount);
@@ -353,12 +358,10 @@ public sealed class NativeTerminalBudgetCustodyTests
     {
         NativeMemoryBudget budget = new(64, 128);
         observed = new(budget);
-        using (owner = new(budget, 4, 0, NativeMemoryReturn.Free, false))
-        {
-            NativeTransfer<int> transfer = owner.RentTransferable(1, static writer => writer.Write(42));
-            Assert.Equal(42, transfer.Read(static view => view[0]));
-            return transfer;
-        }
+        owner = new(budget, 4, 0, NativeMemoryReturn.Free, false);
+        NativeTransfer<int> transfer = owner.RentTransferable(1, static writer => writer.Write(42));
+        Assert.Equal(42, transfer.Read(static view => view[0]));
+        return transfer;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

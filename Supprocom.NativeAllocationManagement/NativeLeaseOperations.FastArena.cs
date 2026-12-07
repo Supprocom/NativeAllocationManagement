@@ -223,11 +223,7 @@ public static partial class NativeLeaseOperations
         ArgumentOutOfRangeException.ThrowIfNegative(thirdLength);
         ArgumentOutOfRangeException.ThrowIfNegative(fourthLength);
         NativeArenaKernel kernel = arena.KernelForInitialization.KernelFor(nameof(NativeLeaseOperations.InitializeScoped));
-        long payloadBytes = checked((long)firstLength * Unsafe.SizeOf<TFirst>()
-            + (long)secondLength * Unsafe.SizeOf<TSecond>()
-            + (long)thirdLength * Unsafe.SizeOf<TThird>()
-            + (long)fourthLength * Unsafe.SizeOf<TFourth>());
-        ArenaGroupCheckpoint checkpoint = kernel.BeginScopedGroup(payloadBytes);
+        ArenaGroupCheckpoint checkpoint = kernel.BeginScopedGroup();
         bool completed = false;
         bool initializerEntered = false;
         try
@@ -256,7 +252,7 @@ public static partial class NativeLeaseOperations
         }
         finally
         {
-            kernel.EndScopedGroup(checkpoint, completed, payloadBytes);
+            kernel.EndScopedGroup(checkpoint, completed);
         }
     }
 
@@ -310,15 +306,7 @@ public static partial class NativeLeaseOperations
         ArgumentOutOfRangeException.ThrowIfNegative(seventhLength);
         ArgumentOutOfRangeException.ThrowIfNegative(eighthLength);
         NativeArenaKernel kernel = arena.KernelForInitialization.KernelFor(nameof(NativeLeaseOperations.InitializeScoped));
-        long payloadBytes = checked((long)firstLength * Unsafe.SizeOf<TFirst>()
-            + (long)secondLength * Unsafe.SizeOf<TSecond>()
-            + (long)thirdLength * Unsafe.SizeOf<TThird>()
-            + (long)fourthLength * Unsafe.SizeOf<TFourth>()
-            + (long)fifthLength * Unsafe.SizeOf<TFifth>()
-            + (long)sixthLength * Unsafe.SizeOf<TSixth>()
-            + (long)seventhLength * Unsafe.SizeOf<TSeventh>()
-            + (long)eighthLength * Unsafe.SizeOf<TEighth>());
-        ArenaGroupCheckpoint checkpoint = kernel.BeginScopedGroup(payloadBytes);
+        ArenaGroupCheckpoint checkpoint = kernel.BeginScopedGroup();
         bool completed = false;
         bool initializerEntered = false;
         try
@@ -355,7 +343,7 @@ public static partial class NativeLeaseOperations
         }
         finally
         {
-            kernel.EndScopedGroup(checkpoint, completed, payloadBytes);
+            kernel.EndScopedGroup(checkpoint, completed);
         }
     }
 }

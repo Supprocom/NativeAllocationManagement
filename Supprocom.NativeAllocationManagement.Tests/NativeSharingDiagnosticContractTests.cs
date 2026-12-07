@@ -24,7 +24,7 @@ public sealed class NativeSharingDiagnosticContractTests
             NativeTransfer<int>? source = builder.Complete();
             NativeShared<int> owner = NativeShared<int>.Create(ref source, new(1, 1));
             Assert.True(owner.TryDowngrade(out NativeWeak<int> weak, out _));
-            NativeSharingDiagnosticOracle.Expected expected = NativeSharingDiagnosticOracle.Expected.Initial(owner.Id, builder.Id, 16, 4, new(1, 1))
+            NativeSharingDiagnosticOracle.Expected expected = NativeSharingDiagnosticOracle.Expected.Initial(owner.Id, builder.Id, 16, new(1, 1))
                 with
             { WeakBindingCount = 1, PeakWeakBindingCount = 1, WeakCreationCount = 1 };
             try
@@ -57,7 +57,7 @@ public sealed class NativeSharingDiagnosticContractTests
         NativeTransfer<int>? source = builder.Complete();
         NativeShared<int> owner = NativeShared<int>.Create(ref source, new(1, 1));
         Assert.True(owner.TryDowngrade(out NativeWeak<int> weak, out _));
-        NativeSharingDiagnosticOracle.Expected expected = NativeSharingDiagnosticOracle.Expected.Initial(owner.Id, builder.Id, 16, 4, new(1, 1))
+        NativeSharingDiagnosticOracle.Expected expected = NativeSharingDiagnosticOracle.Expected.Initial(owner.Id, builder.Id, 16, new(1, 1))
             with
         { WeakBindingCount = 1, PeakWeakBindingCount = 1, WeakCreationCount = 1 };
         try
@@ -96,7 +96,7 @@ public sealed class NativeSharingDiagnosticContractTests
             static (NativeLeaseWriter<int> writer) => writer.Write(42));
         NativeTransfer<int>? source = NativeTransfer<int>.Create(kernel, allocation, "contract-provider");
         NativeShared<int> owner = NativeShared<int>.Create(ref source, new(1, 0));
-        NativeSharingDiagnosticOracle.Expected expected = NativeSharingDiagnosticOracle.Expected.Initial(owner.Id, kernel.Id, 0, 4, new(1, 0))
+        NativeSharingDiagnosticOracle.Expected expected = NativeSharingDiagnosticOracle.Expected.Initial(owner.Id, kernel.Id, 0, new(1, 0))
             with
         { BorrowedBackingBytes = 128 };
         NativeSharingDiagnosticOracle.Verify(owner.CaptureSnapshot(), expected, "registered-provider-extent");
@@ -146,7 +146,7 @@ public sealed class NativeSharingDiagnosticContractTests
         string[] expected = typeof(NativeSharingDiagnosticOracle.Expected).GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
             .Select(static property => property.Name).Order(StringComparer.Ordinal).ToArray();
         JsonElement[] fields = contract.GetProperty("fields").EnumerateArray().ToArray();
-        Assert.Equal(26, actual.Length);
+        Assert.Equal(24, actual.Length);
         Assert.Equal(actual, expected);
         Assert.Equal(actual, fields.Select(static field => field.GetProperty("name").GetString()!).Order(StringComparer.Ordinal).ToArray());
         foreach (JsonElement field in fields)

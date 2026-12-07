@@ -6,6 +6,8 @@ namespace Supprocom.NativeAllocationManagement;
 public static class NativeTransferPoolExtensions
 {
     /// <summary>Rents an initialized unmanaged range for destructive ownership transfer.</summary>
+    [NativeReceiverBorrow]
+    [NativeTransferFactory]
     public static NativeTransfer<T> RentTransferable<T>(
         this NativeConcurrentPool<T> pool,
         int length,
@@ -19,25 +21,6 @@ public static class NativeTransferPoolExtensions
             scoped: false,
             initializer,
             transferable: true);
-        return NativePoolTransferControl<T>.Publish(
-            kernel,
-            lease,
-            "NativeConcurrentPool.RentTransferable");
-    }
-
-    /// <summary>Rents a range filled with one value for destructive ownership transfer, without an initializer callback.</summary>
-    /// <param name="pool">The synchronized pool.</param>
-    /// <param name="length">The complete initialized element count.</param>
-    /// <param name="value">The value written to every element before publication.</param>
-    public static NativeTransfer<T> RentTransferable<T>(
-        this NativeConcurrentPool<T> pool,
-        int length,
-        T value)
-        where T : unmanaged
-    {
-        ArgumentNullException.ThrowIfNull(pool);
-        NativeOwnerKernel kernel = pool.KernelForTransfer;
-        NativePoolLease lease = kernel.RentFilled(length, value, fill: true, transferable: true);
         return NativePoolTransferControl<T>.Publish(
             kernel,
             lease,
@@ -137,6 +120,19 @@ public readonly struct NativeTransfer<T> : IDisposable
         where TState : allows ref struct
         where TProcessor : struct, INativeSpanProcessor<T, TState, TResult> =>
         GetControl(nameof(Process)).Process<TState, TResult, TProcessor>(_authorityVersion, in state);
+
+    /// <summary>Gets a <see cref="Memory{T}"/> over the initialized range, for APIs that cannot take a span across an await.</summary>
+    /// <returns>The memory; repeated calls on the same binding allocate nothing.</returns>
+    /// <remarks>
+    /// The memory is valid only while this binding owns the storage. After <see cref="Dispose"/> or
+    /// <see cref="Move"/>, reading its <see cref="Memory{T}.Span"/> throws <see cref="ObjectDisposedException"/>.
+    /// Pinning it (as sockets and streams do for an operation) keeps the storage alive: disposing the
+    /// owner while pinned does not throw, and the storage is returned after the last pin is released.
+    /// It can be used from any thread while this binding is valid.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">This binding no longer owns the storage.</exception>
+    /// <exception cref="ObjectDisposedException">This binding was disposed.</exception>
+    public Memory<T> AsMemory() => GetControl(nameof(AsMemory)).AsMemory(_authorityVersion);
 
     /// <summary>Releases this unique binding exactly once.</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1065", Justification = "Disposal rejects stale authority and active bounded use before freeing native memory.")]
@@ -269,7 +265,6 @@ internal partial class NativeTransferControl<T>
         int borrows = ActiveBorrows;
         bool backingPresent = !returned && (kernel is null
             || (allocation?.Segment is { } segment && segment.Pointer != IntPtr.Zero));
-        long initialized = (long)_length * Unsafe.SizeOf<T>();
         return new()
         {
             OwnerId = _ownerId,
@@ -293,15 +288,13 @@ internal partial class NativeTransferControl<T>
             MoveCount = authority - 1,
             LiveUniqueOwnerCount = !returned && state == Active && allocationActive ? 1 : 0,
             HasReturnObligation = !returned,
-            InitializedPayloadBytes = backingPresent && (allocationActive || state == Shared || borrows != 0) ? initialized : 0,
-            PeakInitializedPayloadBytes = initialized,
             OwnedBackingBytes = !backingPresent || _borrowedBacking ? 0 : (long)_block.ByteLength,
             BorrowedBackingBytes = !backingPresent || !_borrowedBacking ? 0 : (long)_block.ByteLength,
             PeakOwnedBackingBytes = _borrowedBacking ? 0 : (long)_block.ByteLength,
             PayloadReturnCount = returned ? 1 : 0,
             PayloadReturnFailureCount = Volatile.Read(ref _returnFailures),
             HistoryOverflowed = Volatile.Read(ref _historyOverflowed),
-            ControlFieldBytes = 3L * IntPtr.Size + 3L * sizeof(long) + 7L * sizeof(int) + 5L * sizeof(bool) + Unsafe.SizeOf<NativeBlockSlot>()
+            ControlFieldBytes = 5L * IntPtr.Size + 3L * sizeof(long) + 8L * sizeof(int) + 5L * sizeof(bool) + Unsafe.SizeOf<NativeBlockSlot>()
         };
     }
 
@@ -551,6 +544,18 @@ internal partial class NativeTransferControl<T>
             Volatile.Write(ref _state, Active);
             throw new InvalidOperationException(
                 "NativeTransfer.Dispose cannot run during an active callback.");
+        }
+
+        // The binding ends here: a Memory<T> taken from it must stop reading.
+        RetireMemory();
+
+        // Pinned Memory<T> keeps the storage: the binding ends here, the
+        // return waits for the last unpin. The pin count is read after the
+        // state CAS above, which orders it against a pin's increment.
+        if (Volatile.Read(ref _pins) != 0)
+        {
+            RetireForPins();
+            return;
         }
 
         try
@@ -841,6 +846,11 @@ internal partial class NativeTransferControl<T>
             }
         }
 
+        if (Volatile.Read(ref _pins) != 0)
+        {
+            return;
+        }
+
         if (Interlocked.CompareExchange(ref _state, Disposing, Retiring) == Retiring)
         {
             if (ReturnStorageFromFinalizer()) Volatile.Write(ref _state, Disposed);
@@ -868,6 +878,9 @@ internal partial class NativeTransferControl<T>
             Volatile.Write(ref _state, Active);
             ThrowInactive(nameof(Move), Moved);
         }
+
+        // The old version ends here, moved or consumed: its Memory<T> must stop reading.
+        RetireMemory();
 
         if (NativeOperationAdmission.Close(ref _operationAdmission) + Volatile.Read(ref _loneBorrow) != 0
             && BorrowsRemainActive())
@@ -1046,7 +1059,11 @@ internal partial class NativeTransferControl<T>
             Volatile.Write(ref _state, Retiring);
             GC.ReRegisterForFinalize(this);
         }
-        else Volatile.Write(ref _state, Disposed);
+        else
+        {
+            Volatile.Write(ref _state, Disposed);
+            NativeMemoryAccounting.RecordFinalizedTransfer();
+        }
     }
 
     private protected virtual bool CanFinalize(int state) => state is Active or Retiring;
@@ -1085,6 +1102,8 @@ internal partial class NativeTransferControl<T>
         _capacity = 0;
         // _loneBorrow is not reset: it is zero once disposal succeeded, and a
         // stale borrow refused since then clears only the slot it took.
+        // Contrived: a stale alias entering a borrow at the instant of disposal and reuse can have
+        // its count erased here; its exit then throws "already zero" instead of corrupting the count.
         NativeOperationAdmission.Reset(ref _operationAdmission);
         _peakBorrows = 0;
         _borrowed = false;

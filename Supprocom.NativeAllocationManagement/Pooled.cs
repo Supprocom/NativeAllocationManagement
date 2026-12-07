@@ -97,30 +97,16 @@ public readonly ref struct Pooled<T>
     public void Access(NativeLeaseAction<T> action)
     {
         ArgumentNullException.ThrowIfNull(action);
-        PooledBorrow<T> borrow = EnterBorrow(nameof(Access));
-        try
-        {
-            action(borrow.View);
-        }
-        finally
-        {
-            borrow.Dispose();
-        }
+        using PooledBorrow<T> borrow = EnterBorrow(nameof(Access));
+        action(borrow.View);
     }
 
     /// <summary>Runs one bounded read callback after one token check.</summary>
     public TResult Read<TResult>(NativeLeaseFunc<T, TResult> action)
     {
         ArgumentNullException.ThrowIfNull(action);
-        PooledBorrow<T> borrow = EnterBorrow(nameof(Read));
-        try
-        {
-            return action(borrow.View);
-        }
-        finally
-        {
-            borrow.Dispose();
-        }
+        using PooledBorrow<T> borrow = EnterBorrow(nameof(Read));
+        return action(borrow.View);
     }
 
     /// <summary>Processes one logical prefix during one validated borrow.</summary>

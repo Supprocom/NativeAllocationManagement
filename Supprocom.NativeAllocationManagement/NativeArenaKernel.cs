@@ -25,9 +25,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     private int _initializerActive;
     private long _retainedBytes;
     private long _peakRetainedBytes;
-    private long _initializedPayloadBytes;
-    private long _scopedInitializedPayloadBytes;
-    private long _peakInitializedPayloadBytes;
     private long _trimmedBytes;
     private long _trimCallCount;
     private long _freshSegmentAllocationCount;
@@ -191,9 +188,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         _lifecycle = NativeOwnerLifecycle.Active;
         ResetLane(ref _ordinary);
         _peakRetainedBytes = _retainedBytes;
-        _initializedPayloadBytes = 0;
-        _scopedInitializedPayloadBytes = 0;
-        _peakInitializedPayloadBytes = 0;
         _trimmedBytes = 0;
         _trimCallCount = 0;
         _freshSegmentAllocationCount = 0;
@@ -303,8 +297,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         }
 
         nuint byteLength = CalculateByteLength<T>(length);
-        long payloadBytes = checked((long)byteLength);
-        _ = checked(_initializedPayloadBytes + payloadBytes);
         ArenaReservation reservation;
         if (_prepared)
         {
@@ -329,7 +321,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             new Span<T>((void*)reservation.Pointer, length).Fill(value);
         }
 
-        RecordInitialization(payloadBytes, scoped);
         if (_prepared)
         {
             IncrementPreparedHistory(ref _preparedSuccessCount);
@@ -354,8 +345,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         int initializedLength = 0;
         try
         {
-            long payloadBytes = checked((long)CalculateByteLength<T>(length));
-            _ = checked(_initializedPayloadBytes + payloadBytes);
             NativeLeaseWriter<T> writer = new(
                 reservation.Pointer,
                 length,
@@ -367,23 +356,12 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
                     initializedLength,
                     length);
             }
-            RecordInitialization(payloadBytes, reservation.Scoped);
         }
         catch
         {
             RollBack(reservation);
             throw;
         }
-    }
-
-    private void RecordInitialization(long payloadBytes, bool scoped)
-    {
-        _initializedPayloadBytes += payloadBytes;
-        if (scoped)
-        {
-            _scopedInitializedPayloadBytes += payloadBytes;
-        }
-        _peakInitializedPayloadBytes = Math.Max(_peakInitializedPayloadBytes, _initializedPayloadBytes);
     }
 
     // Only lifecycle and epoch checks remain; let the JIT inline the entry.
@@ -447,8 +425,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             nameof(NativeArena.Reset));
         ResetLane(ref _ordinary);
         ResetLane(ref _scoped);
-        _initializedPayloadBytes = 0;
-        _scopedInitializedPayloadBytes = 0;
         _generation = nextGeneration;
         _scopeEpoch = nextScopeEpoch;
         if (_retentionEnabled)
@@ -465,8 +441,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             _scopeEpoch,
             nameof(NativeArena.RecycleScoped));
         ResetLane(ref _scoped);
-        _initializedPayloadBytes -= _scopedInitializedPayloadBytes;
-        _scopedInitializedPayloadBytes = 0;
         _scopeEpoch = nextScopeEpoch;
         if (_retentionEnabled)
         {
@@ -512,8 +486,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             OutstandingNativeBytes = _retainedBytes,
             DetachedNativeBytes = 0,
             PeakOutstandingNativeBytes = _peakRetainedBytes,
-            InitializedPayloadBytes = _lifecycle == NativeOwnerLifecycle.Active ? _initializedPayloadBytes : 0,
-            PeakInitializedPayloadBytes = _peakInitializedPayloadBytes,
             UsableCapacityBytes = usableCapacityBytes - _externalActiveBytes,
             BorrowedBytes = _externalRetainedBytes
         };
@@ -537,9 +509,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             OutstandingNativeBytes = _retainedBytes,
             // A disposed arena kept its storage for reuse or freed it.
             DetachedNativeBytes = 0,
-            PeakOutstandingNativeBytes = _peakRetainedBytes,
-            InitializedPayloadBytes = _lifecycle == NativeOwnerLifecycle.Active ? _initializedPayloadBytes : 0,
-            PeakInitializedPayloadBytes = _peakInitializedPayloadBytes
+            PeakOutstandingNativeBytes = _peakRetainedBytes
         };
         GC.KeepAlive(this);
         return snapshot;
@@ -633,7 +603,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         // budgeted arena is not kept when its budget traces, and an arena with
         // a retention policy never is. Without a budget, large segments go to
         // NativeLargeBlocks first.
-        if (_budget is null)
+        if (_budget?.TraceEnabled != true)
         {
             KeepLargeSegments(ref _ordinary);
             KeepLargeSegments(ref _scoped);
@@ -654,7 +624,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         {
             next = segment->Next;
             nuint allocationBytes = segment->AllocationBytes;
-            if (segment->External == 0 && NativeLargeBlocks.TryKeep(segment, allocationBytes, segment->MetricsEpoch))
+            if (segment->External == 0 && NativeLargeBlocks.TryKeep(segment, allocationBytes, segment->MetricsEpoch, _budget, Id, segment->AllocationOrdinal))
             {
                 _retainedBytes -= checked((long)allocationBytes);
                 _segmentCount--;
@@ -817,16 +787,21 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     // A plain arena's segment: freed, or kept for later owners if large.
     private void ReleaseSegment(ArenaSegmentHeader* segment)
     {
-        // A budgeted segment is freed and its charge released.
-        if (_budget is not null)
-        {
-            FreeSegment(segment);
-            return;
-        }
-
         nuint allocationBytes = segment->AllocationBytes;
         long metricsEpoch = segment->MetricsEpoch;
-        if (!NativeLargeBlocks.TryKeep(segment, allocationBytes, metricsEpoch))
+        if (_budget is not null)
+        {
+            // Freed and its charge released, unless kept for later owners.
+            if (segment->External != 0
+                || !NativeLargeBlocks.TryKeep(segment, allocationBytes, metricsEpoch, _budget, Id, segment->AllocationOrdinal))
+            {
+                FreeSegment(segment);
+                return;
+            }
+
+            RecordPolicyRelease(segment);
+        }
+        else if (!NativeLargeBlocks.TryKeep(segment, allocationBytes, metricsEpoch))
         {
             NativeMemory.AlignedFree(segment);
             NativeMemoryAccounting.RecordFree(allocationBytes, detached: false, metricsEpoch);
@@ -1067,9 +1042,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
                     generation: ReportedGeneration, operation, _lifecycle);
             }
             nuint keptBytes = 0;
-            memory = _budget is null
-                ? NativeLargeBlocks.TryTake(allocationBytes, out keptBytes, out metricsEpoch)
-                : null;
+            memory = NativeLargeBlocks.TryTake(allocationBytes, allocationBytes, _budget, out keptBytes, out metricsEpoch);
             if (memory != null)
             {
                 // Still counted from when it was kept.
