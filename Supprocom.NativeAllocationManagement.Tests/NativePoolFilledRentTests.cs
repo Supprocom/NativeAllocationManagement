@@ -22,7 +22,6 @@ public sealed class NativePoolFilledRentTests
             Assert.Equal(0, pool.CurrentInitializationCountForTest);
             Assert.Equal(1, pool.CurrentAllocationRecordCountForTest);
             Assert.Equal(length * 4, pool.GetStatistics().RequestedBytes);
-            Assert.Equal(length * 4, pool.CaptureDiagnosticSnapshot().InitializedPayloadBytes);
         }
         Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         using Pooled<int> reused = pool.Rent(length, 11);

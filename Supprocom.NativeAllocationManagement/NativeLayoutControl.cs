@@ -18,11 +18,8 @@ internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
     internal override NativeTransferStatistics CaptureSnapshot(long bindingVersion)
     {
         NativeTransferStatistics actual = base.CaptureSnapshot(bindingVersion);
-        bool initialized = HasActivated && actual.InitializedPayloadBytes != 0;
         return actual with
         {
-            InitializedPayloadBytes = initialized ? _layout.LogicalBytes : 0,
-            PeakInitializedPayloadBytes = HasActivated ? _layout.LogicalBytes : 0,
             ControlFieldBytes = actual.ControlFieldBytes + IntPtr.Size + sizeof(int) + 2L * sizeof(long) + 3L * sizeof(bool)
         };
     }
@@ -38,7 +35,7 @@ internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
             Reservation = CaptureReservation(version),
             RegionCount = _layout.RegionCount,
             InitializedRegionCount = published ? _layout.RegionCount : 0,
-            LogicalInitializedBytes = actual.InitializedPayloadBytes,
+            LogicalInitializedBytes = published ? _layout.LogicalBytes : 0,
             LayoutExtentBytes = _layout.ExtentBytes,
             InterRegionPaddingBytes = _layout.ExtentBytes - _layout.LogicalBytes,
             AlignmentSlackBytes = _layout.BackingBytes - _layout.ExtentBytes,

@@ -45,6 +45,16 @@ internal static class Program
             return MappedFileBenchmark.Run(args);
         }
 
+        if (args is ["--stress-pool", string poolThreads, string poolSeconds, string poolScenario])
+        {
+            return PoolStress.Run(int.Parse(poolThreads, CultureInfo.InvariantCulture), int.Parse(poolSeconds, CultureInfo.InvariantCulture), poolScenario);
+        }
+
+        if (args is ["--stress-arena", string arenaThreads, string arenaSeconds, string arenaScenario])
+        {
+            return ArenaStress.Run(int.Parse(arenaThreads, CultureInfo.InvariantCulture), int.Parse(arenaSeconds, CultureInfo.InvariantCulture), arenaScenario);
+        }
+
         if (args is ["--allocator-regression-worker", "--kind", "Region"])
         {
             RegionRegressionReport report =
@@ -150,6 +160,27 @@ internal static class Program
             && args[0] is "--pooled-regression" or "--pooled-regression-worker")
         {
             return await PooledPerformanceRegression.RunCommandAsync(args).ConfigureAwait(false);
+        }
+
+        if (args.Length != 0 && string.Equals(args[0], "--memory-native-handoff", StringComparison.Ordinal))
+        {
+            return await MemoryHandoffBenchmarks.RunCommandAsync(args).ConfigureAwait(false);
+        }
+
+        if (args.Length != 0 && string.Equals(args[0], "--memory-cost", StringComparison.Ordinal))
+        {
+            return MemoryCostBenchmarks.RunCommand();
+        }
+
+        if (args.Length != 0
+            && args[0] is "--memory-echo" or "--memory-pipe-copy")
+        {
+            return await MemoryBenchmarks.RunCommandAsync(args).ConfigureAwait(false);
+        }
+
+        if (args.Length != 0 && string.Equals(args[0], "--shared-pool-rent", StringComparison.Ordinal))
+        {
+            return SharedPoolRentProbe.RunCommand(args);
         }
 
         if (args is ["--pool-size-class-probe"])

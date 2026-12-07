@@ -23,7 +23,6 @@ public sealed class NativeSharingTests
         Assert.Equal(stale.Id, snapshot.OwnerId);
         Assert.NotEqual(snapshot.Id, snapshot.OwnerId);
         Assert.Equal(16, snapshot.OwnedBackingBytes);
-        Assert.Equal(4, snapshot.InitializedPayloadBytes);
         Assert.Equal(1, snapshot.StrongBindingCount);
         Assert.Equal(0, snapshot.BorrowedBackingBytes);
         Assert.Equal(copies, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
@@ -98,7 +97,6 @@ public sealed class NativeSharingTests
         Assert.True(returned.PayloadReleased);
         Assert.Equal(0, returned.ActiveReadCount);
         Assert.Equal(0, returned.OwnedBackingBytes);
-        Assert.Equal(0, returned.InitializedPayloadBytes);
         Assert.Equal(1, returned.ExpiredUpgradeCount);
         Assert.Equal(1, returned.PayloadReturnCount);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
@@ -524,22 +522,23 @@ public sealed class NativeSharingTests
         NativeShared<int> owner = CreatePooledSharedForCollection(pool);
         Assert.True(owner.TryDowngrade(out NativeWeak<int> weak, out _));
         long extent = budget.CaptureStatistics().CommittedBytes;
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
+        Assert.Equal(extent, owner.CaptureSnapshot().OwnedBackingBytes);
+        Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
+        Assert.Equal(42, owner.Read(static view => view[0]));
+        owner.Dispose();
         pool.ReturnMemoryToGarbageCollector();
         // Whole-generation GC return detaches its owner, unlike scoped/lease
         // rollover's retired bank. Do not relabel these two real categories.
         Assert.Equal(0, pool.CaptureDiagnosticSnapshot().RetiredBytes);
         Assert.True(NativeMemoryDiagnostics.Snapshot().DetachedNativeBytes >= extent);
-        Assert.Equal(extent, owner.CaptureSnapshot().OwnedBackingBytes);
         Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(42, owner.Read(static view => view[0]));
         pool.LeaseFromMemory();
         using NativeTransfer<int> fresh = pool.RentTransferable(1, static writer => writer.Write(99));
         long combined = budget.CaptureStatistics().CommittedBytes;
         Assert.True(combined > extent);
-        owner.Dispose();
-        // This generation was explicitly returned to GC, not to native memory.
-        // Ending payload authority only removes its pin; credit physical release
-        // after its actual finalizer, not at the shared-binding boundary.
+        // This generation was explicitly returned to GC, not to native memory;
+        // credit physical release after its actual finalizer.
         Assert.Equal(combined, budget.CaptureStatistics().CommittedBytes);
         GC.Collect();
         GC.WaitForPendingFinalizers();
@@ -553,7 +552,7 @@ public sealed class NativeSharingTests
     }
 
     [Fact]
-    public void QuarantinedDrainStaysChargedAndPayloadReturnNeverClaimsAPhysicalFree()
+    public void ASharedPayloadOutRefusesTheReleaseAndItsReturnLeavesNothingToQuarantine()
     {
         NativeMemoryBudget budget = new(1_024);
         NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
@@ -563,22 +562,18 @@ public sealed class NativeSharingTests
             NativeShared<int> owner = NativeShared<int>.Create(ref source, new(1, 1));
             Assert.True(owner.TryDowngrade(out NativeWeak<int> weak, out _));
             long extent = budget.CaptureStatistics().CommittedBytes;
-            pool.ReleaseLeasesToGarbageCollector();
-            NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-            Assert.Throws<NativeAllocationQuarantinedException>(owner.Dispose);
-            Assert.Equal(1, owner.CaptureSnapshot().PayloadReturnFailureCount);
-            Assert.Equal(0, owner.CaptureSnapshot().PayloadReturnCount);
-            Assert.False(owner.CaptureSnapshot().PayloadReleased);
-            Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-            Assert.Equal(1, pool.CaptureDiagnosticSnapshot().QuarantinedSegmentCount);
-            Assert.True(weak.TryCompletePayloadReturn());
+            // The payload's lease is out, so the release refuses and no generation retires: there is
+            // no entered drain for a failed commit boundary to quarantine.
+            Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
+            owner.Dispose();
             Assert.Equal(1, weak.CaptureSnapshot().PayloadReturnCount);
-            Assert.Equal(0, weak.CaptureSnapshot().OwnedBackingBytes);
+            Assert.Equal(0, weak.CaptureSnapshot().PayloadReturnFailureCount);
             Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
             Assert.Equal(0, budget.CaptureStatistics().FreeCount);
             Assert.True(weak.IsExpired);
             weak.Dispose();
-            GC.KeepAlive(owner);
+            pool.ReleaseLeasesToGarbageCollector();
+            Assert.Equal(0, pool.CaptureDiagnosticSnapshot().QuarantinedSegmentCount);
         }
         finally { pool.Dispose(); }
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);

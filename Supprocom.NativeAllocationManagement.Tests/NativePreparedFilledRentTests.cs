@@ -35,7 +35,6 @@ public sealed class NativePreparedFilledRentTests
             Assert.Equal(1, actual.SuccessfulRentCount);
             Assert.Equal(0, actual.InitializerFailureCount);
             Assert.Equal(length * 4, pool.GetStatistics().RequestedBytes);
-            Assert.Equal(length * 4, pool.CaptureDiagnosticSnapshot().InitializedPayloadBytes);
         }
         finally { lease.Dispose(); }
         Assert.Equal(2, pool.CapturePreparedSnapshot().AvailableSlotCount);

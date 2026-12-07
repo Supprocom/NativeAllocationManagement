@@ -9,7 +9,7 @@
     <PackageId>Supprocom.NativeAllocationManagement</PackageId>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-    <Version>0.3.4</Version>
+    <Version>0.3.6</Version>
     <Authors>Supprocom</Authors>
     <Company>Supprocom</Company>
     <PackageLicenseFile>PACKAGE-LICENSE.txt</PackageLicenseFile>
@@ -17,8 +17,10 @@
     <PackageDescription>Commercial or AGPL-3.0. Explicit C# owners for growable native builders, typed pools, transferable leases, lexical regions, and reusable arenas with bundled ownership analysis.</PackageDescription>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>native-memory;native-builder;memory-pool;native-transfer;cross-thread;native-region;native-arena;roslyn-analyzer;scoped-recycling</PackageTags>
-    <PackageReleaseNotes>Dual-licensed: Commercial or AGPL-3.0. The Supprocom Commercial License 2.0 comes with a Patreon membership (https://www.patreon.com/cw/mkn8rn); see the COMMERCIAL-LICENSE file.
-Security support until November 2031</PackageReleaseNotes>
+    <PackageReleaseNotes>Fixes a NativeConcurrentPool race that could overwrite memory held by another lease.
+- When a filled rent missed the calling thread's cache, the pool published the new lease and only then filled it. If another thread called ReleaseLeasesToNativeMemory or ReleaseLeasesToGarbageCollector in that gap, a third thread could rent the same block, and the late fill then overwrote its data. If the other thread called ReturnMemoryToNativeMemory instead, the late fill could write into native memory the pool had already freed. This affects Rent(length, value), RentTransferable(length, value), and RentUninitialized when T is or contains references. The pool now fills the block before it publishes the lease. Code that never calls ReleaseLeasesToNativeMemory or ReleaseLeasesToGarbageCollector while other threads rent from the same pool is not affected.
+No API changes.
+Security support until December 2031</PackageReleaseNotes>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\artifacts\packages\</PackageOutputPath>
   </PropertyGroup>
 

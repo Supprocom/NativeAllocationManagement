@@ -58,88 +58,6 @@ public sealed class NativeProcessDiagnosticContractTests
     }
 
     [Fact]
-    public void RetiredProcessExtentIsObservedDuringBorrowAndRemovedAfterDrain()
-    {
-        NativeMemoryTestHooks.Reset();
-        try
-        {
-            long extent = OperatingSystem.IsWindows() ? 4 : 64;
-            using NativeConcurrentPool<int> pool = new(preLease: 1, returnMemoryOnDispose: NativeMemoryReturn.Free);
-            using ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Write(42));
-            lease.Access(view =>
-            {
-                pool.ReleaseLeasesToGarbageCollector();
-                NativeMemoryStatistics retired = NativeMemoryDiagnostics.Snapshot();
-                Assert.Equal(extent, retired.OutstandingNativeBytes);
-                Assert.Equal(extent, retired.RetiredNativeBytes);
-                Assert.Equal(extent, retired.RetainedNativeBytes);
-                Assert.Equal(0, retired.DetachedNativeBytes);
-                Assert.Equal(42, view[0]);
-            });
-            NativeMemoryStatistics drained = NativeMemoryDiagnostics.Snapshot();
-            Assert.Equal(extent, drained.OutstandingNativeBytes);
-            Assert.Equal(0, drained.RetiredNativeBytes);
-            Assert.Equal(0, drained.FreeCount);
-            pool.Dispose();
-            NativeMemoryStatistics released = NativeMemoryDiagnostics.Snapshot();
-            Assert.Equal(0, released.OutstandingNativeBytes);
-            Assert.Equal(0, released.RetiredNativeBytes);
-            Assert.Equal(0, released.RetainedNativeBytes);
-            Assert.Equal(1, released.FreeCount);
-        }
-        finally { NativeMemoryTestHooks.Reset(); }
-    }
-
-    [Fact]
-    public void RetiredAndDetachedProcessSubsetsOverlapUntilEnteredBorrowDrains()
-    {
-        NativeMemoryTestHooks.Reset();
-        try
-        {
-            NativeMemoryBudget budget = DetachEnteredRetiredGeneration();
-            Assert.Equal(0, NativeMemoryDiagnostics.Snapshot().RetiredNativeBytes);
-            for (int attempt = 0; attempt < 8 && budget.CaptureStatistics().CommittedBytes != 0; attempt++)
-            {
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                GC.Collect();
-            }
-            Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-            NativeMemoryStatistics released = NativeMemoryDiagnostics.Snapshot();
-            Assert.Equal(0, released.OutstandingNativeBytes);
-            Assert.Equal(0, released.DetachedNativeBytes);
-            Assert.Equal(0, released.RetiredNativeBytes);
-            Assert.Equal(0, released.RetainedNativeBytes);
-            Assert.Equal(1, released.FreeCount);
-        }
-        finally { NativeMemoryTestHooks.Reset(); }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeMemoryBudget DetachEnteredRetiredGeneration()
-    {
-        long extent = OperatingSystem.IsWindows() ? 4 : 64;
-        NativeMemoryBudget budget = new(128);
-        using NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
-        using ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Write(42));
-        Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-        lease.Access(view =>
-        {
-            pool.ReleaseLeasesToGarbageCollector();
-            Assert.Equal(extent, NativeMemoryDiagnostics.Snapshot().RetiredNativeBytes);
-            pool.ReturnMemoryToGarbageCollector();
-            NativeMemoryStatistics overlapping = NativeMemoryDiagnostics.Snapshot();
-            Assert.Equal(extent, overlapping.OutstandingNativeBytes);
-            Assert.Equal(extent, overlapping.RetiredNativeBytes);
-            Assert.Equal(extent, overlapping.DetachedNativeBytes);
-            Assert.Equal(0, overlapping.RetainedNativeBytes);
-            Assert.Equal(0, overlapping.FreeCount);
-            Assert.Equal(42, view[0]);
-        });
-        return budget;
-    }
-
-    [Fact]
     public void ProcessContractInventoryMatchesEveryPublishedPropertyAndProof()
     {
         string root = RepositoryTestPaths.Root;
@@ -157,7 +75,7 @@ public sealed class NativeProcessDiagnosticContractTests
         string[] expected = typeof(NativeProcessDiagnosticOracle.Expected).GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
             .Select(static property => property.Name).Order(StringComparer.Ordinal).ToArray();
         JsonElement[] fields = contract.GetProperty("fields").EnumerateArray().ToArray();
-        Assert.Equal(20, actual.Length);
+        Assert.Equal(21, actual.Length);
         Assert.Equal(actual, expected);
         Assert.Equal(actual, fields.Select(static field => field.GetProperty("name").GetString()!).Order(StringComparer.Ordinal).ToArray());
         foreach (JsonElement field in fields)

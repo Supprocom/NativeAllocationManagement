@@ -465,6 +465,169 @@ public sealed class ConcurrentPooledStateAnalyzerTests
         Assert.Contains("NAM1024", ids, StringComparer.Ordinal);
     }
 
+    // Library types reach the analyzer as metadata (reference assembly); private fields are the only place a lease hides.
+    private const string LibrarySource = """
+        using System;
+        using Supprocom.NativeAllocationManagement;
+        namespace Library;
+
+        public ref struct LeaseHolder
+        {
+            private ConcurrentPooled<int> _lease;
+            public LeaseHolder(ConcurrentPooled<int> lease) { _lease = lease; }
+        }
+
+        public ref struct Box<T> where T : allows ref struct
+        {
+            private T _value;
+            public Box(T value) { _value = value; }
+        }
+
+        public unsafe ref struct SpanHolder
+        {
+            private ReadOnlySpan<int> _values;
+            private object _boxed;
+            private int[] _array;
+            private int* _pointer;
+            public SpanHolder(ReadOnlySpan<int> values) { _values = values; _boxed = null; _array = null; _pointer = null; }
+        }
+        """;
+
+    [Fact]
+    public async Task DelegateFormRejectsLeaseInState() =>
+        Assert.Equal(1, await CountAsync(
+            "_ = values.Process(1, in other, static (view, _) => view[0]);"));
+
+    // Passed silently before: IsLeaseStateProcess required Parameters.Length == 3 (a callback), so the 2-parameter processor Process never reached the state check.
+    [Fact]
+    public async Task ProcessorFormRejectsLeaseInState() =>
+        Assert.Equal(1, await CountAsync(
+            "_ = values.Process<ConcurrentPooled<int>, int, Sum<ConcurrentPooled<int>>>(1, in other);"));
+
+    // Passed silently before: besides IsLeaseStateProcess, AnalyzeInvocation returned when no callback argument existed
+    // (callbackArgument?.Parameter?.Type is not INamedTypeSymbol ... return), which skipped the state check for any processor call.
+    [Fact]
+    public async Task ProcessorFormWithoutCallbackRejectsPoolInState() =>
+        Assert.Equal(1, await CountAsync(
+            "_ = values.Process<NativeConcurrentPool<int>, int, Sum<NativeConcurrentPool<int>>>(1, in pool);"));
+
+    [Fact]
+    public async Task SourceRefStructsHoldingLeaseAreRejectedByBothForms() =>
+        Assert.Equal(2, await CountAsync(
+            """
+            SourceHolder holder = new() { Lease = other };
+            SourceOuter outer = new() { Inner = holder };
+            _ = values.Process(1, in holder, static (view, _) => view[0]);
+            _ = values.Process<SourceOuter, int, Sum<SourceOuter>>(1, in outer);
+            """,
+            types: """
+            public ref struct SourceHolder { public ConcurrentPooled<int> Lease; }
+            public ref struct SourceOuter { public SourceHolder Inner; }
+            """));
+
+    // Passed silently before: IsOwnerBearingState walked fields only for types with a source location
+    // (!named.Locations.Any(location => location.IsInSource) returned false), so a lease in a metadata ref struct was invisible
+    // to both forms. The private field survives in the reference assembly the harness emits.
+    [Fact]
+    public async Task MetadataRefStructsHoldingLeaseAreRejected() =>
+        Assert.Equal(3, await CountAsync(
+            """
+            LeaseHolder holder = new(other);
+            Box<ConcurrentPooled<int>> box = new(other);
+            _ = values.Process(1, in holder, static (view, _) => view[0]);
+            _ = values.Process<LeaseHolder, int, Sum<LeaseHolder>>(1, in holder);
+            _ = values.Process<Box<ConcurrentPooled<int>>, int, Sum<Box<ConcurrentPooled<int>>>>(1, in box);
+            """));
+
+    [Fact]
+    public async Task GenericHelperStateIsRejectedByBothForms() =>
+        Assert.Equal(2, await CountAsync(
+            "_ = 0;",
+            members: """
+            private static int ByDelegate<TState>(ConcurrentPooled<int> lease, in TState state)
+                where TState : allows ref struct =>
+                lease.Process(1, in state, static (view, _) => view[0]);
+
+            private static int ByProcessor<TState>(ConcurrentPooled<int> lease, in TState state)
+                where TState : allows ref struct =>
+                lease.Process<TState, int, Sum<TState>>(1, in state);
+            """));
+
+    [Fact]
+    public async Task LeaseReachedThroughStateCannotBeProcessedOrDisposedInCallback() =>
+        Assert.Equal(3, await CountAsync(
+            """
+            _ = values.Process(1, in other, static (view, lease) => lease.Process(1, in Zero, static (inner, _) => inner[0]));
+            _ = values.Process(1, in other, static (view, lease) => { lease.Dispose(); return 0; });
+            _ = values.Process<ConcurrentPooled<int>, int, DisposeProcessor>(1, in other);
+            """,
+            types: """
+            public readonly struct DisposeProcessor : INativeSpanProcessor<int, ConcurrentPooled<int>, int>
+            {
+                public static int Invoke(scoped Span<int> values, scoped in ConcurrentPooled<int> state)
+                {
+                    state.Dispose();
+                    return 0;
+                }
+            }
+            """,
+            members: "private static readonly int Zero = 0;"));
+
+    // BCL ref structs (ReadOnlySpan, Utf8JsonReader) hold object, pointer and array fields: only ref-like or NAM fields are descended.
+    [Fact]
+    public async Task StateWithoutLeaseOrPoolIsAcceptedByProcessorAndDelegateForms() =>
+        Assert.Equal(0, await CountAsync(
+            """
+            int plain = 3;
+            ReadOnlySpan<int> data = new int[] { 1 };
+            SourceSpans source = new() { Values = data };
+            SpanHolder held = new(data);
+            Utf8JsonReader reader = new(ReadOnlySpan<byte>.Empty);
+            _ = values.Process<int, int, Sum<int>>(1, in plain);
+            _ = values.Process<ReadOnlySpan<int>, int, Sum<ReadOnlySpan<int>>>(1, in data);
+            _ = values.Process<SourceSpans, int, Sum<SourceSpans>>(1, in source);
+            _ = values.Process<SpanHolder, int, Sum<SpanHolder>>(1, in held);
+            _ = values.Process<Utf8JsonReader, int, Sum<Utf8JsonReader>>(1, in reader);
+            _ = values.Process(1, in held, static (view, _) => view[0]);
+            """,
+            types: "public ref struct SourceSpans { public ReadOnlySpan<int> Values; }"));
+
+    private static async Task<int> CountAsync(
+        string body,
+        string types = "",
+        string members = "") =>
+        NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(
+            $$"""
+            using System;
+            using System.Text.Json;
+            using Library;
+            using Supprocom.NativeAllocationManagement;
+
+            {{types}}
+
+            public readonly struct Sum<TState> : INativeSpanProcessor<int, TState, int>
+                where TState : allows ref struct
+            {
+                public static int Invoke(scoped Span<int> values, scoped in TState state) => values.Length;
+            }
+
+            public static class Sample
+            {
+                public static int Run()
+                {
+                    using NativeConcurrentPool<int> pool = new();
+                    using ConcurrentPooled<int> values = pool.Rent(2, static writer => writer.Fill(1));
+                    using ConcurrentPooled<int> other = pool.Rent(2, static writer => writer.Fill(1));
+                    {{body}}
+                    return 0;
+                }
+
+                {{members}}
+            }
+            """,
+            librarySource: LibrarySource).ConfigureAwait(false))
+            .Count(id => string.Equals(id, "NAM1048", StringComparison.Ordinal));
+
     private static Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
         string source) =>
         AnalyzerContractTests.AnalyzeAsync(source);

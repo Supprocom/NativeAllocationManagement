@@ -32,7 +32,7 @@ public sealed class NativePoolTransferInitializerTests
         }
 
         Assert.Equal((0, 1, 1), kernel.ThreadCacheListsForTest());
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         Assert.Equal(0, pool.CurrentInitializationCountForTest);
     }
 
@@ -60,7 +60,7 @@ public sealed class NativePoolTransferInitializerTests
             Assert.Equal(3, transfer.Read(static view => view[3]));
         }
 
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         Assert.Equal(0, pool.CurrentInitializationCountForTest);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
     }
@@ -107,7 +107,7 @@ public sealed class NativePoolTransferInitializerTests
         Assert.Null(failure);
         Assert.Equal(6, seen);
         Assert.Equal(0, pool.CurrentInitializationCountForTest);
-        Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
+        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         pool.ReleaseLeasesToNativeMemory();
     }
 }

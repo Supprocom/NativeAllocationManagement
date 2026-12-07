@@ -478,6 +478,7 @@ public sealed class ArenaLifecycleTests
         object held = new();
         WeakReference weak = new(held);
         lease.Access(__namIndexedView => __namIndexedView[0] = held);
+        lease.Dispose();
         if (policy == NativeMemoryReturn.Free)
         {
             pool.ReturnMemoryToNativeMemory();

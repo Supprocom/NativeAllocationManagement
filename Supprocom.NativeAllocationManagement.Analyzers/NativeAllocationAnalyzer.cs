@@ -154,6 +154,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 Namespace + "NativeLeaseView`1");
             PoolPreparation = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativePoolPreparation");
             LeaseOperations = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeLeaseOperations");
+            ReceiverBorrow = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeReceiverBorrowAttribute");
+            TransferFactory = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeTransferFactoryAttribute");
+            ConcurrentQueue = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentQueue`1");
+            ConcurrentStack = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentStack`1");
+            ConcurrentBag = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentBag`1");
         }
 
         internal INamedTypeSymbol? Pool { get; }
@@ -206,6 +211,16 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal INamedTypeSymbol? LeaseView { get; }
         internal INamedTypeSymbol? PoolPreparation { get; }
         internal INamedTypeSymbol? LeaseOperations { get; }
+
+        internal INamedTypeSymbol? ReceiverBorrow { get; }
+
+        internal INamedTypeSymbol? TransferFactory { get; }
+
+        internal INamedTypeSymbol? ConcurrentQueue { get; }
+
+        internal INamedTypeSymbol? ConcurrentStack { get; }
+
+        internal INamedTypeSymbol? ConcurrentBag { get; }
 
         internal bool IsAvailable =>
             Pool is not null
@@ -384,6 +399,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private readonly List<(ISymbol? OwnerSymbol, string HandleName)> _borrowScopes = [];
         private readonly Dictionary<ISymbol, ControlFlowRegion> _localLifetimeRegions = new(SymbolEqualityComparer.Default);
         private readonly HashSet<ISymbol> _usingResourceSymbols = new(SymbolEqualityComparer.Default);
+        // Flow captures that hold the hidden copy of a "using (lease)" resource, so the Dispose in the lowered finally
+        // reaches the lease the name still refers to.
+        private readonly Dictionary<CaptureId, ISymbol> _usingCaptures = [];
         private readonly List<FlowSnapshot> _exitSnapshots = [];
         private readonly HashSet<string> _reported = new(StringComparer.Ordinal);
         private readonly HashSet<ISymbol> _reportedScopedCompletions = new(SymbolEqualityComparer.Default);
@@ -761,6 +779,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             _context.CancellationToken.ThrowIfCancellationRequested();
             _finallyAnalysisCache.Clear();
+            _usingCaptures.Clear();
             BuildOwnershipRelevantBlocks(graph);
             BuildLocalLifetimeRegions(graph);
             BasicBlock entry = graph.Blocks.First(block => block.Kind == BasicBlockKind.Entry);
@@ -1158,6 +1177,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             bool emitDiagnostics)
         {
             FlowSnapshot result = CloneSnapshot(state);
+            if (IsExhaustiveSwitchThrow(graph, branch))
+            {
+                // Roslyn keeps the implicit SwitchExpressionException branch after a `_` arm; it cannot run.
+                return result;
+            }
+
             RefineNullableOwnership(branch, result);
             RefinePreparedAcquisition(branch, result);
             ControlFlowRegion[] finallyRegions = GetFinallyRegionsForBranch(graph, branch);
@@ -1180,6 +1205,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     emitDiagnostics,
                     enteringFinally: finallyRegions.Length != 0);
         }
+
+        private static bool IsExhaustiveSwitchThrow(ControlFlowGraph graph, ControlFlowBranch branch) =>
+            branch.Semantics == ControlFlowBranchSemantics.Throw
+            && branch.Source?.BranchValue is { IsImplicit: true, Type.Name: "SwitchExpressionException" } thrown
+            && graph.OriginalOperation.DescendantsAndSelf()
+                .OfType<ISwitchExpressionOperation>()
+                .Where(switchExpression => switchExpression.Syntax.Span.Contains(thrown.Syntax.Span))
+                .OrderBy(static switchExpression => switchExpression.Syntax.Span.Length)
+                .FirstOrDefault()?.IsExhaustive == true;
 
         private static ControlFlowRegion[] GetFinallyRegionsForBranch(
             ControlFlowGraph graph,
@@ -2337,8 +2371,105 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 _usingResourceSymbols.Add(declarator.Symbol);
             }
 
+            // Tree mode (lambda bodies); the control-flow graph lowers the statement, see VisitFlowCapture.
+            IOperation? resource = operation.Resources is IVariableDeclarationGroupOperation ? null : Unwrap(operation.Resources);
+            HandleState? existing = IsHandleType(resource?.Type) ? GetHandle(resource) : null;
+            if (existing is not null)
+            {
+                ReportUsingCopy(existing, resource!.Syntax);
+            }
+
             base.VisitUsing(operation);
+            if (existing is not null)
+            {
+                existing.Returned = true;
+            }
         }
+
+        public override void VisitFlowCapture(IFlowCaptureOperation operation)
+        {
+            // The lowered form of "using (lease)" and of a switch over a lease: a hidden copy that the lowered finally
+            // or the arm patterns refer to, so the capture is mapped back to the lease the name still refers to.
+            IOperation? value = Unwrap(operation.Value);
+            if (value is not null
+                && IsHandleType(value.Type)
+                && GetHandle(value) is HandleState handle)
+            {
+                SyntaxNode? parent = value.Syntax.Parent;
+                if (parent is UsingStatementSyntax statement && statement.Expression == value.Syntax)
+                {
+                    ReportUsingCopy(handle, value.Syntax);
+                }
+
+                if (handle.Symbol is not null
+                    && (parent is UsingStatementSyntax
+                        || parent is SwitchStatementSyntax or SwitchExpressionSyntax))
+                {
+                    _usingCaptures[operation.Id] = handle.Symbol;
+                }
+            }
+
+            base.VisitFlowCapture(operation);
+        }
+
+        public override void VisitDeclarationPattern(IDeclarationPatternOperation operation)
+        {
+            ReportPatternCopy(operation, operation.DeclaredSymbol);
+            base.VisitDeclarationPattern(operation);
+        }
+
+        public override void VisitRecursivePattern(IRecursivePatternOperation operation)
+        {
+            ReportPatternCopy(operation, operation.DeclaredSymbol);
+            foreach (IPatternOperation element in operation.DeconstructionSubpatterns)
+            {
+                ReportPatternCopy(
+                    element,
+                    (element as IDeclarationPatternOperation)?.DeclaredSymbol ?? (element as IRecursivePatternOperation)?.DeclaredSymbol);
+            }
+
+            base.VisitRecursivePattern(operation);
+        }
+
+        // The compiler disposes a hidden copy of "using (lease)" while the name stays in scope as a stale handle.
+        private void ReportUsingCopy(HandleState handle, SyntaxNode syntax) =>
+            Report(NativeAllocationDiagnosticDescriptors.HandleUsingCopy, syntax, handle.DisplayName);
+
+        // A pattern variable ("is var x", "is { } x", "{ Lease: var x }", switch arms and case clauses) is a second
+        // owner-shaped name. A positional or list pattern has no operation for its input: the variable is reported by type.
+        private void ReportPatternCopy(IPatternOperation pattern, ISymbol? declared)
+        {
+            if (declared is not ILocalSymbol local || !IsHandleType(local.Type))
+            {
+                return;
+            }
+
+            // An input that is not a tracked handle (a lowered capture of a Deconstruct out-value, a metadata member)
+            // still leaves a handle-typed variable: it is reported by the source text or the type.
+            if (Unwrap(PatternInput(pattern)) is { } input && GetHandle(input) is HandleState handle)
+            {
+                ReportHandleTransfer(handle, new Target(local, pattern.Syntax));
+                return;
+            }
+
+            IOperation top = pattern;
+            while (top.Parent is IPatternOperation or IPropertySubpatternOperation)
+            {
+                top = top.Parent;
+            }
+
+            Report(NativeAllocationDiagnosticDescriptors.HandleAlias, pattern.Syntax, PatternInput((IPatternOperation)top)?.Syntax.ToString() ?? local.Type.Name, local.Name);
+        }
+
+        private static IOperation? PatternInput(IPatternOperation pattern) => pattern.Parent switch
+        {
+            IIsPatternOperation test => test.Value,
+            ISwitchExpressionArmOperation { Parent: ISwitchExpressionOperation arms } => arms.Value,
+            IPatternCaseClauseOperation { Parent: ISwitchCaseOperation { Parent: ISwitchOperation cases } } => cases.Value,
+            IPropertySubpatternOperation member => member.Member,
+            IBinaryPatternOperation or INegatedPatternOperation => PatternInput((IPatternOperation)pattern.Parent),
+            _ => null
+        };
 
         public override void VisitInvocation(IInvocationOperation operation)
         {
@@ -2399,6 +2530,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (operation.IsImplicit)
             {
+                // The compiler-made Dispose of "using (lease)" disposes a hidden copy; the lease itself is disposed too.
+                if (Unwrap(operation.Instance) is IFlowCaptureReferenceOperation { } copy
+                    && _usingCaptures.ContainsKey(copy.Id)
+                    && GetHandle(copy) is HandleState disposed)
+                {
+                    disposed.Returned = true;
+                }
+
                 base.VisitInvocation(operation);
                 return;
             }
@@ -3049,6 +3188,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     if (operation.Parent is IInvocationOperation invocation
                         && (IsTransferFactoryInvocation(invocation)
                             || IsBuilderFactoryOperation(invocation)
+                            || operation.Parameter?.Ordinal == 0 && HasMarker(invocation.TargetMethod, _symbols.ReceiverBorrow)
                             || GetLifecycleEffect(invocation.TargetMethod, operation.Parameter)
                                 is not LifecycleEffect.None
                             || IsNonRetainingOwnerParameter(
@@ -4998,10 +5138,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             IMethodSymbol declaration = method.OriginalDefinition;
+            // Adds that can neither fail nor drop, and have a consuming out-take.
             return parameter.Ordinal >= 0
                 && parameter.Ordinal < declaration.Parameters.Length
-                && IsNativeTransfer(
-                    declaration.Parameters[parameter.Ordinal].Type);
+                && (IsNativeTransfer(declaration.Parameters[parameter.Ordinal].Type)
+                    || declaration.Parameters[parameter.Ordinal].Type is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type }
+                        && (declaration.Name is "Enqueue" && NativeSymbols.Is(declaration.ContainingType, _symbols.ConcurrentQueue)
+                            || declaration.Name is "Push" && NativeSymbols.Is(declaration.ContainingType, _symbols.ConcurrentStack)
+                            || declaration.Name is "Add" && NativeSymbols.Is(declaration.ContainingType, _symbols.ConcurrentBag)));
         }
 
         private bool IsProvenBoundedChannelHandoff(
@@ -5212,13 +5356,16 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && (NativeSymbols.Is(argument.Parameter.Type, _symbols.Reservation)
                     || NativeSymbols.Is(argument.Parameter.Type, _symbols.LayoutReservation)));
 
+        private static bool HasMarker(IMethodSymbol method, INamedTypeSymbol? marker) =>
+            marker is not null
+            && method.GetAttributes().Any(attribute => SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, marker));
+
         private bool IsTransferFactoryInvocation(IOperation operation) =>
             operation is IInvocationOperation invocation
             && IsNativeTransfer(invocation.Type)
             && (string.Equals(invocation.TargetMethod.Name, "DetachField", StringComparison.Ordinal)
                 && NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.LayoutOwner)
-                || string.Equals(invocation.TargetMethod.Name, "RentTransferable", StringComparison.Ordinal) && string.Equals(invocation.TargetMethod.ContainingType.ToDisplayString()
-, "Supprocom.NativeAllocationManagement.NativeTransferPoolExtensions", StringComparison.Ordinal)
+                || HasMarker(invocation.TargetMethod, _symbols.TransferFactory)
                 || invocation.TargetMethod.IsStatic
                     && string.Equals(invocation.TargetMethod.Name, "Create", StringComparison.Ordinal)
                     && IsNativeTransfer(invocation.TargetMethod.ContainingType));
@@ -6668,6 +6815,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             ISymbol? symbol = GetSymbol(operation);
+            if (symbol is null && operation is IFlowCaptureReferenceOperation capture)
+            {
+                _usingCaptures.TryGetValue(capture.Id, out symbol);
+            }
+
             if (symbol is not null && _handles.TryGetValue(symbol, out HandleState? existing))
             {
                 return existing;
@@ -6690,6 +6842,27 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             if (symbol is not null)
             {
                 _handles[symbol] = handle;
+            }
+
+            // A positional pattern variable ("is (var alias, _)") has no pattern or Deconstruct operation after lowering: its
+            // first read finds the copy here. It is reported once and does not own, so it adds no NAM1003.
+            if (symbol is ILocalSymbol { DeclaringSyntaxReferences.Length: 1 } local
+                && local.DeclaringSyntaxReferences[0].GetSyntax(_context.CancellationToken) is SingleVariableDesignationSyntax { Parent.Parent: SubpatternSyntax { Parent: PositionalPatternClauseSyntax } } designation)
+            {
+                handle.IsBorrowed = true;
+                ExpressionSyntax? input = null;
+                for (SyntaxNode? node = designation; input is null && node is not null; node = node.Parent)
+                {
+                    input = node switch
+                    {
+                        IsPatternExpressionSyntax test => test.Expression,
+                        SwitchExpressionSyntax arms => arms.GoverningExpression,
+                        SwitchStatementSyntax statement => statement.Expression,
+                        _ => null
+                    };
+                }
+
+                Report(NativeAllocationDiagnosticDescriptors.HandleAlias, designation, input?.ToString() ?? operation.Type!.Name, designation.Identifier.ValueText);
             }
 
             return handle;

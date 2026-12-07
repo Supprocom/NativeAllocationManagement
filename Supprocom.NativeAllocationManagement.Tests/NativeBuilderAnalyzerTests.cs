@@ -47,7 +47,7 @@ public sealed class NativeBuilderAnalyzerTests
                         NativeOwnerDiagnosticSnapshot snapshot = builder.CaptureDiagnosticSnapshot();
                         return snapshot.OutstandingNativeBytes == 0
                             && snapshot.PeakOutstandingNativeBytes == 16
-                            && builder.GetStatistics().InitializedPayloadBytes == 0;
+                            && builder.GetStatistics().RequestedBytes == 0;
                     }
                 }
             }
