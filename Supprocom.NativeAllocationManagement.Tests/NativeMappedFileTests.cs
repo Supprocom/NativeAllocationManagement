@@ -17,7 +17,7 @@ public sealed class NativeMappedFileTests : IDisposable
     public NativeMappedFileTests()
     {
         // The smallest fixtures live on tmpfs when it exists.
-        string root = Directory.Exists("/dev/shm") ? "/dev/shm" : Path.GetTempPath();
+        string root = OperatingSystem.IsLinux() && Directory.Exists("/dev/shm") ? "/dev/shm" : Path.GetTempPath();
         _directory = Path.Combine(root, "nam-mapped-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_directory);
     }
@@ -103,13 +103,16 @@ public sealed class NativeMappedFileTests : IDisposable
     [Fact]
     public void WindowsAreCheckedAgainstTheView()
     {
-        using NativeMappedFile file = NativeMappedFile.OpenRead(Fixture());
+        using NativeMappedFile file = NativeMappedFile.OpenReadWrite(Fixture());
         using MappedView<Tick> view = file.View<Tick>(0, 100);
         Assert.Throws<ArgumentOutOfRangeException>(() => view.AsReadOnlySpan(-1, 1));
         Assert.Throws<ArgumentOutOfRangeException>(() => view.AsReadOnlySpan(0, -1));
         Assert.Throws<ArgumentOutOfRangeException>(() => view.AsReadOnlySpan(50, 51));
         Assert.Throws<ArgumentOutOfRangeException>(() => view.AsReadOnlySpan(101));
+        Assert.Throws<ArgumentOutOfRangeException>(() => view.Get(-1));
         Assert.Throws<ArgumentOutOfRangeException>(() => view.Get(100));
+        Assert.Throws<ArgumentOutOfRangeException>(() => view.Set(-1, default));
+        Assert.Throws<ArgumentOutOfRangeException>(() => view.Set(100, default));
         Assert.Equal(0, view.AsReadOnlySpan(100).Length);
         Assert.Equal(50, view.AsReadOnlySpan(50).Length);
     }

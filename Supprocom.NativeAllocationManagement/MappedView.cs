@@ -1,3 +1,6 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+
 namespace Supprocom.NativeAllocationManagement;
 
 /// <summary>[wording: MappedView summary]</summary>
@@ -27,9 +30,8 @@ public sealed class MappedView<T> : IDisposable
     /// <summary>[wording: IsDisposed]</summary>
     public bool IsDisposed => Volatile.Read(ref _released) != 0 || _file.IsDisposed;
 
-    // TODO(item 3): AsMemory over a MemoryManager<T> that checks IsDisposed on every access.
-
     /// <summary>[wording: AsReadOnlySpan window]</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe ReadOnlySpan<T> AsReadOnlySpan(long start, int length)
     {
         ThrowIfDisposed();
@@ -38,10 +40,12 @@ public sealed class MappedView<T> : IDisposable
     }
 
     /// <summary>[wording: AsReadOnlySpan rest]</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ReadOnlySpan<T> AsReadOnlySpan(long start) =>
         AsReadOnlySpan(start, MappedRange.RestOf(start, Length));
 
     /// <summary>[wording: AsSpan window]</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe Span<T> AsSpan(long start, int length)
     {
         ThrowIfDisposed();
@@ -51,25 +55,34 @@ public sealed class MappedView<T> : IDisposable
     }
 
     /// <summary>[wording: AsSpan rest]</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Span<T> AsSpan(long start) =>
         AsSpan(start, MappedRange.RestOf(start, Length));
 
     /// <summary>[wording: Get]</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe T Get(long index)
     {
         ThrowIfDisposed();
-        ArgumentOutOfRangeException.ThrowIfNegative(index);
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Length);
+        if ((ulong)index >= (ulong)Length)
+        {
+            ThrowIndexOutOfRange(index);
+        }
+
         return _start[index];
     }
 
     /// <summary>[wording: Set]</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe void Set(long index, T value)
     {
         ThrowIfDisposed();
         ThrowIfReadOnly();
-        ArgumentOutOfRangeException.ThrowIfNegative(index);
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Length);
+        if ((ulong)index >= (ulong)Length)
+        {
+            ThrowIndexOutOfRange(index);
+        }
+
         _start[index] = value;
     }
 
@@ -94,7 +107,17 @@ public sealed class MappedView<T> : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ThrowIfDisposed()
+    {
+        if ((Volatile.Read(ref _released) | _file.DisposedFlag) != 0)
+        {
+            ThrowDisposedCold();
+        }
+    }
+
+    [DoesNotReturn]
+    private void ThrowDisposedCold()
     {
         if (Volatile.Read(ref _released) != 0)
         {
@@ -102,13 +125,27 @@ public sealed class MappedView<T> : IDisposable
         }
 
         _file.ThrowIfDisposed();
+        throw new ObjectDisposedException("MappedView", "The view is disposed.");
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ThrowIfReadOnly()
     {
         if (_file.IsReadOnly)
         {
-            throw new InvalidOperationException("The mapping is read-only.");
+            ThrowReadOnlyCold();
         }
+    }
+
+    [DoesNotReturn]
+    private static void ThrowReadOnlyCold() =>
+        throw new InvalidOperationException("The mapping is read-only.");
+
+    [DoesNotReturn]
+    private void ThrowIndexOutOfRange(long index)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Length);
+        throw new ArgumentOutOfRangeException(nameof(index));
     }
 }

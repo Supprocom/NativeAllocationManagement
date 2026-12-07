@@ -64,6 +64,12 @@ public sealed class NativeMappedFile : IDisposable
     /// <summary>[wording: IsDisposed]</summary>
     public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
+    internal int DisposedFlag
+    {
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        get => Volatile.Read(ref _disposed);
+    }
+
     /// <summary>[wording: OpenRead]</summary>
     public static NativeMappedFile OpenRead(string path) => new(path, writable: false);
 
