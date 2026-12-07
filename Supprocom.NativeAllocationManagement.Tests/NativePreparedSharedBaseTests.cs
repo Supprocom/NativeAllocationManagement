@@ -50,7 +50,7 @@ public sealed class NativePreparedSharedBaseTests
     public void TypedHotOperationsKeepTheirOriginalNonvirtualInliningContracts()
     {
         Type owner = typeof(NativePreparedPool<int>);
-        foreach (string name in new[] { "EnterBorrow", "Return", "ExitBorrow", "Move", "ValidateOwner", "ValidateThread", "ValidateLease", "TakeLeaseToken" })
+        foreach (string name in new[] { "EnterBorrow", "Return", "ExitBorrow", "Move", "ValidateLeaseOwner", "ValidateLease", "TakeLeaseToken" })
         {
             MethodInfo method = owner.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!;
             Assert.NotNull(method);
@@ -60,6 +60,15 @@ public sealed class NativePreparedSharedBaseTests
                 Assert.Equal(MethodImplAttributes.NoInlining, method.GetMethodImplementationFlags() & MethodImplAttributes.NoInlining);
             else if (name is not "Move")
                 Assert.Equal(MethodImplAttributes.AggressiveInlining, method.GetMethodImplementationFlags() & MethodImplAttributes.AggressiveInlining);
+        }
+        foreach (string name in new[] { "ValidateOwner", "ValidateThread", "IncrementHistory" })
+        {
+            MethodInfo method = typeof(NativePreparedPoolBase).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!;
+            Assert.NotNull(method);
+            Assert.True(method.IsFamilyAndAssembly);
+            Assert.False(method.IsVirtual);
+            Assert.Null(owner.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly));
+            Assert.Equal(MethodImplAttributes.AggressiveInlining, method.GetMethodImplementationFlags() & MethodImplAttributes.AggressiveInlining);
         }
         Assert.All(typeof(NativePreparedPoolBase).GetMethods(BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly),
             static method => Assert.False(method.IsVirtual));

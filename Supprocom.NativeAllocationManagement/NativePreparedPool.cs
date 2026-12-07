@@ -170,7 +170,7 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         slot.Next = NativePreparedPoolStorage.Leased;
         _liveLeaseCount++;
         _peakOccupiedSlots = Math.Max(_peakOccupiedSlots, _liveLeaseCount);
-        _requestedBytes += checked((long)CalculateByteLength(length));
+        _requestedBytes += checked((long)CalculateByteLength(length, Unsafe.SizeOf<T>()));
         IncrementHistory(ref _successfulPreparedRents);
         return new PreparedPooled<T>(this, index, token, length, _preparation.SlotCapacity);
     }
@@ -209,7 +209,7 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
             {
                 ThrowIncompleteInitialization(initializedLength, length);
             }
-            _requestedBytes += checked((long)CalculateByteLength(length));
+            _requestedBytes += checked((long)CalculateByteLength(length, Unsafe.SizeOf<T>()));
             slot.Next = NativePreparedPoolStorage.Leased;
             IncrementHistory(ref _successfulPreparedRents);
             return new PreparedPooled<T>(this, index, token, length, _preparation.SlotCapacity);
@@ -259,7 +259,7 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         {
             Page page = _pages[index / _preparation.SlotsPerPage];
             budget.RecordOwnershipTransition(NativeMemoryTraceKind.Moved, Id,
-                nextToken, CalculateByteLength(_preparation.SlotCapacity), page.Ordinal);
+                nextToken, CalculateByteLength(_preparation.SlotCapacity, Unsafe.SizeOf<T>()), page.Ordinal);
         }
         return nextToken;
     }
@@ -274,7 +274,7 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
             ThrowActiveBorrow();
         }
         _liveLeaseCount--;
-        _requestedBytes -= checked((long)CalculateByteLength(length));
+        _requestedBytes -= checked((long)CalculateByteLength(length, Unsafe.SizeOf<T>()));
         slot.Next = _freeHead;
         _freeHead = index;
     }
@@ -295,12 +295,12 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
     }
 
     /// <summary>Frees all idle pages without refilling prepared capacity.</summary>
-    public nuint TrimRetainedMemory() => TrimRetainedMemory(nuint.MaxValue);
+    public nuint TrimRetainedMemory() => TrimRetainedMemoryCore(nuint.MaxValue);
 
     /// <summary>Frees whole idle pages until the requested byte target is reached.</summary>
     /// <param name="bytesToRelease">The minimum release target, subject to whole-page boundaries and live slots.</param>
     /// <returns>The actual physically released page extent.</returns>
-    public nuint TrimRetainedMemoryByBytes(nuint bytesToRelease) => TrimRetainedMemory(bytesToRelease);
+    public nuint TrimRetainedMemoryByBytes(nuint bytesToRelease) => TrimRetainedMemoryCore(bytesToRelease);
 
     /// <summary>Frees idle pages for one typed request budget, retaining page granularity.</summary>
     /// <param name="leaseLength">The nonnegative element count to use as a release target.</param>
@@ -308,10 +308,8 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
     public nuint TrimRetainedMemoryByLeaseSize(int leaseLength = 1)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(leaseLength);
-        return TrimRetainedMemory(CalculateByteLength(leaseLength));
+        return TrimRetainedMemoryCore(CalculateByteLength(leaseLength, Unsafe.SizeOf<T>()));
     }
-
-    private nuint TrimRetainedMemory(nuint byteBudget) => TrimRetainedMemoryCore(byteBudget);
 
     /// <summary>Ends worker use and transfers cleanup-only authority to a coordinator.</summary>
     public void Retire() => RetireCore();
@@ -342,33 +340,6 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         {
             ThrowDisposed(operation);
         }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ValidateOwner(string operation)
-    {
-        ValidateThread(operation);
-        if (_lifecycle != NativeOwnerLifecycle.Active)
-        {
-            ThrowDisposed(operation);
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static nuint CalculateByteLength(int length)
-    {
-        if (IntPtr.Size == 4)
-        {
-            ulong bytes = (ulong)(uint)length
-                * (uint)Unsafe.SizeOf<T>();
-            if (bytes > uint.MaxValue)
-            {
-                throw new OverflowException(
-                    "The pooled byte count exceeds native addressable storage.");
-            }
-        }
-
-        return (nuint)(uint)length * (nuint)Unsafe.SizeOf<T>();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -411,9 +382,6 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         return result;
     }
 
-    private void IncrementHistory(ref long counter) =>
-        NativeOwnerHistory.Increment(ref counter, ref _historyOverflowed);
-
     private long[] GetSegmentOrdinals()
     {
         long[] result = GetSegmentOrdinalsCore(Unsafe.SizeOf<T>());
@@ -449,17 +417,6 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         }
 
         return ref slab;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ValidateThread(string operation)
-    {
-        if (_owner.IsCurrent())
-        {
-            return;
-        }
-
-        ThrowWrongThread(operation);
     }
 
     [DoesNotReturn]
@@ -499,30 +456,6 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
             operation,
             borrowCount,
             slabIndex,
-            _lifecycle);
-
-    [DoesNotReturn]
-    private void ThrowDisposed(string operation) =>
-        throw new NativeAllocationDisposedException(
-            "The native pool is disposed.",
-            "NativePreparedPool",
-            generation: 0,
-            currentGeneration: 0,
-            operation,
-            activeOperationCount: 0,
-            allocationId: 0,
-            _lifecycle);
-
-    [DoesNotReturn]
-    private void ThrowWrongThread(string operation) =>
-        throw new NativeAllocationStateException(
-            "NativePreparedPool is confined to its construction thread.",
-            "NativePreparedPool",
-            generation: 0,
-            currentGeneration: 0,
-            operation,
-            activeOperationCount: 0,
-            allocationId: 0,
             _lifecycle);
 
     [DoesNotReturn]
