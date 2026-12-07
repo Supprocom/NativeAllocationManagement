@@ -65,44 +65,44 @@ safe seed 4E414D correct True chunks 32 canonical 44A23E69DCDDC91471F1D5EF62FDAC
 
 ## Memory-constrained matrix
 
-Measures both implementations in Docker containers with the same 256 MiB memory cap, no swap, and the same CPU, PID and GC settings. Each profile sets the total memory demand as a percentage of the cap: 50, 100, 200, 500, 1000 and 10000. Needs Windows, Docker and PowerShell (`pwsh`).
+Measures both implementations in Docker containers with the same 256 MiB memory cap, no swap, and the same CPU, PID and GC settings. Each profile sets the total memory demand as a percentage of the cap: 50, 100, 200, 500, 1000 and 10000. Needs Docker and bash.
 
 Build, then prepare the worker image. Setup runs outside the measured matrix and writes the compiler-time artifact:
 
-```powershell
+```bash
 dotnet restore Supprocom.NativeAllocationManagement.slnx
 dotnet build Supprocom.NativeAllocationManagement.slnx -c Release --no-restore
 
-$commit = (git rev-parse HEAD).Trim()
-$image = "nam-voxel-pressure:$($commit.Substring(0, 12))"
+commit=$(git rev-parse HEAD)
+image="nam-voxel-pressure:${commit:0:12}"
 
-& .Demos/01-VoxelChunkPipeline/Pressure/run-constrained.ps1 `
-  -Image $image `
-  -CompilationOutputPath artifacts\voxel-compilation-final.json `
-  -SetupOnly
+.Demos/01-VoxelChunkPipeline/Pressure/run-constrained.sh \
+  --image "$image" \
+  --compilation-output-path artifacts/voxel-compilation-final.json \
+  --setup-only
 ```
 
 Run the matrix from the repository root (the script finds the repository root itself):
 
-```powershell
-$commit = (git rev-parse HEAD).Trim()
-$image = "nam-voxel-pressure:$($commit.Substring(0, 12))"
+```bash
+commit=$(git rev-parse HEAD)
+image="nam-voxel-pressure:${commit:0:12}"
 
-& .Demos/01-VoxelChunkPipeline/Pressure/run-constrained.ps1 `
-  -Image $image `
-  -CompilationOutputPath artifacts\voxel-compilation-final.json `
-  -OutputPath artifacts\voxel-pressure-final.json `
-  -SamplesPerProfile 6 `
-  -SkipBuild `
-  -SkipImageBuild `
-  -Enforce
+.Demos/01-VoxelChunkPipeline/Pressure/run-constrained.sh \
+  --image "$image" \
+  --compilation-output-path artifacts/voxel-compilation-final.json \
+  --output-path artifacts/voxel-pressure-final.json \
+  --samples-per-profile 6 \
+  --skip-build \
+  --skip-image-build \
+  --enforce
 ```
 
 How to read it:
 
-- Each profile runs `-SamplesPerProfile` paired samples (default 6, must be even). Each pair uses fresh Safe and NAM containers, and each implementation runs first equally often.
-- `-OutputPath` receives a JSON report: per-sample correctness, timing, GC, cgroup, CPU and native-memory data. A failed sample stays in the report.
+- Each profile runs `--samples-per-profile` paired samples (default 6, must be even). Each pair uses fresh Safe and NAM containers, and each implementation runs first equally often.
+- `--output-path` receives a JSON report: per-sample correctness, timing, GC, cgroup, CPU and native-memory data. A failed sample stays in the report.
 - Before the memory-constrained runs, the script compares the compile time and the full build time of the two versions. It fails if NAM's is more than 1.10 times the Safe version's.
-- With `-Enforce`, the command exits nonzero when any check fails and writes a terminal report for the failed profile.
+- With `--enforce`, the command exits nonzero when any check fails and writes a terminal report for the failed profile.
 - The script stops a run that shows no activity for 120 seconds and keeps the latest checkpoint.
 - The command writes local files only.

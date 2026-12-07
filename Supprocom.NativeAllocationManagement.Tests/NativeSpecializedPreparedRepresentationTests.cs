@@ -95,7 +95,7 @@ public sealed class NativeSpecializedPreparedRepresentationTests
             using (PreparedPooled<int> first = pool.Rent(1, static writer => writer.Write(7)))
             {
                 expected = expected with
-                { RequestedBytes = 4, InitializedPayloadBytes = 4, PeakInitializedPayloadBytes = 4, AvailableSegmentCount = 1 };
+                { RequestedBytes = 4, AvailableSegmentCount = 1 };
                 VerifyOwner(pool, expected, epoch, head: 2, records: 1);
                 first.Access(_ =>
                 {
@@ -114,12 +114,12 @@ public sealed class NativeSpecializedPreparedRepresentationTests
                 };
                 VerifyOwner(pool, expected, epoch, head: 2, records: 1);
                 using PreparedPooled<int> second = pool.Rent(2, static writer => writer.Fill(11));
-                expected = expected with { RequestedBytes = 12, InitializedPayloadBytes = 12, PeakInitializedPayloadBytes = 12 };
+                expected = expected with { RequestedBytes = 12 };
                 VerifyOwner(pool, expected, epoch, head: -1, records: 2);
                 Assert.Equal(7, first.Read(static view => view[0]));
                 Assert.Equal(11, second.Read(static view => view[1]));
             }
-            expected = expected with { RequestedBytes = 0, InitializedPayloadBytes = 0, AvailableSegmentCount = 1 };
+            expected = expected with { RequestedBytes = 0, AvailableSegmentCount = 1 };
             VerifyOwner(pool, expected, epoch, head: 3, records: 0);
             Assert.Equal((nuint)16, pool.TrimRetainedMemory());
             expected = expected with

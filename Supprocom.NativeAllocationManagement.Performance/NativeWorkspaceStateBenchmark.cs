@@ -1095,6 +1095,15 @@ internal static class NativeWorkspaceStateBenchmark
 
     private sealed class WorkspaceWorker : IDisposable
     {
+        [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "_state")]
+        private static extern ref int WorkspaceState(NativeWorkspace<float> workspace);
+
+        [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "_block")]
+        private static extern ref NativeBlockSlot WorkspaceBlock(NativeWorkspace<float> workspace);
+
+        [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "_activeUse")]
+        private static extern ref int WorkspaceActiveUse(NativeWorkspace<float> workspace);
+
         private readonly NativeWorkspaceStateOptions _options;
         private readonly int _workerIndex;
         private readonly CountdownEvent _ready;
@@ -1170,7 +1179,6 @@ internal static class NativeWorkspaceStateBenchmark
                 NativeSetupAllocatedBytes =
                     GC.GetAllocatedBytesForCurrentThread()
                         - allocationBefore;
-                object backingState = nativeWorkspace.StateForTest;
                 SignalReady();
                 while (WaitForCommand() is WorkspaceWorkerCommand command)
                 {
@@ -1179,8 +1187,10 @@ internal static class NativeWorkspaceStateBenchmark
                         try
                         {
                             nativeWorkspace.Dispose();
-                            BackingReleasePassed = NativeWorkspace<float>
-                                .IsBackingReleasedForDiagnostics(backingState);
+                            BackingReleasePassed = WorkspaceState(nativeWorkspace) == 1
+                                && WorkspaceBlock(nativeWorkspace).Pointer == IntPtr.Zero
+                                && WorkspaceBlock(nativeWorkspace).ByteLength == 0
+                                && WorkspaceActiveUse(nativeWorkspace) == 0;
                         }
                         finally
                         {

@@ -67,22 +67,6 @@ public readonly ref struct NativeLeaseWriter<T>
     /// <summary>Gets the number of elements that do not have a value.</summary>
     public int Remaining => Length - _initializedLength;
 
-    /// <summary>Initializes all remaining direct values in one bounded callback.</summary>
-    public void InitializeRemaining(
-        NativeSpanInitializer<T> initializer)
-    {
-        ArgumentNullException.ThrowIfNull(initializer);
-        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            throw new NotSupportedException(
-                "Direct span initialization requires value storage without managed references.");
-        }
-
-        int start = _initializedLength;
-        initializer(_directValues[start..]);
-        _initializedLength = Length;
-    }
-
     /// <summary>Writes the next element in the logical range.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(T value)
@@ -100,7 +84,7 @@ public readonly ref struct NativeLeaseWriter<T>
         }
         else
         {
-            SetInitialValue(index, value);
+            _allocation!.SetInitialValue(index, value);
         }
 
         _initializedLength = index + 1;
@@ -119,75 +103,7 @@ public readonly ref struct NativeLeaseWriter<T>
 
         return !RuntimeHelpers.IsReferenceOrContainsReferences<T>()
             ? _directValues[index]
-            : GetValue(index);
-    }
-
-    /// <summary>Starts one sequential writer for a contiguous lease range.</summary>
-    public NativeSequentialLeaseWriter<T> BeginSequentialRange(
-        int start,
-        int length)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(start);
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
-        if (start > Length - length)
-        {
-            throw new ArgumentException(
-                "The sequential range is outside the native lease.",
-                nameof(length));
-        }
-
-        if (start > _initializedLength)
-        {
-            throw new InvalidOperationException(
-                "The native lease initializer cannot leave an uninitialized gap.");
-        }
-
-        return new NativeSequentialLeaseWriter<T>(
-            _allocation,
-            _directValues,
-            ref _initializedLength,
-            start,
-            length);
-    }
-
-    /// <summary>Reads one contiguous range from the initialized value prefix.</summary>
-    public ReadOnlySpan<T> ReadInitializedSpan(int start, int length)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(start);
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
-        if (start > _initializedLength - length)
-        {
-            throw new InvalidOperationException(
-                "The native lease initializer cannot read beyond its initialized prefix.");
-        }
-
-        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            throw new NotSupportedException(
-                "A direct initialized span is available only for value storage without managed references.");
-        }
-
-        return _directValues.Slice(start, length);
-    }
-
-    /// <summary>Gets a writable span for values that this initializer already wrote.</summary>
-    public Span<T> RewriteInitializedSpan(int start, int length)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(start);
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
-        if (start > _initializedLength - length)
-        {
-            throw new InvalidOperationException(
-                "The native lease initializer cannot rewrite an uninitialized value.");
-        }
-
-        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            throw new NotSupportedException(
-                "A writable initialized span requires direct value storage.");
-        }
-
-        return _directValues.Slice(start, length);
+            : _allocation!.GetValue<T>(index);
     }
 
     /// <summary>Writes the next element or replaces an element that is already initialized.</summary>
@@ -202,76 +118,22 @@ public readonly ref struct NativeLeaseWriter<T>
                 "The native lease initializer must write elements in order before it replaces them.");
         }
 
-        if (index == initializedLength)
-        {
-            if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-            {
-                _directValues[index] = value;
-            }
-            else
-            {
-                SetInitialValue(index, value);
-            }
-
-            _initializedLength = index + 1;
-            return;
-        }
-
         if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
         {
             _directValues[index] = value;
         }
+        else if (index == initializedLength)
+        {
+            _allocation!.SetInitialValue(index, value);
+        }
         else
         {
-            SetValue(index, value);
-        }
-    }
-
-    /// <summary>Writes one contiguous range without leaving an uninitialized gap.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void WriteRangeAt(int start, scoped ReadOnlySpan<T> source)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(start);
-        if (start > Length - source.Length)
-        {
-            throw new ArgumentException(
-                "The source is outside the native lease.",
-                nameof(source));
+            _allocation!.SetValue(index, value);
         }
 
-        int initializedLength = _initializedLength;
-        if (start > initializedLength)
+        if (index == initializedLength)
         {
-            throw new InvalidOperationException(
-                "The native lease initializer cannot leave an uninitialized gap.");
-        }
-
-        int end = start + source.Length;
-        if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            Span<T> copyTarget = _directValues[start..];
-            NativeMemoryAccounting.CopyRange(source, copyTarget);
-            _initializedLength = Math.Max(
-                initializedLength,
-                end);
-            return;
-        }
-
-        for (int index = 0; index < source.Length; index++)
-        {
-            int destinationIndex = start + index;
-            if (destinationIndex < initializedLength)
-            {
-                SetValue(
-                    destinationIndex,
-                    source[index]);
-                continue;
-            }
-
-            SetInitialValue(
-                destinationIndex,
-                source[index]);
-            _initializedLength = destinationIndex + 1;
+            _initializedLength = index + 1;
         }
     }
 
@@ -297,7 +159,7 @@ public readonly ref struct NativeLeaseWriter<T>
 
         for (int index = 0; index < source.Length; index++)
         {
-            SetInitialValue(
+            _allocation!.SetInitialValue(
                 start + index,
                 source[index]);
             _initializedLength = start + index + 1;
@@ -318,7 +180,7 @@ public readonly ref struct NativeLeaseWriter<T>
 
         for (int index = start; index < Length; index++)
         {
-            SetInitialValue(index, value);
+            _allocation!.SetInitialValue(index, value);
             _initializedLength = index + 1;
         }
     }
@@ -357,28 +219,12 @@ public readonly ref struct NativeLeaseWriter<T>
         {
             if (index < initializedLength)
             {
-                SetValue(index, value);
+                _allocation!.SetValue(index, value);
                 continue;
             }
 
-            SetInitialValue(index, value);
+            _allocation!.SetInitialValue(index, value);
             _initializedLength = index + 1;
         }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private T GetValue(int index) =>
-        _allocation!.GetValue<T>(index);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void SetInitialValue(int index, T value)
-    {
-        _allocation!.SetInitialValue(index, value);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void SetValue(int index, T value)
-    {
-        _allocation!.SetValue(index, value);
     }
 }

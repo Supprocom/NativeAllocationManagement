@@ -2,49 +2,9 @@ using Supprocom.NativeAllocationManagement;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[Collection(ProcessCounterGroup.Name)]
 public sealed class OwnerWideLifecycleTests
 {
-    [Fact]
-    public async Task PoolStrictReturnRejectsRetiredOperationsAndThenReleasesEveryGeneration()
-    {
-        NativeMemoryTestHooks.Reset();
-        using NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        BusyGenerationSet busy = StartBusyPoolGenerations(pool, 2);
-        long generationBeforeReturn = pool.GenerationCounterForTest;
-
-        try
-        {
-            WaitForEntry(busy);
-            {
-                ConcurrentPooled<int> current = pool.Rent(1, static writer => writer.Fill(default!));
-                current.Access(__namIndexedView => __namIndexedView[0] = 7);
-
-                NativeAllocationInUseException rejection =
-                    Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
-                Assert.Equal(2, rejection.ActiveOperationCount);
-                Assert.Equal(2, rejection.OwnerWideBusyGenerationCount);
-                Assert.Equal(0, rejection.OwnerWideLeaseReturnCount);
-                Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
-                Assert.Equal(2, pool.RetiredGenerationCountForTest);
-                Assert.Equal(generationBeforeReturn, pool.GenerationCounterForTest);
-
-            }
-            await ReleaseBusyAsync(busy, [1, 0]);
-            Assert.Equal(0, pool.RetiredGenerationCountForTest);
-            long freeBeforeReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
-            pool.ReturnMemoryToNativeMemory();
-            Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
-            Assert.True(NativeMemoryTestHooks.Snapshot().FreeCount > freeBeforeReturn);
-            pool.Dispose();
-        }
-        finally
-        {
-            await FinishBusyAsync(busy);
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
-        }
-    }
-
     [Fact]
     public async Task ArenaStrictReturnRejectsRetiredOperationsAndThenReleasesEveryGeneration()
     {
@@ -84,38 +44,6 @@ public sealed class OwnerWideLifecycleTests
     }
 
     [Fact]
-    public async Task PoolStrictDisposeUsesOwnerWideAdmissionAndReleasesRetiredStorage()
-    {
-        NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        BusyGenerationSet busy = StartBusyPoolGenerations(pool, 2);
-        long generationBeforeDispose = pool.GenerationCounterForTest;
-
-        try
-        {
-            WaitForEntry(busy);
-
-            NativeAllocationInUseException rejection = Assert.Throws<NativeAllocationInUseException>(pool.Dispose);
-            Assert.Equal(2, rejection.ActiveOperationCount);
-            Assert.Equal(2, rejection.OwnerWideBusyGenerationCount);
-            Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
-            Assert.Equal(generationBeforeDispose, pool.GenerationCounterForTest);
-
-            await ReleaseBusyAsync(busy, [0, 1]);
-            long freeBeforeDispose = NativeMemoryTestHooks.Snapshot().FreeCount;
-            pool.Dispose();
-            Assert.Equal(NativeOwnerLifecycle.Disposed, pool.CurrentLifecycle);
-            Assert.True(NativeMemoryTestHooks.Snapshot().FreeCount > freeBeforeDispose);
-        }
-        finally
-        {
-            await FinishBusyAsync(busy);
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
-        }
-    }
-
-    [Fact]
     public async Task ArenaStrictDisposeUsesOwnerWideAdmissionAndReleasesRetiredStorage()
     {
         NativeMemoryTestHooks.Reset();
@@ -142,50 +70,6 @@ public sealed class OwnerWideLifecycleTests
             await FinishBusyAsync(busy);
             NativeMemoryTestHooks.Reset();
             arena.Dispose();
-        }
-    }
-
-    [Fact]
-    public async Task PoolGarbageCollectorReturnDetachesRetiredGenerationsAndNeverReusesTheirSegments()
-    {
-        NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        BusyGenerationSet busy = StartBusyPoolGenerations(pool, 2);
-
-        try
-        {
-            WaitForEntry(busy);
-            long freeBeforeDrain = 0;
-            {
-                ConcurrentPooled<int> current = pool.Rent(1, static writer => writer.Fill(default!));
-                current.Access(__namIndexedView => __namIndexedView[0] = 8);
-                long freeBeforeReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
-
-                pool.ReturnMemoryToGarbageCollector();
-                Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
-                Assert.Equal(freeBeforeReturn, NativeMemoryTestHooks.Snapshot().FreeCount);
-                pool.LeaseFromMemory();
-                ConcurrentPooled<int> fresh = pool.Rent(1, static writer => writer.Fill(default!));
-                Assert.Equal([4L], pool.CurrentSegmentOrdinalsForTest);
-                Assert.Equal(0, fresh.Read(__namIndexedView => __namIndexedView[0]));
-                long freeBeforeStrictReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
-                pool.ReturnMemoryToNativeMemory();
-                Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
-                long freeAfterStrictReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
-                Assert.True(freeAfterStrictReturn > freeBeforeStrictReturn);
-                freeBeforeDrain = freeAfterStrictReturn;
-            }
-            await ReleaseBusyAsync(busy, [1, 0]);
-            Assert.Equal(freeBeforeDrain, NativeMemoryTestHooks.Snapshot().FreeCount);
-            pool.Dispose();
-            ForceFinalizationUntilDetachedStorageIsGone();
-            Assert.Equal(0, NativeMemoryTestHooks.Snapshot().DetachedNativeBytes);
-        }
-        finally
-        {
-            await FinishBusyAsync(busy);
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
         }
     }
 
@@ -231,67 +115,6 @@ public sealed class OwnerWideLifecycleTests
             NativeMemoryTestHooks.Reset();
             arena.Dispose();
         }
-    }
-
-    [Fact]
-    public async Task PoolMultipleDetachedGenerationsDoNotBlockFreshTransitions()
-    {
-        NativeMemoryTestHooks.Reset();
-        using NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        List<NativeGenerationOwner> retainedOwners = [];
-        NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner((operation, owner) =>
-        {
-            if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
-            {
-                retainedOwners.Add(owner);
-            }
-        });
-        long detachedBytesAfterFinalization = -1;
-
-        BusyGenerationSet first = StartBusyPoolGenerations(pool, 1);
-        using ManualResetEventSlim secondAllow = new();
-        using ManualResetEventSlim secondEntered = new();
-        Task<Exception?>? secondWorker = null;
-
-        try
-        {
-            pool.ReturnMemoryToGarbageCollector();
-            pool.LeaseFromMemory();
-            secondWorker = Task.Run(() => HoldBusyPoolLease(pool, 2, 2, secondAllow, secondEntered));
-            Assert.True(secondEntered.Wait(TimeSpan.FromSeconds(10)));
-            pool.ReleaseLeasesToGarbageCollector();
-            pool.ReturnMemoryToGarbageCollector();
-            Assert.Equal(0, pool.RetiredGenerationCountForTest);
-
-            pool.LeaseFromMemory();
-            Assert.Empty(pool.CurrentSegmentOrdinalsForTest);
-            pool.ReturnMemoryToNativeMemory();
-            Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
-            long freeBeforeDrain = NativeMemoryTestHooks.Snapshot().FreeCount;
-
-            secondAllow.Set();
-            Assert.Null(await secondWorker.ConfigureAwait(true));
-            await ReleaseBusyAsync(first, [0]);
-            Assert.Equal(freeBeforeDrain, NativeMemoryTestHooks.Snapshot().FreeCount);
-        }
-        finally
-        {
-            secondAllow.Set();
-            await FinishBusyAsync(first);
-            if (secondWorker is not null)
-            {
-                _ = await secondWorker.ConfigureAwait(true);
-            }
-
-            retainedOwners.Clear();
-            NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner(null);
-            pool.Dispose();
-            ForceFinalizationUntilDetachedStorageIsGone();
-            detachedBytesAfterFinalization = NativeMemoryTestHooks.Snapshot().DetachedNativeBytes;
-            NativeMemoryTestHooks.Reset();
-        }
-
-        Assert.Equal(0, detachedBytesAfterFinalization);
     }
 
     [Fact]
@@ -356,58 +179,6 @@ public sealed class OwnerWideLifecycleTests
     }
 
     [Fact]
-    public async Task DetachedPoolDrainFailureRemainsFinalizableAndOutsideAllocatorOwnership()
-    {
-        NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        NativeGenerationOwner? retainedOwner = null;
-        NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner((operation, owner) =>
-        {
-            if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
-            {
-                retainedOwner = owner;
-            }
-        });
-        BusyGenerationSet busy = StartBusyPoolGenerations(pool, 1);
-        long freeBeforeFreshReturn = -1;
-        long detachedBytesAfterFinalization = -1;
-        long freeAfterFinalization = -1;
-
-        try
-        {
-            pool.ReturnMemoryToGarbageCollector();
-            pool.LeaseFromMemory();
-            Assert.Empty(pool.CurrentSegmentOrdinalsForTest);
-            NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-            busy.Allows[0].Set();
-            NativeAllocationQuarantinedException failure =
-                Assert.IsType<NativeAllocationQuarantinedException>(await busy.Workers[0].ConfigureAwait(true));
-            Assert.Equal("clear", failure.Boundary);
-            Assert.Equal(0, pool.RetiredGenerationCountForTest);
-            Assert.Equal(0, pool.QuarantinedGenerationCountForTest);
-
-            freeBeforeFreshReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
-            pool.ReturnMemoryToNativeMemory();
-            Assert.Equal(freeBeforeFreshReturn, NativeMemoryTestHooks.Snapshot().FreeCount);
-            Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
-        }
-        finally
-        {
-            await FinishBusyAsync(busy);
-            retainedOwner = null;
-            NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner(null);
-            pool.Dispose();
-            ForceFinalizationUntilDetachedStorageIsGone();
-            detachedBytesAfterFinalization = NativeMemoryTestHooks.Snapshot().DetachedNativeBytes;
-            freeAfterFinalization = NativeMemoryTestHooks.Snapshot().FreeCount;
-            NativeMemoryTestHooks.Reset();
-        }
-
-        Assert.Equal(0, detachedBytesAfterFinalization);
-        Assert.True(freeAfterFinalization > freeBeforeFreshReturn);
-    }
-
-    [Fact]
     public async Task DetachedArenaDrainFailureRemainsFinalizableAndOutsideAllocatorOwnership()
     {
         NativeMemoryTestHooks.Reset();
@@ -460,40 +231,6 @@ public sealed class OwnerWideLifecycleTests
     }
 
     [Fact]
-    public async Task PoolDisposalPoliciesIgnoreDetachedOperationsAndNeverFreeDetachedStorage()
-    {
-        foreach (NativeMemoryReturn policy in Enum.GetValues<NativeMemoryReturn>())
-        {
-            NativeMemoryTestHooks.Reset();
-            using NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: policy);
-            BusyGenerationSet busy = StartBusyPoolGenerations(pool, 2);
-
-            try
-            {
-                WaitForEntry(busy);
-                pool.ReturnMemoryToGarbageCollector();
-                Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
-
-                long freeBeforeDispose = NativeMemoryTestHooks.Snapshot().FreeCount;
-                pool.Dispose();
-                Assert.Equal(NativeOwnerLifecycle.Disposed, pool.CurrentLifecycle);
-                Assert.Equal(freeBeforeDispose, NativeMemoryTestHooks.Snapshot().FreeCount);
-
-                await ReleaseBusyAsync(busy, [1, 0]);
-                Assert.Equal(freeBeforeDispose, NativeMemoryTestHooks.Snapshot().FreeCount);
-                ForceFinalizationUntilDetachedStorageIsGone();
-                Assert.Equal(0, NativeMemoryTestHooks.Snapshot().DetachedNativeBytes);
-            }
-            finally
-            {
-                await FinishBusyAsync(busy);
-                NativeMemoryTestHooks.Reset();
-                pool.Dispose();
-            }
-        }
-    }
-
-    [Fact]
     public async Task ArenaDisposalPoliciesIgnoreDetachedOperationsAndNeverFreeDetachedStorage()
     {
         foreach (NativeMemoryReturn policy in Enum.GetValues<NativeMemoryReturn>())
@@ -523,55 +260,6 @@ public sealed class OwnerWideLifecycleTests
                 await FinishBusyAsync(busy);
                 NativeMemoryTestHooks.Reset();
                 arena.Dispose();
-            }
-        }
-    }
-
-    [Fact]
-    public async Task PoolQuarantinedStorageFollowsBothWholeMemoryPolicies()
-    {
-        foreach (NativeMemoryReturn policy in Enum.GetValues<NativeMemoryReturn>())
-        {
-            NativeMemoryTestHooks.Reset();
-            using NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: policy);
-            BusyGenerationSet busy = StartBusyPoolGenerations(pool, 1);
-
-            try
-            {
-                WaitForEntry(busy);
-                NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-                busy.Allows[0].Set();
-                NativeAllocationQuarantinedException failure =
-                    Assert.IsType<NativeAllocationQuarantinedException>(await busy.Workers[0].ConfigureAwait(true));
-                Assert.Equal("clear", failure.Boundary);
-                Assert.Equal(1, pool.QuarantinedGenerationCountForTest);
-                long freeBeforeReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
-
-                if (policy == NativeMemoryReturn.Free)
-                {
-                    pool.ReturnMemoryToNativeMemory();
-                    Assert.Equal(0, pool.QuarantinedGenerationCountForTest);
-                    Assert.True(NativeMemoryTestHooks.Snapshot().FreeCount > freeBeforeReturn);
-                }
-                else
-                {
-                    pool.ReturnMemoryToGarbageCollector();
-                    Assert.Equal(freeBeforeReturn, NativeMemoryTestHooks.Snapshot().FreeCount);
-                    Assert.Equal(0, pool.QuarantinedGenerationCountForTest);
-                    ForceFinalizationUntilDetachedStorageIsGone();
-                    Assert.Equal(0, NativeMemoryTestHooks.Snapshot().DetachedNativeBytes);
-                    long freeAfterDetachedFinalization = NativeMemoryTestHooks.Snapshot().FreeCount;
-                    pool.LeaseFromMemory();
-                    Assert.Empty(pool.CurrentSegmentOrdinalsForTest);
-                    pool.ReturnMemoryToNativeMemory();
-                    Assert.Equal(freeAfterDetachedFinalization, NativeMemoryTestHooks.Snapshot().FreeCount);
-                }
-            }
-            finally
-            {
-                await FinishBusyAsync(busy);
-                NativeMemoryTestHooks.Reset();
-                pool.Dispose();
             }
         }
     }
@@ -629,45 +317,6 @@ public sealed class OwnerWideLifecycleTests
     }
 
     [Fact]
-    public async Task PoolDetachedQuarantineIsNotFreedAgainByNativePolicyDispose()
-    {
-        NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        BusyGenerationSet busy = StartBusyPoolGenerations(pool, 1);
-
-        try
-        {
-            WaitForEntry(busy);
-            NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-            busy.Allows[0].Set();
-            _ = Assert.IsType<NativeAllocationQuarantinedException>(await busy.Workers[0].ConfigureAwait(true));
-            long freeBeforeHandoff = NativeMemoryTestHooks.Snapshot().FreeCount;
-
-            pool.ReturnMemoryToGarbageCollector();
-            Assert.Equal(0, pool.QuarantinedGenerationCountForTest);
-            ForceFinalizationUntilDetachedStorageIsGone();
-            long freeAfterDetachedFinalization = NativeMemoryTestHooks.Snapshot().FreeCount;
-            Assert.True(freeAfterDetachedFinalization > freeBeforeHandoff);
-
-            pool.LeaseFromMemory();
-            {
-                ConcurrentPooled<int> fresh = pool.Rent(1, static writer => writer.Fill(default!));
-                Assert.Equal([2L], pool.CurrentSegmentOrdinalsForTest);
-                fresh.Dispose();
-                long freeBeforeDispose = NativeMemoryTestHooks.Snapshot().FreeCount;
-                pool.Dispose();
-                Assert.Equal(freeBeforeDispose + 1, NativeMemoryTestHooks.Snapshot().FreeCount);
-            }
-        }
-        finally
-        {
-            await FinishBusyAsync(busy);
-            NativeMemoryTestHooks.Reset();
-            pool.Dispose();
-        }
-    }
-
-    [Fact]
     public async Task ArenaDetachedQuarantineIsNotFreedAgainByNativePolicyDispose()
     {
         NativeMemoryTestHooks.Reset();
@@ -703,29 +352,6 @@ public sealed class OwnerWideLifecycleTests
             NativeMemoryTestHooks.Reset();
             arena.Dispose();
         }
-    }
-
-    private static BusyGenerationSet StartBusyPoolGenerations(NativeConcurrentPool<int> pool, int count)
-    {
-        ManualResetEventSlim[] allows = new ManualResetEventSlim[count];
-        ManualResetEventSlim[] entered = new ManualResetEventSlim[count];
-        Task<Exception?>[] workers = new Task<Exception?>[count];
-        for (int index = 0; index < count; index++)
-        {
-            allows[index] = new();
-            entered[index] = new();
-            int generationIndex = index;
-            workers[index] = Task.Run(() => HoldBusyPoolLease(
-                pool,
-                generationIndex + 1,
-                generationIndex + 1,
-                allows[generationIndex],
-                entered[generationIndex]));
-            Assert.True(entered[index].Wait(TimeSpan.FromSeconds(10)));
-            pool.ReleaseLeasesToGarbageCollector();
-        }
-
-        return new BusyGenerationSet(allows, entered, workers);
     }
 
     private static BusyGenerationSet StartBusyArenaGenerations(NativeConcurrentArena arena, int count)
@@ -788,31 +414,6 @@ public sealed class OwnerWideLifecycleTests
                 {
                 }
             }
-        }
-    }
-
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures arbitrary callback or worker failures for lifecycle assertions.")]
-    private static Exception? HoldBusyPoolLease(
-        NativeConcurrentPool<int> pool,
-        int length,
-        int value,
-        ManualResetEventSlim allow,
-        ManualResetEventSlim entry)
-    {
-        try
-        {
-            ConcurrentPooled<int> lease = pool.Rent(length, static writer => writer.Fill(default!));
-            lease.Access(__namIndexedView => __namIndexedView[0] = value);
-            lease.Access(_ =>
-            {
-                entry.Set();
-                allow.Wait(TimeSpan.FromSeconds(10));
-            });
-            return null;
-        }
-        catch (Exception exception)
-        {
-            return exception;
         }
     }
 

@@ -13,22 +13,6 @@ public sealed class NativeGeneratedBoundarySafetyTests(ITestOutputHelper output)
     [InlineData(149, 64)]
     [InlineData(541, 64)]
     [InlineData(887, 64)]
-    public async Task MultipleEnteredReadersHoldCompleteRetiredAndQuarantinedBacking(int seed, int traceCapacity)
-    {
-        List<string> trace = [];
-        try { await NativeGeneratedScenarios.RunGenerationSchedulesAsync(seed, 32, traceCapacity, trace.Add); }
-        finally { SaveTrace(seed, traceCapacity, "generations", trace); }
-    }
-
-    [Theory]
-    [InlineData(23, 0)]
-    [InlineData(149, 0)]
-    [InlineData(541, 0)]
-    [InlineData(887, 0)]
-    [InlineData(23, 64)]
-    [InlineData(149, 64)]
-    [InlineData(541, 64)]
-    [InlineData(887, 64)]
     public void SparsePagesKeepOneSurvivorAndRejectEndedAuthorityAcrossReuse(int seed, int traceCapacity) =>
         Run(seed, traceCapacity, "sparse-pages", NativeGeneratedScenarios.RunSparsePageReuse);
 

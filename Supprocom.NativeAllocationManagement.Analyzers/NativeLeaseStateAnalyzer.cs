@@ -85,21 +85,15 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        IArgumentOperation? callbackArgument = invocation.Arguments
-            .FirstOrDefault(argument =>
-                symbols.IsStateCallback(argument.Parameter?.Type));
         IArgumentOperation? stateArgument = invocation.Arguments
             .FirstOrDefault(argument =>
                 argument.Parameter?.RefKind == RefKind.In);
-        if (callbackArgument?.Parameter?.Type
-                is not INamedTypeSymbol callbackType
-            || callbackType.TypeArguments.Length != 3
-            || stateArgument is null)
+        if (stateArgument is null)
         {
             return;
         }
 
-        ITypeSymbol stateType = callbackType.TypeArguments[1];
+        ITypeSymbol stateType = invocation.TargetMethod.TypeArguments[0];
         if (symbols.IsOwnerBearingState(stateType))
         {
             context.ReportDiagnostic(Diagnostic.Create(
@@ -108,6 +102,15 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
                 "state",
                 stateType.ToDisplayString(
                     SymbolDisplayFormat.MinimallyQualifiedFormat)));
+        }
+
+        // The processor form has no callback to walk: its state is the only route to a lease.
+        IArgumentOperation? callbackArgument = invocation.Arguments
+            .FirstOrDefault(argument =>
+                symbols.IsStateCallback(argument.Parameter?.Type));
+        if (callbackArgument is null)
+        {
+            return;
         }
 
         IOperation callback = UnwrapCallbackValue(
@@ -563,11 +566,12 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
             && LeaseView is not null;
 
         internal bool IsLeaseStateProcess(IMethodSymbol method) => string.Equals(method.Name, "Process", StringComparison.Ordinal) && Is(method.ContainingType, ConcurrentPooled)
-            && method.Parameters.Length == 3
+            && method.Parameters.Length is 2 or 3
             && method.Parameters[0].Type.SpecialType
                 == SpecialType.System_Int32
             && method.Parameters[1].RefKind == RefKind.In
-            && IsStateCallback(method.Parameters[2].Type);
+            && (method.Parameters.Length == 2
+                || IsStateCallback(method.Parameters[2].Type));
 
         internal bool IsStateCallback(ITypeSymbol? type) =>
             Is(type, StateCallback);
@@ -647,15 +651,21 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
                 return true;
             }
 
-            if (!named.Locations.Any(location =>
-                    location.IsInSource))
+            // Metadata types are walked only when ref-like, and only into ref-like or NAM fields: a BCL ref struct's object or pointer fields are not owners.
+            bool metadata = !named.Locations.Any(location =>
+                location.IsInSource);
+            if (metadata && !named.IsRefLikeType)
             {
                 return false;
             }
 
             return named.GetMembers()
                 .OfType<IFieldSymbol>()
-                .Where(field => !field.IsStatic)
+                .Where(field => !field.IsStatic
+                    && (!metadata
+                        || field.Type.IsRefLikeType
+                        || field.Type is INamedTypeSymbol owned
+                            && IsNamOwnershipType(owned)))
                 .Any(field => IsOwnerBearingState(
                     field.Type,
                     visited));
@@ -689,7 +699,6 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
                 or "NativeBuilderWriter"
                 or "NativeLeaseView"
                 or "NativeLeaseWriter"
-                or "NativeSequentialLeaseWriter"
                 or "NativeWorkspace";
         }
 

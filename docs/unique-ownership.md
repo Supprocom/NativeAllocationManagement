@@ -105,7 +105,6 @@ Console.WriteLine($"{stats.Lifecycle} moves={stats.MoveCount} borrows={stats.Act
 | `BindingIsActive` | whether this value is the current owner |
 | `MoveCount` | how often ownership moved |
 | `ActiveBorrowCount`, `PeakBorrowCount` | callbacks running now, and the most at once |
-| `InitializedPayloadBytes` | bytes of data the transfer holds |
 | `OwnedBackingBytes` | bytes of native storage behind it |
 | `PayloadReturnCount` | 1 once the storage has been given back |
 | `HasReturnObligation` | cleanup is not finished yet |

@@ -97,8 +97,6 @@ internal class NativeMemoryReservationControl<T> : NativeTransferControl<T> wher
         return actual with
         {
             MoveCount = initialVersion == 0 ? 0 : actual.AuthorityVersion - initialVersion,
-            InitializedPayloadBytes = initialVersion == 0 ? 0 : actual.InitializedPayloadBytes,
-            PeakInitializedPayloadBytes = initialVersion == 0 ? 0 : actual.PeakInitializedPayloadBytes,
             ControlFieldBytes = actual.ControlFieldBytes + 3L * sizeof(long) + sizeof(int) + sizeof(bool)
         };
     }
@@ -242,7 +240,8 @@ internal class NativeMemoryReservationControl<T> : NativeTransferControl<T> wher
         try
         {
             acquired = NativeBlockAllocator.Allocate(RequiredBytes,
-                nameof(NativeMemoryReservation<T>), "NativeMemoryReservation.PrepareBacking", ownerId: Id);
+                nameof(NativeMemoryReservation<T>), "NativeMemoryReservation.PrepareBacking", ownerId: Id,
+                reuseExact: true);
             NativeBlock committed = Budget.CommitApplicationBacking(acquired, RequiredBytes, Id);
             InstallOwnedBlock(committed);
             _backingPrepared = true;

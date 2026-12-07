@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 public sealed class NativeFastOwnerDiagnosticTests
@@ -120,6 +122,7 @@ public sealed class NativeFastOwnerDiagnosticTests
     }
 
     [Fact]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void RepeatedFastCaptureDoesNotAllocateOrChangeMeasurementEpoch()
     {
         using NativePool<int> pool = new(preLease: 4, returnMemoryOnDispose: NativeMemoryReturn.Free);
@@ -128,14 +131,20 @@ public sealed class NativeFastOwnerDiagnosticTests
         long epoch = pool.CaptureDiagnosticSnapshot().MetricsEpoch;
         _ = arena.CaptureDiagnosticSnapshot();
         _ = region.CaptureDiagnosticSnapshot();
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int iteration = 0; iteration < 1024; iteration++)
+        // AllocationAssert explains which runtime JIT work, if any, excuses a non-zero round.
+        using AllocationAssert.Probe probe = AllocationAssert.Start();
+        do
         {
-            _ = pool.CaptureDiagnosticSnapshot();
-            _ = arena.CaptureDiagnosticSnapshot();
-            _ = region.CaptureDiagnosticSnapshot();
+            probe.BeginRound();
+            for (int iteration = 0; iteration < 1024; iteration++)
+            {
+                _ = pool.CaptureDiagnosticSnapshot();
+                _ = arena.CaptureDiagnosticSnapshot();
+                _ = region.CaptureDiagnosticSnapshot();
+            }
         }
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        while (probe.EndRound());
+
         Assert.Equal(epoch, pool.CaptureDiagnosticSnapshot().MetricsEpoch);
         Assert.Equal(epoch, arena.CaptureDiagnosticSnapshot().MetricsEpoch);
         Assert.Equal(epoch, region.CaptureDiagnosticSnapshot().MetricsEpoch);

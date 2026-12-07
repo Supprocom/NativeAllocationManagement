@@ -19,7 +19,8 @@ internal static unsafe class NativeBlockAllocator
         string operation,
         NativeMemoryBudget? budget = null,
         long ownerId = 0,
-        bool alreadyReserved = false)
+        bool alreadyReserved = false,
+        bool reuseExact = false)
     {
         ValidateMetricsLength(byteLength);
         if (byteLength == 0)
@@ -43,16 +44,30 @@ internal static unsafe class NativeBlockAllocator
                 throw CreateAllocationFailure(byteLength, ownerKind, operation);
             }
 
-            memory = NativeMemory.AlignedAlloc(byteLength, BlockAlignment);
-            if (memory == null)
+            // A budgeted owner or a reservation takes a kept block of exactly this length,
+            // still counted from when it was kept.
+            nuint keptBytes = 0;
+            memory = budget is null && !reuseExact
+                ? null
+                : NativeLargeBlocks.TryTake(byteLength, reuseExact ? 0 : byteLength, budget, out keptBytes, out metricsEpoch);
+            if (memory != null)
             {
-                // NativeMemory.AlignedAlloc reports allocation failure with a null pointer.
+                byteLength = keptBytes;
+            }
+            else
+            {
+                memory = NativeMemory.AlignedAlloc(byteLength, BlockAlignment);
+                if (memory == null)
+                {
+                    // NativeMemory.AlignedAlloc reports allocation failure with a null pointer.
 #pragma warning disable CA2201
-                throw new OutOfMemoryException();
+                    throw new OutOfMemoryException();
 #pragma warning restore CA2201
+                }
+
+                metricsEpoch = NativeMemoryAccounting.RecordAllocation(byteLength, zeroed: false);
             }
 
-            metricsEpoch = NativeMemoryAccounting.RecordAllocation(byteLength, zeroed: false);
             recorded = true;
             budget?.Commit(byteLength, ownerId, allocationOrdinal: 1);
             acquired = true;
@@ -247,12 +262,12 @@ internal static unsafe class NativeBlockAllocator
             ownerId == 0 ? NativeOwnerIdentity.Next() : ownerId);
     }
 
-    // Frees the block, or hands an unbudgeted large one to NativeLargeBlocks,
-    // where it stays counted.
+    // Frees the block, or hands a large one to NativeLargeBlocks, where it stays
+    // counted and a budget no longer charges it.
     internal static void FreeOrKeep(NativeBlock block)
     {
-        if (block.Budget is null
-            && NativeLargeBlocks.TryKeep((void*)block.Pointer, block.ByteLength, block.MetricsEpoch))
+        if (NativeLargeBlocks.TryKeep(
+            (void*)block.Pointer, block.ByteLength, block.MetricsEpoch, block.Budget, block.OwnerId, allocationOrdinal: 1))
         {
             return;
         }
@@ -347,17 +362,6 @@ internal struct NativeBlockSlot
         _metricsEpoch = block.MetricsEpoch;
         _ownerId = block.OwnerId;
         if (block.Budget is not null || _budget is not null) _budget = block.Budget;
-    }
-
-    // An unbudgeted block: no reference store at all when the slot already has none.
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    internal void SetUnbudgeted(IntPtr pointer, nuint byteLength, long metricsEpoch, long ownerId)
-    {
-        _pointer = pointer;
-        _byteLength = byteLength;
-        _metricsEpoch = metricsEpoch;
-        _ownerId = ownerId;
-        if (_budget is not null) _budget = null;
     }
 
     internal void SetPointer(IntPtr pointer) => _pointer = pointer;

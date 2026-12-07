@@ -161,9 +161,7 @@ internal static class NativeLayoutDiagnosticOracle
         {
             BindingIsActive = true,
             Lifecycle = NativeTransferLifecycle.Active,
-            LiveUniqueOwnerCount = 1,
-            InitializedPayloadBytes = logical,
-            PeakInitializedPayloadBytes = logical
+            LiveUniqueOwnerCount = 1
         },
         Reservation = expected.Reservation with
         { BindingIsActive = false, Outcome = NativeMemoryReservationOutcome.Activated, HasReservationReturnObligation = false }

@@ -110,6 +110,7 @@ internal static class NativeProcessDiagnosticOracle
         Check(nameof(actual.StorageClearBytes), actual.StorageClearBytes, expected.StorageClearBytes, stage);
         Check(nameof(actual.WrittenClearBytes), actual.WrittenClearBytes, expected.WrittenClearBytes, stage);
         Check(nameof(actual.CopiedBytes), actual.CopiedBytes, expected.CopiedBytes, stage);
+        Check(nameof(actual.FinalizedTransferCount), actual.FinalizedTransferCount, expected.FinalizedTransferCount, stage);
     }
 
     private static void Check(string field, long actual, long expected, string stage)
@@ -131,7 +132,8 @@ internal static class NativeProcessDiagnosticOracle
         long AllocationCount, long ReallocationCount, long FreeCount,
         long MetricsEpoch, bool HistoryOverflowed, long ZeroedAllocationCount,
         long DetachedGenerationCount, long BumpTraversalVisitCount,
-        long StorageClearCount, long StorageClearBytes, long WrittenClearBytes, long CopiedBytes)
+        long StorageClearCount, long StorageClearBytes, long WrittenClearBytes, long CopiedBytes,
+        long FinalizedTransferCount)
     {
         public long RetainedNativeBytes => OutstandingNativeBytes - DetachedNativeBytes;
 
@@ -142,7 +144,8 @@ internal static class NativeProcessDiagnosticOracle
             before.AllocationCount, before.ReallocationCount, before.FreeCount,
             before.MetricsEpoch, before.HistoryOverflowed, before.ZeroedAllocationCount,
             before.DetachedGenerationCount, before.BumpTraversalVisitCount,
-            before.StorageClearCount, before.StorageClearBytes, before.WrittenClearBytes, before.CopiedBytes);
+            before.StorageClearCount, before.StorageClearBytes, before.WrittenClearBytes, before.CopiedBytes,
+            before.FinalizedTransferCount);
 
         internal Expected WithAcquisition(long bytes) => this with
         {

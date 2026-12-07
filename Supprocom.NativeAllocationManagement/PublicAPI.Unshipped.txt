@@ -1,17 +1,41 @@
 #nullable enable
-Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Rent(int length, T value) -> Supprocom.NativeAllocationManagement.ConcurrentPooled<T>
-Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.RentUninitialized(int length) -> Supprocom.NativeAllocationManagement.ConcurrentPooled<T>
-static Supprocom.NativeAllocationManagement.NativeTransferPoolExtensions.RentTransferable<T>(this Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>! pool, int length, T value) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
-Supprocom.NativeAllocationManagement.NativeConcurrentArena.Scratch<T>(int length, T value) -> Supprocom.NativeAllocationManagement.ConcurrentArenaLease<T>
-Supprocom.NativeAllocationManagement.NativeConcurrentArena.ScratchUninitialized<T>(int length) -> Supprocom.NativeAllocationManagement.ConcurrentArenaLease<T>
-Supprocom.NativeAllocationManagement.ConcurrentArenaLease<T>.Process<TState, TResult, TProcessor>(scoped in TState state) -> TResult
 Supprocom.NativeAllocationManagement.NativeWeak<T>.TryProcess<TState, TResult, TProcessor>(scoped in TState state, out TResult result) -> bool
 Supprocom.NativeAllocationManagement.NativeWeak<T>.TryRead<TResult>(Supprocom.NativeAllocationManagement.NativeReadOnlyLeaseFunc<T, TResult>! action, out TResult result) -> bool
-Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Process<TState, TResult, TProcessor>(int length, T value, scoped in TState state) -> TResult
-Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.Process<TState, TResult>(int length, T value, TState state, Supprocom.NativeAllocationManagement.NativeSpanStateProcessor<T, TState, TResult>! processor) -> TResult
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Free = 1 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Reuse = 0 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
 Supprocom.NativeAllocationManagement.NativeObjectAction<TData, TState>
 Supprocom.NativeAllocationManagement.NativeObjectAttribute
 Supprocom.NativeAllocationManagement.NativeObjectAttribute.NativeObjectAttribute() -> void
 virtual Supprocom.NativeAllocationManagement.NativeObjectAction<TData, TState>.Invoke(scoped ref TData data, scoped TState state) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.InitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.PeakInitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.InitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot.InitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot.InitializedPayloadBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot.PeakInitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot.PeakInitializedPayloadBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.InitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.InitializedPayloadBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.PeakInitializedPayloadBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.PeakInitializedPayloadBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.PeakInitializedPayloadBytes.get -> long
+Supprocom.NativeAllocationManagement.NativeMemoryBudget.TryReserve<T>(int length, System.TimeSpan timeout, System.Threading.CancellationToken cancellationToken, out Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>? reservation, out Supprocom.NativeAllocationManagement.NativeMemoryAdmissionExhaustionReason reason) -> bool
+Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCount.get -> long
+Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCount.init -> void
+Supprocom.NativeAllocationManagement.NativeTransfer<T>.AsMemory() -> System.Memory<T>
+Supprocom.NativeAllocationManagement.NativeShared<T>.AsMemory() -> System.ReadOnlyMemory<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.BeginSequentialRange(int start, int length) -> Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.InitializeRemaining(Supprocom.NativeAllocationManagement.NativeSpanInitializer<T>! initializer) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.ReadInitializedSpan(int start, int length) -> System.ReadOnlySpan<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.RewriteInitializedSpan(int start, int length) -> System.Span<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.WriteRangeAt(int start, scoped System.ReadOnlySpan<T> source) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Complete() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Fill(int length, T value) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Fill(T value) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Length.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.NativeSequentialLeaseWriter() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.ReadWritten(int index) -> T
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Write(scoped System.ReadOnlySpan<T> source) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Write(T value) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.WrittenCount.get -> int
