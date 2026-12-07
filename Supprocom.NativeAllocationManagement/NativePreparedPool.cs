@@ -171,7 +171,6 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         _liveLeaseCount++;
         _peakOccupiedSlots = Math.Max(_peakOccupiedSlots, _liveLeaseCount);
         _requestedBytes += checked((long)CalculateByteLength(length, Unsafe.SizeOf<T>()));
-        _peakInitializedPayloadBytes = Math.Max(_peakInitializedPayloadBytes, _requestedBytes);
         IncrementHistory(ref _successfulPreparedRents);
         return new PreparedPooled<T>(this, index, token, length, _preparation.SlotCapacity);
     }
@@ -211,7 +210,6 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
                 ThrowIncompleteInitialization(initializedLength, length);
             }
             _requestedBytes += checked((long)CalculateByteLength(length, Unsafe.SizeOf<T>()));
-            _peakInitializedPayloadBytes = Math.Max(_peakInitializedPayloadBytes, _requestedBytes);
             slot.Next = NativePreparedPoolStorage.Leased;
             IncrementHistory(ref _successfulPreparedRents);
             return new PreparedPooled<T>(this, index, token, length, _preparation.SlotCapacity);

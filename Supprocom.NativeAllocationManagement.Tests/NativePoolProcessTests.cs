@@ -22,7 +22,6 @@ public sealed class NativePoolProcessTests
             Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
             Assert.Equal(0, pool.CurrentInitializationCountForTest);
             Assert.Equal(length * 4, pool.GetStatistics().RequestedBytes);
-            Assert.Equal(length * 4, pool.CaptureDiagnosticSnapshot().InitializedPayloadBytes);
             values.Fill(state);
             return state + values.Length;
         });
@@ -56,7 +55,6 @@ public sealed class NativePoolProcessTests
         Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Equal(0, pool.GetStatistics().RequestedBytes);
-        Assert.Equal(40, pool.GetStatistics().PeakInitializedPayloadBytes);
         using Pooled<int> reused = pool.Rent(2, 23);
         Assert.Equal(46, reused.Read(static view => view[0] + view[1]));
     }

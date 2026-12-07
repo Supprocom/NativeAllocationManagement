@@ -5,6 +5,7 @@ using Supprocom.NativeAllocationManagement.Demos.VoxelChunkPipeline.SharedContra
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[Collection(ProcessCounterGroup.Name)]
 public sealed class VoxelAllocatorDiagnosticContractTests
 {
     [VoxelDemonstrationFact]
@@ -20,7 +21,7 @@ public sealed class VoxelAllocatorDiagnosticContractTests
             .GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
             .OrderBy(static property => property.Name, StringComparer.Ordinal).ToArray();
         JsonElement[] fields = registry.GetProperty("fields").EnumerateArray().ToArray();
-        Assert.Equal(26, fields.Length);
+        Assert.Equal(24, fields.Length);
         Assert.Equal(properties.Select(static property => property.Name),
             fields.Select(static field => field.GetProperty("name").GetString()!).Order(StringComparer.Ordinal), StringComparer.Ordinal);
         foreach (JsonElement field in fields)
@@ -62,7 +63,6 @@ public sealed class VoxelAllocatorDiagnosticContractTests
         Assert.True(active.RetainedSegmentCount > 0);
         Assert.True(active.OrdinaryTraversalIndex >= 0);
         Assert.True(active.ScopedTraversalIndex >= 0);
-        Assert.True(active.InitializedPayloadBytes > 0);
         Assert.Equal("ordinary", ordinary.Read(static view => view[0]));
         Assert.Equal("scoped", scoped.Read(static view => view[0]));
         arena.RecycleScoped();
@@ -73,11 +73,9 @@ public sealed class VoxelAllocatorDiagnosticContractTests
         arena.ReleaseLeasesToNativeMemory();
         PressureAllocatorDiagnosticSnapshot reset = VerifyCompleteMapping(arena.CaptureDiagnosticSnapshot());
         Assert.Equal(0, reset.ReferenceRoots);
-        Assert.Equal(0, reset.InitializedPayloadBytes);
         Assert.True(reset.AvailableSegmentCount > 0);
         Assert.True(reset.Generation > active.Generation);
         Assert.Equal(active.OwnerId, reset.OwnerId);
-        Assert.Equal(active.PeakInitializedPayloadBytes, reset.PeakInitializedPayloadBytes);
         arena.Dispose();
         VerifyNativeCleanup(arena.CaptureDiagnosticSnapshot());
 
@@ -92,63 +90,57 @@ public sealed class VoxelAllocatorDiagnosticContractTests
         Assert.Equal(0, fastActive.RetiredGenerationCount);
         Assert.Equal(0, fastActive.QuarantinedGenerationCount);
         Assert.False(fastActive.CurrentGenerationQuarantined);
-        Assert.Equal(8, fastActive.InitializedPayloadBytes);
         fast.Reset();
         PressureAllocatorDiagnosticSnapshot fastReset = VerifyCompleteMapping(fast.CaptureDiagnosticSnapshot());
-        Assert.Equal(0, fastReset.InitializedPayloadBytes);
-        Assert.Equal(8, fastReset.PeakInitializedPayloadBytes);
         fast.Dispose();
         VerifyNativeCleanup(fast.CaptureDiagnosticSnapshot());
     }
 
+    // A synchronized pool can no longer retire a generation under a running operation: a pool-wide release is
+    // refused while a lease is out, and a lease is a ref struct, so it cannot run on another thread after its
+    // renting thread ended. A NativeConcurrentArena has no lease count and keeps the path: a release inside a
+    // running lease operation retires the generation, and a fault as the operation ends quarantines it.
     [VoxelDemonstrationFact]
     public void RetiredAndQuarantinedBanksKeepTheirRealChargeAndHealthyCurrentFlag()
     {
-        NativeMemoryBudget budget = new(128);
-        using NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
+        NativeMemoryBudget budget = new(1 << 20);
+        using NativeConcurrentArena arena = new(budget, 64, NativeMemoryReturn.Free, false);
         long extent = budget.CaptureStatistics().CommittedBytes;
         Assert.True(extent > 0);
         try
         {
-            using ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Write(23));
+            ConcurrentArenaLease<int> lease = arena.Scratch<int>(1, static writer => writer.Fill(default!));
+            lease.Access(__namIndexedView => __namIndexedView[0] = 23);
             NativeAllocationQuarantinedException? failure = null;
             try
             {
-                value.Access(view =>
+                lease.Access(__namIndexedView =>
                 {
-                    pool.ReleaseLeasesToGarbageCollector();
-                    PressureAllocatorDiagnosticSnapshot retired = VerifyCompleteMapping(pool.CaptureDiagnosticSnapshot());
+                    arena.ReleaseLeasesToGarbageCollector();
+                    PressureAllocatorDiagnosticSnapshot retired = VerifyCompleteMapping(arena.CaptureDiagnosticSnapshot());
                     Assert.Equal(1, retired.RetiredGenerationCount);
-                    Assert.Equal(1, retired.RetiredSegmentCount);
+                    Assert.True(retired.RetiredSegmentCount >= 1);
                     Assert.Equal(extent, retired.RetiredBytes);
                     Assert.Equal(extent, retired.OutstandingNativeBytes);
                     Assert.Equal(0, retired.QuarantinedGenerationCount);
                     Assert.False(retired.CurrentGenerationQuarantined);
-                    Assert.Equal(23, view[0]);
+                    Assert.Equal(23, __namIndexedView[0]);
                     NativeMemoryTestHooks.FailAfterCommitBoundary(1);
                 });
             }
             catch (NativeAllocationQuarantinedException exception) { failure = exception; }
             Assert.NotNull(failure);
-            PressureAllocatorDiagnosticSnapshot quarantined = VerifyCompleteMapping(pool.CaptureDiagnosticSnapshot());
+            PressureAllocatorDiagnosticSnapshot quarantined = VerifyCompleteMapping(arena.CaptureDiagnosticSnapshot());
             Assert.Equal(0, quarantined.RetiredGenerationCount);
-            Assert.Equal(1, quarantined.RetiredSegmentCount);
             Assert.Equal(1, quarantined.QuarantinedGenerationCount);
-            Assert.Equal(1, quarantined.QuarantinedSegmentCount);
+            Assert.True(quarantined.QuarantinedSegmentCount >= 1);
+            Assert.Equal(quarantined.QuarantinedSegmentCount, quarantined.RetiredSegmentCount);
             Assert.False(quarantined.CurrentGenerationQuarantined);
             Assert.Equal(extent, quarantined.RetiredBytes);
             Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-            try
-            {
-                _ = value.Read(static view => view[0]);
-                Assert.Fail("A saved snapshot cannot restore returned payload authority.");
-            }
-            catch (NativeAllocationReturnedException)
-            {
-            }
         }
-        finally { NativeMemoryTestHooks.Reset(); pool.Dispose(); }
-        VerifyNativeCleanup(pool.CaptureDiagnosticSnapshot());
+        finally { NativeMemoryTestHooks.Reset(); arena.Dispose(); }
+        VerifyNativeCleanup(arena.CaptureDiagnosticSnapshot());
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 
@@ -167,23 +159,18 @@ public sealed class VoxelAllocatorDiagnosticContractTests
                 Assert.Equal(29, value.Read(static view => view[0]));
                 PressureAllocatorDiagnosticSnapshot active = VerifyCompleteMapping(pool.CaptureDiagnosticSnapshot());
                 Assert.True(active.HistoryOverflowed);
-                Assert.Equal(4, active.InitializedPayloadBytes);
-                Assert.Equal(4, active.PeakInitializedPayloadBytes);
                 long epoch = active.MetricsEpoch!.Value;
                 NativeMemoryTestHooks.Reset();
                 PressureAllocatorDiagnosticSnapshot measured = VerifyCompleteMapping(pool.CaptureDiagnosticSnapshot());
                 Assert.Equal(checked(epoch + 1), measured.MetricsEpoch);
                 Assert.Equal(active.OwnerId, measured.OwnerId);
                 Assert.Equal(active.PeakOutstandingNativeBytes, measured.PeakOutstandingNativeBytes);
-                Assert.Equal(active.PeakInitializedPayloadBytes, measured.PeakInitializedPayloadBytes);
                 Assert.True(measured.HistoryOverflowed);
             }
             Assert.True(pool.TrimRetainedMemory() > 0);
             PressureAllocatorDiagnosticSnapshot trimmed = VerifyCompleteMapping(pool.CaptureDiagnosticSnapshot());
             Assert.Equal(0, trimmed.OutstandingNativeBytes);
-            Assert.Equal(0, trimmed.InitializedPayloadBytes);
             Assert.True(trimmed.PeakOutstandingNativeBytes > 0);
-            Assert.Equal(4, trimmed.PeakInitializedPayloadBytes);
             Assert.True(trimmed.HistoryOverflowed);
         }
         finally { NativeMemoryTestHooks.Reset(); pool.Dispose(); }
@@ -204,8 +191,9 @@ public sealed class VoxelAllocatorDiagnosticContractTests
         ConcurrentPooled<byte> lease = pool.Rent(4, static writer => writer.Fill(7));
         long retained = pool.GetStatistics().OutstandingNativeBytes;
         Assert.True(retained > 0);
-        pool.ReturnMemoryToGarbageCollector();
+        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
         lease.Dispose();
+        pool.ReturnMemoryToGarbageCollector();
         pool.Dispose();
         PressureAllocatorDiagnosticSnapshot detached = VerifyCompleteMapping(pool.CaptureDiagnosticSnapshot());
         Assert.Equal(retained, detached.OutstandingNativeBytes);
@@ -225,7 +213,7 @@ public sealed class VoxelAllocatorDiagnosticContractTests
         Assert.False(unavailable.Available);
         using JsonDocument document = JsonDocument.Parse(JsonSerializer.Serialize(unavailable, VoxelJson.Options));
         JsonProperty[] fields = document.RootElement.EnumerateObject().ToArray();
-        Assert.Equal(26, fields.Length);
+        Assert.Equal(24, fields.Length);
         foreach (JsonProperty field in fields)
             Assert.Equal(string.Equals(field.Name, "available", StringComparison.Ordinal) ? JsonValueKind.False : JsonValueKind.Null, field.Value.ValueKind);
         Assert.Equal(default, JsonSerializer.Deserialize<PressureAllocatorDiagnosticSnapshot>(document.RootElement.GetRawText(), VoxelJson.Options));
@@ -258,8 +246,6 @@ public sealed class VoxelAllocatorDiagnosticContractTests
         Assert.Equal(source.OutstandingNativeBytes, mapped.OutstandingNativeBytes);
         Assert.Equal(source.DetachedNativeBytes, mapped.DetachedNativeBytes);
         Assert.Equal(source.PeakOutstandingNativeBytes, mapped.PeakOutstandingNativeBytes);
-        Assert.Equal(source.InitializedPayloadBytes, mapped.InitializedPayloadBytes);
-        Assert.Equal(source.PeakInitializedPayloadBytes, mapped.PeakInitializedPayloadBytes);
         Assert.Equal(mapped, JsonSerializer.Deserialize<PressureAllocatorDiagnosticSnapshot>(JsonSerializer.Serialize(mapped, VoxelJson.Options), VoxelJson.Options));
         return mapped;
     }
@@ -276,6 +262,5 @@ public sealed class VoxelAllocatorDiagnosticContractTests
         Assert.Equal(0, terminal.RetiredGenerationCount);
         Assert.Equal(0, terminal.QuarantinedGenerationCount);
         Assert.Equal(0, terminal.QuarantinedSegmentCount);
-        Assert.Equal(0, terminal.InitializedPayloadBytes);
     }
 }

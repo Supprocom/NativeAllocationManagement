@@ -18,7 +18,6 @@ internal sealed class NativeSharingBindingBank
     private readonly Slot[] _slots;
     private int _firstAvailable;
     internal int Occupied { get; private set; }
-    internal int Capacity => _slots.Length;
     internal long ElementBytes => (long)_slots.Length * System.Runtime.CompilerServices.Unsafe.SizeOf<Slot>();
 
     internal NativeSharingBindingBank(int capacity)
@@ -52,12 +51,12 @@ internal sealed class NativeSharingBindingBank
     }
 
     internal bool IsActive(int index, long version) => (uint)index < (uint)_slots.Length
-        && version > 0 && _slots[index].Live && _slots[index].Version == version;
+        && _slots[index].Live && _slots[index].Version == version;
 
     // For readers outside the owner's lock: a 64-bit version read stays atomic
     // on 32-bit platforms, and a slot reused since is rejected by its version.
     internal bool IsActiveConcurrent(int index, long version) => (uint)index < (uint)_slots.Length
-        && version > 0 && Volatile.Read(ref _slots[index].Live) && Volatile.Read(ref _slots[index].Version) == version;
+        && Volatile.Read(ref _slots[index].Live) && Volatile.Read(ref _slots[index].Version) == version;
 
     internal void Release(int index, long version)
     {
@@ -98,5 +97,4 @@ internal sealed class NativeSharingBindingBank
             }
         }
     }
-
 }

@@ -26,7 +26,6 @@ public abstract unsafe class NativePreparedPoolBase
     private protected int _retirementState;
     private protected long _leaseTokenCounter;
     private protected long _requestedBytes;
-    private protected long _peakInitializedPayloadBytes;
     private protected long _retainedBytes;
     private protected long _trimmedBytes;
     private protected long _trimCallCount;
@@ -98,8 +97,6 @@ public abstract unsafe class NativePreparedPoolBase
             OutstandingNativeBytes = _retainedBytes,
             DetachedNativeBytes = 0,
             PeakOutstandingNativeBytes = _peakRetainedBytes,
-            InitializedPayloadBytes = _requestedBytes,
-            PeakInitializedPayloadBytes = _peakInitializedPayloadBytes,
             UsableCapacityBytes = counts.UsableBytes
         };
     }
@@ -121,9 +118,7 @@ public abstract unsafe class NativePreparedPoolBase
             HistoryOverflowed = _historyOverflowed,
             OutstandingNativeBytes = _retainedBytes,
             DetachedNativeBytes = 0,
-            PeakOutstandingNativeBytes = _peakRetainedBytes,
-            InitializedPayloadBytes = _requestedBytes,
-            PeakInitializedPayloadBytes = _peakInitializedPayloadBytes
+            PeakOutstandingNativeBytes = _peakRetainedBytes
         };
         GC.KeepAlive(this);
         return snapshot;

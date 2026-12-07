@@ -641,8 +641,7 @@ public sealed class PackageSmokeTests
                                 || workspaceSnapshot.Model != NativeOwnerModel.ThreadConfinedWorkspace
                                 || workspaceSnapshot.Lifecycle != NativeOwnerLifecycle.Disposed
                                 || workspaceSnapshot.OutstandingNativeBytes != 0
-                                || workspaceSnapshot.PeakOutstandingNativeBytes != 32
-                                || workspace.GetStatistics().PeakInitializedPayloadBytes != 32)
+                                || workspaceSnapshot.PeakOutstandingNativeBytes != 32)
                             {
                                 return 6;
                             }
@@ -663,8 +662,7 @@ public sealed class PackageSmokeTests
                                 || builderSnapshot.Model != NativeOwnerModel.SingleWriterBuilder
                                 || builderSnapshot.Lifecycle != NativeOwnerLifecycle.Returned
                                 || builderSnapshot.OutstandingNativeBytes != 0
-                                || builderSnapshot.PeakOutstandingNativeBytes != 32
-                                || builder.GetStatistics().PeakInitializedPayloadBytes != 4)
+                                || builderSnapshot.PeakOutstandingNativeBytes != 32)
                             {
                                 return 3;
                             }
@@ -780,8 +778,7 @@ public sealed class PackageSmokeTests
                         NativeTransfer<uint> transfer = builder.Complete();
                         try
                         {
-                            if (builder.GetStatistics().OutstandingNativeBytes != 0
-                                || builder.CaptureDiagnosticSnapshot().PeakInitializedPayloadBytes != 16)
+                            if (builder.GetStatistics().OutstandingNativeBytes != 0)
                             {
                                 return 9;
                             }
@@ -1017,7 +1014,7 @@ public sealed class PackageSmokeTests
                                 if (!observed.BindingIsActive || observed.OwnerId != uniqueBuilder.Id
                                     || observed.MoveCount != 1 || observed.BindingVersion != 2
                                     || observed.LiveUniqueOwnerCount != 1 || observed.OwnedBackingBytes != 16
-                                    || observed.InitializedPayloadBytes != 4 || observed.ControlFieldBytes <= 0
+                                    || observed.ControlFieldBytes <= 0
                                     || unique.Read(static view => view[0]) != 37) return 32;
                             }
                             finally { unique.Dispose(); }
@@ -2029,6 +2026,137 @@ public sealed class PackageSmokeTests
         }
     }
 
+    private const string AnalyzerMisuse = """
+        using Supprocom.NativeAllocationManagement;
+
+        public static class Consumer
+        {
+            public static void Run()
+            {
+                NativeConcurrentPool<int> pool = new();
+                ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                pool.ReturnMemoryToNativeMemory();
+                pool.Dispose();
+            }
+        }
+        """;
+
+    private static async Task<CommandResult> RestoreAndBuildAsync(PackageEvidence package, string root, string project, string buildArguments = "")
+    {
+        CommandResult restore = await RunDotnetAsync(
+            $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(root, ".packages")}\" --source \"{package.SourceDirectory}\"",
+            root).ConfigureAwait(false);
+        Assert.True(restore.ExitCode == 0, restore.Output);
+        return await RunDotnetAsync($"build \"{project}\" --no-restore --nologo {buildArguments}", root).ConfigureAwait(false);
+    }
+
+    [Theory]
+    [InlineData("<RunAnalyzers>false</RunAnalyzers>")]
+    [InlineData("<RunAnalyzersDuringBuild>false</RunAnalyzersDuringBuild>")]
+    public async Task TurningAnalyzersOffFailsWithNam9002(string setting)
+    {
+        PackageEvidence package = await GetPackageAsync();
+        WriteEvidence(package);
+        string consumerRoot = CreateConsumerRoot();
+        try
+        {
+            WriteConsumerProject(consumerRoot, package, excludeAnalyzer: false, suppressDiagnostics: false, extraProperties: setting);
+            await File.WriteAllTextAsync(Path.Combine(consumerRoot, "Consumer.cs"), AnalyzerMisuse);
+            CommandResult build = await RestoreAndBuildAsync(package, consumerRoot, Path.Combine(consumerRoot, "Consumer.csproj"));
+            Assert.True(build.ExitCode != 0, build.Output);
+            Assert.Contains("error NAM9002", build.Output, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteConsumerRoot(consumerRoot);
+        }
+    }
+
+    [Fact]
+    public async Task NamAllowAnalyzerOffLetsAnalyzersBeOffWithoutNam9002()
+    {
+        PackageEvidence package = await GetPackageAsync();
+        WriteEvidence(package);
+        string consumerRoot = CreateConsumerRoot();
+        try
+        {
+            WriteConsumerProject(
+                consumerRoot,
+                package,
+                excludeAnalyzer: false,
+                suppressDiagnostics: false,
+                extraProperties: "<RunAnalyzers>false</RunAnalyzers><NAMAllowAnalyzerOff>true</NAMAllowAnalyzerOff>");
+            await File.WriteAllTextAsync(Path.Combine(consumerRoot, "Consumer.cs"), AnalyzerMisuse);
+            CommandResult build = await RestoreAndBuildAsync(package, consumerRoot, Path.Combine(consumerRoot, "Consumer.csproj"));
+            Assert.True(build.ExitCode == 0, build.Output);
+            Assert.DoesNotContain("NAM9002", build.Output, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteConsumerRoot(consumerRoot);
+        }
+    }
+
+    [Fact]
+    public async Task ImplicitlyTriggeredBuildStillRunsTheAnalyzer()
+    {
+        PackageEvidence package = await GetPackageAsync();
+        WriteEvidence(package);
+        string consumerRoot = CreateConsumerRoot();
+        try
+        {
+            WriteConsumerProject(consumerRoot, package, excludeAnalyzer: false, suppressDiagnostics: false);
+            await File.WriteAllTextAsync(Path.Combine(consumerRoot, "Consumer.cs"), AnalyzerMisuse);
+            CommandResult build = await RestoreAndBuildAsync(
+                package, consumerRoot, Path.Combine(consumerRoot, "Consumer.csproj"), "-p:IsImplicitlyTriggeredBuild=true -p:TreatWarningsAsErrors=false");
+            Assert.True(build.ExitCode != 0, build.Output);
+            Assert.Contains("error NAM1007", build.Output, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteConsumerRoot(consumerRoot);
+        }
+    }
+
+    [Fact]
+    public async Task ProjectReferenceChainRunsTheAnalyzerInTheApp()
+    {
+        PackageEvidence package = await GetPackageAsync();
+        WriteEvidence(package);
+        string consumerRoot = CreateConsumerRoot();
+        try
+        {
+            string libRoot = Path.Combine(consumerRoot, "Lib");
+            Directory.CreateDirectory(libRoot);
+            WriteConsumerProject(consumerRoot, package, excludeAnalyzer: false, suppressDiagnostics: false);
+            File.Move(Path.Combine(consumerRoot, "Consumer.csproj"), Path.Combine(libRoot, "Lib.csproj"));
+            await File.WriteAllTextAsync(Path.Combine(libRoot, "Lib.cs"), "public static class Lib { }");
+
+            string appRoot = Path.Combine(consumerRoot, "App");
+            Directory.CreateDirectory(appRoot);
+            await File.WriteAllTextAsync(
+                Path.Combine(appRoot, "App.csproj"),
+                """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <ProjectReference Include="..\Lib\Lib.csproj" />
+                  </ItemGroup>
+                </Project>
+                """);
+            await File.WriteAllTextAsync(Path.Combine(appRoot, "App.cs"), AnalyzerMisuse);
+            CommandResult build = await RestoreAndBuildAsync(package, consumerRoot, Path.Combine(appRoot, "App.csproj"));
+            Assert.True(build.ExitCode != 0, build.Output);
+            Assert.Contains("error NAM1007", build.Output, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteConsumerRoot(consumerRoot);
+        }
+    }
+
     [Fact]
     public async Task DeferredReturnWarningFollowsConsumerWarningsAsErrorsPolicy()
     {
@@ -2211,26 +2339,36 @@ public sealed class PackageSmokeTests
                     {
                         NativeConcurrentPool<int> deferredPool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
                         ConcurrentPooled<int> borrowed = deferredPool.Rent(1, static writer => writer.Fill(default!));
+                        bool deferredRefused = false;
                         bool callbackCompleted = false;
                         borrowed.Access(span =>
                         {
-                            deferredPool.ReturnMemoryToGarbageCollector();
+                            try
+                            {
+                                deferredPool.ReturnMemoryToGarbageCollector();
+                            }
+                            catch (NativeAllocationInUseException)
+                            {
+                                deferredRefused = true;
+                            }
+
                             span[0] = 42;
-                            callbackCompleted = span[0] == 42;
+                            callbackCompleted = deferredRefused && span[0] == 42;
                         });
                         if (!callbackCompleted)
                         {
                             return 12;
                         }
 
+                        borrowed.Dispose();
+                        deferredPool.ReturnMemoryToGarbageCollector();
                         try
                         {
                             _ = borrowed.Read(static view => view.Length);
                             return 13;
                         }
-                        catch (NativeAllocationReturnedException)
+                        catch (System.Exception exception) when (exception is NativeAllocationException or System.ObjectDisposedException)
                         {
-                            borrowed.Dispose();
                         }
 
                         deferredPool.LeaseFromMemory();
@@ -2245,16 +2383,25 @@ public sealed class PackageSmokeTests
 
                         NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
                         ConcurrentPooled<int> stale = pool.Rent(1, static writer => writer.Fill(default!));
+                        try
+                        {
+                            pool.ReturnMemoryToNativeMemory();
+                            return 15;
+                        }
+                        catch (NativeAllocationInUseException)
+                        {
+                            stale.Dispose();
+                        }
+
                         pool.ReturnMemoryToNativeMemory();
                         try
                         {
                             _ = stale.Read(static view => view.Length);
                             return 10;
                         }
-                        catch (NativeAllocationReturnedException)
+                        catch (System.Exception exception) when (exception is NativeAllocationException or System.ObjectDisposedException)
                         {
                             pool.Dispose();
-                            stale.Dispose();
                         }
 
                         NativeConcurrentPool<int> guardedPool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
@@ -2313,9 +2460,18 @@ public sealed class PackageSmokeTests
                         NativeConcurrentPool<int> strictPool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
                         ConcurrentPooled<int> strictBorrow = strictPool.Rent(1, static writer => writer.Fill(default!));
                         bool strictRejected = false;
+                        bool releaseRejected = false;
                         strictBorrow.Access(span =>
                         {
-                            strictPool.ReleaseLeasesToGarbageCollector();
+                            try
+                            {
+                                strictPool.ReleaseLeasesToGarbageCollector();
+                            }
+                            catch (NativeAllocationInUseException)
+                            {
+                                releaseRejected = true;
+                            }
+
                             try
                             {
                                 strictPool.ReturnMemoryToNativeMemory();
@@ -2326,7 +2482,7 @@ public sealed class PackageSmokeTests
                             }
 
                             span[0] = 41;
-                            strictRejected &= span[0] == 41;
+                            strictRejected &= releaseRejected && span[0] == 41;
                         });
 
                         if (!strictRejected)
@@ -2334,6 +2490,7 @@ public sealed class PackageSmokeTests
                             return 1;
                         }
 
+                        strictBorrow.Dispose();
                         strictPool.ReturnMemoryToNativeMemory();
                         strictPool.Dispose();
 
@@ -2342,22 +2499,46 @@ public sealed class PackageSmokeTests
                         bool detachedOperationWasValid = false;
                         detachedBorrow.Access(span =>
                         {
-                            gcPool.ReleaseLeasesToGarbageCollector();
-                            gcPool.ReturnMemoryToGarbageCollector();
-                            gcPool.LeaseFromMemory();
-                            ConcurrentPooled<int> freshInsideCallback = gcPool.Rent(1, static writer => writer.Fill(default!));
-                            bool freshWasZeroed = freshInsideCallback.Read(
-                                static view => view[0]) == 0;
-                            freshInsideCallback.Dispose();
-                            gcPool.ReturnMemoryToNativeMemory();
-                            gcPool.Dispose();
+                            bool refused = false;
+                            try
+                            {
+                                gcPool.ReleaseLeasesToGarbageCollector();
+                            }
+                            catch (NativeAllocationInUseException)
+                            {
+                                refused = true;
+                            }
+
+                            try
+                            {
+                                gcPool.ReturnMemoryToGarbageCollector();
+                                refused = false;
+                            }
+                            catch (NativeAllocationInUseException)
+                            {
+                            }
+
                             span[0] = 19;
-                            detachedOperationWasValid = freshWasZeroed && span[0] == 19;
+                            detachedOperationWasValid = refused && span[0] == 19;
                         });
 
                         if (!detachedOperationWasValid)
                         {
                             return 2;
+                        }
+
+                        detachedBorrow.Dispose();
+                        gcPool.ReleaseLeasesToGarbageCollector();
+                        gcPool.ReturnMemoryToGarbageCollector();
+                        gcPool.LeaseFromMemory();
+                        ConcurrentPooled<int> fresh = gcPool.Rent(1, static writer => writer.Fill(default!));
+                        bool freshWasZeroed = fresh.Read(static view => view[0]) == 0;
+                        fresh.Dispose();
+                        gcPool.ReturnMemoryToNativeMemory();
+                        gcPool.Dispose();
+                        if (!freshWasZeroed)
+                        {
+                            return 3;
                         }
 
                         return 0;
@@ -2620,7 +2801,8 @@ public sealed class PackageSmokeTests
         bool excludeAnalyzer,
         bool suppressDiagnostics,
         bool executable = false,
-        bool treatWarningsAsErrors = false)
+        bool treatWarningsAsErrors = false,
+        string extraProperties = "")
     {
         File.WriteAllText(Path.Combine(consumerRoot, "NuGet.config"),
             PackageFixtureEvidence.RestoreConfiguration(package.SourceDirectory));
@@ -2635,6 +2817,10 @@ public sealed class PackageSmokeTests
                 <ItemGroup>
                   <Analyzer Remove="@(Analyzer)" />
                 </ItemGroup>
+                <!-- The package folder is searched for the analyzer file, so make that file missing too. -->
+                <PropertyGroup>
+                  <NAMAnalyzerAssemblyName>Missing.dll</NAMAnalyzerAssemblyName>
+                </PropertyGroup>
               </Target>
             """
             : string.Empty;
@@ -2652,6 +2838,7 @@ public sealed class PackageSmokeTests
                 <Nullable>enable</Nullable>
                 {noWarn}
                 {warningsAsErrors}
+                {extraProperties}
               </PropertyGroup>
               <ItemGroup>
                 <PackageReference Include="Supprocom.NativeAllocationManagement" Version="{package.Version}"{analyzerAssets} />

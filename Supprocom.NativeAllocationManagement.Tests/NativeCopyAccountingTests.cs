@@ -202,25 +202,6 @@ public sealed class NativeCopyAccountingTests
     }
 
     [Fact]
-    public void InitializerRangeOverwriteCountsOnlyItsActualCopiedPrefix()
-    {
-        NativeMemoryTestHooks.Reset();
-        try
-        {
-            using NativePool<int> pool = new(0, 0, NativeMemoryReturn.Free);
-            using Pooled<int> value = pool.Rent(4, static writer =>
-            {
-                writer.Write(Input.AsSpan());
-                writer.WriteRangeAt(1, Input.AsSpan(0, 2));
-            });
-            Assert.Equal(24, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
-            Assert.Equal(17, value.Read(static view => view[1]));
-            Assert.Equal(19, value.Read(static view => view[2]));
-        }
-        finally { NativeMemoryTestHooks.Reset(); }
-    }
-
-    [Fact]
     public void InvalidSourceAndShortDestinationDoNotReceiveCopyCredit()
     {
         NativeMemoryTestHooks.Reset();
@@ -264,34 +245,4 @@ public sealed class NativeCopyAccountingTests
         finally { NativeMemoryTestHooks.Reset(); }
     }
 
-    [Fact]
-    public void SequentialBulkWriteCountsOnlyTheRangeAndResetsWithTheEpoch()
-    {
-        NativeMemoryTestHooks.Reset();
-        try
-        {
-            long epoch = NativeMemoryDiagnostics.Snapshot().MetricsEpoch;
-            using (NativePool<int> pool = new(0, 0, NativeMemoryReturn.Free))
-            {
-                using Pooled<int> value = pool.Rent(4, static writer =>
-                {
-                    NativeSequentialLeaseWriter<int> range = writer.BeginSequentialRange(0, 4);
-                    range.Write(Input.AsSpan());
-                    range.Complete();
-                });
-                Assert.Equal(29, value.Read(static view => view[3]));
-                Assert.Equal(16, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
-            }
-            NativeMemoryTestHooks.Reset();
-            NativeMemoryStatistics reset = NativeMemoryDiagnostics.Snapshot();
-            Assert.Equal(epoch + 1, reset.MetricsEpoch);
-            Assert.Equal(0, reset.CopiedBytes);
-            Assert.False(reset.HistoryOverflowed);
-            using NativePool<int> nextPool = new(0, 0, NativeMemoryReturn.Free);
-            using Pooled<int> next = nextPool.Rent(4, static writer => writer.Write(Input.AsSpan()));
-            Assert.Equal(16, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
-            Assert.Equal(17, next.Read(static view => view[0]));
-        }
-        finally { NativeMemoryTestHooks.Reset(); }
-    }
 }

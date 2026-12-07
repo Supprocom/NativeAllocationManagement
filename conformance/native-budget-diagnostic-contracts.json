@@ -71,7 +71,7 @@
     {
       "name": "FreeCount", "units": "physical releases", "role": "history",
       "definition": "Actual physical backing releases. Application cancellation without acquired backing and backing replacement by realloc are not extra frees.",
-      "implementation": ["NativeMemoryBudget.cs#IncrementHistory(ref _freeCount);", "NativeMemoryAdmission.cs#NativeBlockAllocator.Free(block);"],
+      "implementation": ["NativeMemoryBudget.cs#IncrementHistory(ref _freeCount);", "NativeMemoryAdmission.cs#NativeBlockAllocator.FreeOrKeep(block);"],
       "overflow": "Saturates at Int64.MaxValue with HistoryOverflowed on a further event; physical release cannot be blocked by history exhaustion.",
       "additionalProofs": ["NativeMemoryBudgetTests.PublishedReallocCountersMatchActualCallsAndExtentChanges", "NativeMemoryBudgetTests.ZeroLengthDoesNotFabricateBackingEvents", "NativeBudgetHistoryTests.SaturatedCompletedHistoriesDoNotBlockNewBackingOrPhysicalRelease"]
     },

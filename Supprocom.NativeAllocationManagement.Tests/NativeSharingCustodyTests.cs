@@ -23,8 +23,6 @@ public sealed class NativeSharingCustodyTests
         Assert.Equal(0, custody.LiveUniqueOwnerCount);
         Assert.True(custody.HasReturnObligation);
         Assert.True(custody.OwnedBackingBytes > 0);
-        Assert.Equal(sizeof(int), custody.InitializedPayloadBytes);
-        Assert.Equal(sizeof(int), shared.CaptureSnapshot().InitializedPayloadBytes);
         Assert.Equal(42, shared.Read(static view => view[0]));
         Assert.Throws<InvalidOperationException>(() => observed.Read(static view => view[0]));
         Assert.Throws<InvalidOperationException>(observed.Dispose);
@@ -190,9 +188,10 @@ public sealed class NativeSharingCustodyTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000", Justification = "This fixture deliberately abandons the pool with its pooled owner still out: disposing a pool with a live lease is refused, so cleanup is left to finalizers.")]
     private static (NativeWeak<int> Weak, WeakReference Custody) AbandonShared(int acquisition, NativeMemoryBudget budget)
     {
-        using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
+        NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
         NativeTransfer<int>? source = Acquire(acquisition, budget, pool);
         NativeTransfer<int> stale = source.Value;
         NativeShared<int> owner = NativeShared<int>.Create(ref source, new(1, 1));
@@ -203,9 +202,8 @@ public sealed class NativeSharingCustodyTests
         Assert.True(custody.IsAlive);
         Assert.False(weak.CaptureSnapshot().PayloadReleased);
         Assert.Throws<InvalidOperationException>(() => stale.Read(static view => view[0]));
-        // The active sharing pin forbids native generation disposal. Explicit
-        // GC return detaches that generation while its real pin protects it.
-        pool.ReturnMemoryToGarbageCollector();
+        // The active sharing pin forbids pool-wide return and disposal, so the
+        // pool and its owner are abandoned together.
         GC.KeepAlive(stale);
         return (weak, custody);
     }
@@ -308,11 +306,8 @@ public sealed class NativeSharingCustodyTests
             Assert.False(stale.TryCompletePayloadReturn());
             Assert.True(custody.Control.CaptureSnapshot().Expired);
             Assert.Equal(0, custody.Control.CaptureSnapshot().StrongBindingCount);
-            pool.ReturnMemoryToNativeMemory();
-            Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-            Assert.Equal(0, stale.CaptureSnapshot().OwnedBackingBytes);
-            Assert.Equal(0, stale.CaptureSnapshot().InitializedPayloadBytes);
-            Assert.Equal(sizeof(int), stale.CaptureSnapshot().PeakInitializedPayloadBytes);
+            // The failed return leaves the pooled lease out, so pool-wide return refuses.
+            Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
             Assert.True(stale.CaptureSnapshot().HasReturnObligation);
         }
         finally
@@ -326,6 +321,7 @@ public sealed class NativeSharingCustodyTests
         Assert.Equal(1, stale.CaptureSnapshot().PayloadReturnCount);
         pool.Dispose();
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+        Assert.Equal(0, stale.CaptureSnapshot().OwnedBackingBytes);
     }
 
     [Theory]
