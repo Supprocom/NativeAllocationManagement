@@ -361,7 +361,8 @@ public abstract unsafe class NativePreparedPoolBase
         return result;
     }
 
-    private void IncrementHistory(ref long counter) =>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private protected void IncrementHistory(ref long counter) =>
         NativeOwnerHistory.Increment(ref counter, ref _historyOverflowed);
 
     private protected long[] GetSegmentOrdinalsCore(int elementSize)

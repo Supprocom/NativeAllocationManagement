@@ -295,12 +295,12 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
     }
 
     /// <summary>Frees all idle pages without refilling prepared capacity.</summary>
-    public nuint TrimRetainedMemory() => TrimRetainedMemory(nuint.MaxValue);
+    public nuint TrimRetainedMemory() => TrimRetainedMemoryCore(nuint.MaxValue);
 
     /// <summary>Frees whole idle pages until the requested byte target is reached.</summary>
     /// <param name="bytesToRelease">The minimum release target, subject to whole-page boundaries and live slots.</param>
     /// <returns>The actual physically released page extent.</returns>
-    public nuint TrimRetainedMemoryByBytes(nuint bytesToRelease) => TrimRetainedMemory(bytesToRelease);
+    public nuint TrimRetainedMemoryByBytes(nuint bytesToRelease) => TrimRetainedMemoryCore(bytesToRelease);
 
     /// <summary>Frees idle pages for one typed request budget, retaining page granularity.</summary>
     /// <param name="leaseLength">The nonnegative element count to use as a release target.</param>
@@ -308,10 +308,8 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
     public nuint TrimRetainedMemoryByLeaseSize(int leaseLength = 1)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(leaseLength);
-        return TrimRetainedMemory(CalculateByteLength(leaseLength, Unsafe.SizeOf<T>()));
+        return TrimRetainedMemoryCore(CalculateByteLength(leaseLength, Unsafe.SizeOf<T>()));
     }
-
-    private nuint TrimRetainedMemory(nuint byteBudget) => TrimRetainedMemoryCore(byteBudget);
 
     /// <summary>Ends worker use and transfers cleanup-only authority to a coordinator.</summary>
     public void Retire() => RetireCore();
@@ -383,9 +381,6 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         GC.KeepAlive(this);
         return result;
     }
-
-    private void IncrementHistory(ref long counter) =>
-        NativeOwnerHistory.Increment(ref counter, ref _historyOverflowed);
 
     private long[] GetSegmentOrdinals()
     {
