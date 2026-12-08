@@ -12,17 +12,17 @@ namespace Supprocom.NativeAllocationManagement.Analyzers;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
 {
-    private static readonly DiagnosticDescriptor CallbackAuthority = Create(
+    private static readonly DiagnosticDescriptor CallbackAuthority = NativeAllocationDiagnosticDescriptors.CreateDescriptor(
         "NAM1047",
         "Concurrent lease callback requires direct authority",
         "Concurrent lease callback '{0}' cannot use '{1}'. Use one exact static callback with scoped parameters.");
 
-    private static readonly DiagnosticDescriptor OwnerBearingState = Create(
+    private static readonly DiagnosticDescriptor OwnerBearingState = NativeAllocationDiagnosticDescriptors.CreateDescriptor(
         "NAM1048",
         "Concurrent lease state cannot contain native ownership",
         "Concurrent lease state '{0}' contains '{1}'. Pass application state without NAM ownership.");
 
-    private static readonly DiagnosticDescriptor StateEscape = Create(
+    private static readonly DiagnosticDescriptor StateEscape = NativeAllocationDiagnosticDescriptors.CreateDescriptor(
         "NAM1049",
         "Concurrent lease state cannot escape",
         "Concurrent lease state '{0}' cannot escape through '{1}'. Keep it inside the Process callback.");
@@ -113,32 +113,15 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        IOperation callback = UnwrapCallbackValue(
+        IOperation callback = AnalyzerSharedHelpers.UnwrapCallbackValue(
             callbackArgument.Value);
-        HashSet<DiagnosticKey> reported = [];
+        HashSet<(string Id, SyntaxTree Tree, int Start, int Length)> reported = [];
         HashSet<IMethodSymbol> visitedMethods = new(
             SymbolEqualityComparer.Default);
-        if (callback is IAnonymousFunctionOperation anonymous)
+        if (callback is IAnonymousFunctionOperation anonymous
+            && IsDirectStaticCallback(anonymous, stateType, symbols))
         {
-            if (!IsDirectStaticCallback(
-                    anonymous,
-                    stateType,
-                    symbols))
-            {
-                Report(
-                    context.ReportDiagnostic,
-                    reported,
-                    CallbackAuthority,
-                    callbackArgument.Syntax,
-                    "callback",
-                    "an indirect or capturing callback");
-                return;
-            }
-
-            ReportNestedCaptures(
-                context,
-                anonymous,
-                reported);
+            ReportNestedCaptures(context, anonymous, reported);
             AnalyzeBody(
                 anonymous.Body,
                 [anonymous.Symbol.Parameters[0]],
@@ -151,30 +134,27 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (callback is not IMethodReferenceOperation methodReference
-            || !IsDirectStaticCallback(
-                methodReference.Method,
-                stateType,
-                symbols))
+        if (callback is IMethodReferenceOperation methodReference
+            && IsDirectStaticCallback(methodReference.Method, stateType, symbols))
         {
-            Report(
+            AnalyzeSourceMethod(
+                methodReference.Method,
+                [0],
+                [1],
+                symbols,
                 context.ReportDiagnostic,
                 reported,
-                CallbackAuthority,
-                callbackArgument.Syntax,
-                "callback",
-                "an indirect or capturing callback");
+                visitedMethods);
             return;
         }
 
-        AnalyzeSourceMethod(
-            methodReference.Method,
-            [0],
-            [1],
-            symbols,
+        AnalyzerSharedHelpers.ReportDeduplicated(
             context.ReportDiagnostic,
             reported,
-            visitedMethods);
+            CallbackAuthority,
+            callbackArgument.Syntax,
+            "callback",
+            "an indirect or capturing callback");
     }
 
     private static void ReportInvalidNestedCaptures(
@@ -219,7 +199,7 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        HashSet<DiagnosticKey> reported = [];
+        HashSet<(string Id, SyntaxTree Tree, int Start, int Length)> reported = [];
         for (int ordinal = 0; ordinal < parameters.Length; ordinal++)
         {
             IParameterSymbol? parameter = context.SemanticModel
@@ -251,7 +231,7 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
                     continue;
                 }
 
-                Report(
+                AnalyzerSharedHelpers.ReportDeduplicated(
                     context.ReportDiagnostic,
                     reported,
                     ordinal == 0
@@ -269,7 +249,7 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
     private static void ReportNestedCaptures(
         SyntaxNodeAnalysisContext context,
         IAnonymousFunctionOperation callback,
-        HashSet<DiagnosticKey> reported)
+        HashSet<(string Id, SyntaxTree Tree, int Start, int Length)> reported)
     {
         foreach (SyntaxNode nested in callback.Syntax
             .DescendantNodes()
@@ -294,7 +274,7 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
                     continue;
                 }
 
-                Report(
+                AnalyzerSharedHelpers.ReportDeduplicated(
                     context.ReportDiagnostic,
                     reported,
                     parameter.Ordinal == 0
@@ -346,7 +326,7 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
         return method.IsStatic
             && !method.IsAsync
             && declaration.DeclaringSyntaxReferences.Length == 1
-            && !HasDirectYield(
+            && !AnalyzerSharedHelpers.HasDirectYield(
                 declaration.DeclaringSyntaxReferences[0].GetSyntax())
             && HasCallbackParameters(
                 method.Parameters,
@@ -366,43 +346,13 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
             parameters[1].Type,
             stateType);
 
-    private static IOperation UnwrapCallbackValue(IOperation value)
-    {
-        IOperation current = value;
-        while (true)
-        {
-            if (current is IParenthesizedOperation parenthesized)
-            {
-                current = parenthesized.Operand;
-                continue;
-            }
-
-            if (current is IConversionOperation conversion
-                && conversion.OperatorMethod is null
-                && (conversion.Conversion.IsIdentity
-                    || conversion.Conversion.IsReference))
-            {
-                current = conversion.Operand;
-                continue;
-            }
-
-            if (current is IDelegateCreationOperation creation)
-            {
-                current = creation.Target;
-                continue;
-            }
-
-            return current;
-        }
-    }
-
     private static void AnalyzeSourceMethod(
         IMethodSymbol method,
         IReadOnlyCollection<int> viewOrdinals,
         IReadOnlyCollection<int> stateOrdinals,
         Symbols symbols,
         Action<Diagnostic> report,
-        HashSet<DiagnosticKey> reported,
+        HashSet<(string Id, SyntaxTree Tree, int Start, int Length)> reported,
         HashSet<IMethodSymbol> visitedMethods)
     {
         IMethodSymbol declaration = method.OriginalDefinition;
@@ -459,7 +409,7 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
         IParameterSymbol[] stateParameters,
         Symbols symbols,
         Action<Diagnostic> report,
-        HashSet<DiagnosticKey> reported,
+        HashSet<(string Id, SyntaxTree Tree, int Start, int Length)> reported,
         HashSet<IMethodSymbol> visitedMethods,
         bool expressionReturn)
     {
@@ -478,51 +428,6 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
 
         walker.Visit(body);
     }
-
-    private static bool HasDirectYield(SyntaxNode declaration) =>
-        declaration.DescendantNodes(descendIntoChildren: node =>
-            node is not AnonymousFunctionExpressionSyntax
-                and not LocalFunctionStatementSyntax)
-            .Any(node => node is YieldStatementSyntax);
-
-    private static void Report(
-        Action<Diagnostic> report,
-        HashSet<DiagnosticKey> reported,
-        DiagnosticDescriptor descriptor,
-        SyntaxNode syntax,
-        string name,
-        string destination)
-    {
-        TextSpan span = syntax.Span;
-        DiagnosticKey key = new(
-            descriptor.Id,
-            syntax.SyntaxTree,
-            span.Start,
-            span.Length);
-        if (reported.Add(key))
-        {
-            report(Diagnostic.Create(
-                descriptor,
-                syntax.GetLocation(),
-                name,
-                destination));
-        }
-    }
-
-    private static DiagnosticDescriptor Create(
-        string id,
-        string title,
-        string message) =>
-        new(
-            id,
-            title,
-            message,
-            "Supprocom.NativeAllocationManagement",
-            DiagnosticSeverity.Error,
-            isEnabledByDefault: true,
-            description: message,
-            helpLinkUri: "https://github.com/Supprocom/NativeAllocationManagement/blob/main/docs/diagnostics/" + id + ".md",
-            customTags: WellKnownDiagnosticTags.Telemetry);
 
     private sealed class Symbols
     {
@@ -717,7 +622,7 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
         private readonly IParameterSymbol[] _stateParameters;
         private readonly Symbols _symbols;
         private readonly Action<Diagnostic> _report;
-        private readonly HashSet<DiagnosticKey> _reported;
+        private readonly HashSet<(string Id, SyntaxTree Tree, int Start, int Length)> _reported;
         private readonly HashSet<IMethodSymbol> _visitedMethods;
         private readonly HashSet<ILocalSymbol> _bodyLocals =
             new(SymbolEqualityComparer.Default);
@@ -735,7 +640,7 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
             IParameterSymbol[] stateParameters,
             Symbols symbols,
             Action<Diagnostic> report,
-            HashSet<DiagnosticKey> reported,
+            HashSet<(string Id, SyntaxTree Tree, int Start, int Length)> reported,
             HashSet<IMethodSymbol> visitedMethods)
         {
             _viewParameters = viewParameters;
@@ -939,56 +844,35 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
         }
 
         public override void VisitAnonymousFunction(
-            IAnonymousFunctionOperation operation)
-        {
-            IOperation? captured = operation.Body
-                .DescendantsAndSelf()
-                .FirstOrDefault(item =>
-                    IsTrackedStateReference(item)
-                    || IsTrackedViewReference(item));
-            if (captured is not null)
-            {
-                if (IsTrackedStateReference(captured))
-                {
-                    ReportState(
-                        operation.Syntax,
-                        StateName(captured),
-                        "a nested callback");
-                }
-                else
-                {
-                    ReportView(
-                        operation.Syntax,
-                        ViewName(captured),
-                        "a nested callback");
-                }
-            }
-        }
+            IAnonymousFunctionOperation operation) =>
+            ReportCapture(operation.Syntax, operation.Body, "a nested callback");
 
         public override void VisitLocalFunction(
-            ILocalFunctionOperation operation)
+            ILocalFunctionOperation operation) =>
+            ReportCapture(operation.Syntax, operation.Body, "a nested local function");
+
+        private void ReportCapture(
+            SyntaxNode syntax,
+            IOperation? body,
+            string destination)
         {
-            IOperation? captured = operation.Body?
+            IOperation? captured = body?
                 .DescendantsAndSelf()
                 .FirstOrDefault(item =>
                     IsTrackedStateReference(item)
                     || IsTrackedViewReference(item));
-            if (captured is not null)
+            if (captured is null)
             {
-                if (IsTrackedStateReference(captured))
-                {
-                    ReportState(
-                        operation.Syntax,
-                        StateName(captured),
-                        "a nested local function");
-                }
-                else
-                {
-                    ReportView(
-                        operation.Syntax,
-                        ViewName(captured),
-                        "a nested local function");
-                }
+                return;
+            }
+
+            if (IsTrackedStateReference(captured))
+            {
+                ReportState(syntax, StateName(captured), destination);
+            }
+            else
+            {
+                ReportView(syntax, ViewName(captured), destination);
             }
         }
 
@@ -1001,7 +885,7 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
             if (!method.IsStatic
                 || method.IsAsync
                 || declaration.DeclaringSyntaxReferences.Length != 1
-                || HasDirectYield(
+                || AnalyzerSharedHelpers.HasDirectYield(
                     declaration.DeclaringSyntaxReferences[0]
                         .GetSyntax()))
             {
@@ -1085,33 +969,15 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
         private bool IsStateValue(IOperation? operation)
         {
             IOperation? current = UnwrapValue(operation);
-            if (current is IParameterReferenceOperation parameter)
-            {
-                return _stateParameters.Any(state =>
-                    SymbolEqualityComparer.Default.Equals(
-                        state,
-                        parameter.Parameter));
-            }
-
-            if (current is ILocalReferenceOperation local)
-            {
-                return _stateAliases.Contains(local.Local);
-            }
-
-            if (current is IConditionalOperation conditional)
-            {
-                return IsStateValue(conditional.WhenTrue)
-                    || IsStateValue(conditional.WhenFalse);
-            }
-
-            if (current is ICoalesceOperation coalesce)
-            {
-                return IsStateValue(coalesce.Value)
-                    || IsStateValue(coalesce.WhenNull);
-            }
-
-            return current is ITupleOperation tuple
-                && tuple.Elements.Any(IsStateValue);
+            return current is not null && IsTrackedStateReference(current)
+                || current is IConditionalOperation conditional
+                    && (IsStateValue(conditional.WhenTrue)
+                        || IsStateValue(conditional.WhenFalse))
+                || current is ICoalesceOperation coalesce
+                    && (IsStateValue(coalesce.Value)
+                        || IsStateValue(coalesce.WhenNull))
+                || current is ITupleOperation tuple
+                    && tuple.Elements.Any(IsStateValue);
         }
 
         private bool IsExactViewValue(IOperation? operation)
@@ -1175,22 +1041,20 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
         private static IOperation? UnwrapValue(IOperation? operation)
         {
             IOperation? current = operation;
-            while (current is IParenthesizedOperation parenthesized
-                || current is IConversionOperation
-                {
-                    OperatorMethod: null
-                } conversion
-                && conversion.Conversion.IsIdentity)
+            while (true)
             {
-                current = current switch
+                switch (current)
                 {
-                    IParenthesizedOperation item => item.Operand,
-                    IConversionOperation item => item.Operand,
-                    _ => current
-                };
+                    case IParenthesizedOperation parenthesized:
+                        current = parenthesized.Operand;
+                        continue;
+                    case IConversionOperation { OperatorMethod: null, Conversion.IsIdentity: true } conversion:
+                        current = conversion.Operand;
+                        continue;
+                    default:
+                        return current;
+                }
             }
-
-            return current;
         }
 
         private string StateName(IOperation? operation) =>
@@ -1219,7 +1083,7 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
             SyntaxNode syntax,
             string name,
             string destination) =>
-            Report(
+            AnalyzerSharedHelpers.ReportDeduplicated(
                 _report,
                 _reported,
                 StateEscape,
@@ -1231,53 +1095,12 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
             SyntaxNode syntax,
             string name,
             string destination) =>
-            Report(
+            AnalyzerSharedHelpers.ReportDeduplicated(
                 _report,
                 _reported,
                 NativeAllocationDiagnosticDescriptors.TransferViewEscape,
                 syntax,
                 name,
                 destination);
-    }
-
-    private readonly struct DiagnosticKey : IEquatable<DiagnosticKey>
-    {
-        internal DiagnosticKey(
-            string id,
-            SyntaxTree tree,
-            int start,
-            int length)
-        {
-            Id = id;
-            Tree = tree;
-            Start = start;
-            Length = length;
-        }
-
-        private string Id { get; }
-
-        private SyntaxTree Tree { get; }
-
-        private int Start { get; }
-
-        private int Length { get; }
-
-        public bool Equals(DiagnosticKey other) => string.Equals(Id, other.Id, StringComparison.Ordinal) && ReferenceEquals(Tree, other.Tree)
-            && Start == other.Start
-            && Length == other.Length;
-
-        public override bool Equals(object? obj) =>
-            obj is DiagnosticKey other && Equals(other);
-
-        public override int GetHashCode()
-        {
-            unchecked
-            {
-                int hash = StringComparer.Ordinal.GetHashCode(Id);
-                hash = (hash * 397) ^ Tree.GetHashCode();
-                hash = (hash * 397) ^ Start;
-                return (hash * 397) ^ Length;
-            }
-        }
     }
 }

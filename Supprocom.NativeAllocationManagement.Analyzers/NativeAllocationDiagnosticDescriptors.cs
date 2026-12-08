@@ -5,6 +5,8 @@ namespace Supprocom.NativeAllocationManagement.Analyzers;
 
 internal static class NativeAllocationDiagnosticDescriptors
 {
+    private static readonly List<DiagnosticDescriptor> s_all = [];
+
     internal static readonly DiagnosticDescriptor OwnerAlias = Create(
         "NAM1001",
         "Native owner alias is not permitted",
@@ -211,56 +213,15 @@ internal static class NativeAllocationDiagnosticDescriptors
         "Native value '{0}' is not proven initialized by a successful prepared acquisition and cannot be used by '{1}'. Guard the acquisition result before using or disposing its output.",
         helpLinkUri: "https://github.com/Supprocom/NativeAllocationManagement/blob/main/docs/diagnostics/NAM1050.md");
 
-    internal static ImmutableArray<DiagnosticDescriptor> All { get; } = ImmutableArray.Create(
-        OwnerAlias,
-        HandleAlias,
-        HandleUsingCopy,
-        LifetimeEscape,
-        ReturnedHandle,
-        ScopedLifecycle,
-        RegionMustBeUsing,
-        GenerationReturnLiveValue,
-        InvalidLifecycle,
-        AcrossAsync,
-        LocalEscape,
-        PooledEscape,
-        FieldDisposal,
-        UnknownCall,
-        DeferredReturnLiveValue,
-        ScopedAcquisitionEscape,
-        OrdinaryAcquisitionScopedWarning,
-        MissingScopedCompletion,
-        TransferAlias,
-        InactiveTransferUse,
-        InvalidTransferMove,
-        TransferViewEscape,
-        TransferLifetime,
-        TransferAcquisitionEscape,
-        UnsupportedTransferParameter,
-        BuilderAlias,
-        InactiveBuilderUse,
-        InvalidBuilderCompletion,
-        BuilderLifetime,
-        BuilderAcquisitionEscape,
-        UnsupportedBuilderParameter,
-        BuilderCompletionEscape,
-        WorkspaceAlias,
-        InactiveWorkspaceUse,
-        WorkspaceLifetime,
-        WorkspaceAcquisitionEscape,
-        UnsupportedWorkspaceParameter,
-        ManagedAllocationInRegion,
-        PreparedAcquisitionGuard,
-        AnalyzerMissing);
+    internal static ImmutableArray<DiagnosticDescriptor> All { get; } = [.. s_all];
 
-    private static DiagnosticDescriptor Create(
+    internal static DiagnosticDescriptor CreateDescriptor(
         string id,
         string title,
         string message,
         DiagnosticSeverity severity = DiagnosticSeverity.Error,
-        string? helpLinkUri = null)
-    {
-        return new DiagnosticDescriptor(
+        string? helpLinkUri = null) =>
+        new(
             id,
             title,
             message,
@@ -270,5 +231,16 @@ internal static class NativeAllocationDiagnosticDescriptors
             description: message,
             helpLinkUri: helpLinkUri ?? "https://github.com/Supprocom/NativeAllocationManagement/blob/main/docs/diagnostics/" + id + ".md",
             customTags: WellKnownDiagnosticTags.Telemetry);
+
+    private static DiagnosticDescriptor Create(
+        string id,
+        string title,
+        string message,
+        DiagnosticSeverity severity = DiagnosticSeverity.Error,
+        string? helpLinkUri = null)
+    {
+        DiagnosticDescriptor descriptor = CreateDescriptor(id, title, message, severity, helpLinkUri);
+        s_all.Add(descriptor);
+        return descriptor;
     }
 }
