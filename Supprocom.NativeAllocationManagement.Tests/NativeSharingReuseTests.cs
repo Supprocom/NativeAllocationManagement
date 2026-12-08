@@ -13,7 +13,7 @@ public sealed class NativeSharingReuseTests
     public void AReturnedSharedPayloadControlServesTheNextTransferAndOldBindingsStayStale()
     {
         NativeTransfer<int>? source = NativeTransfer<int>.Create(4, 7);
-        object payloadControl = source.Value.ControlForTest!;
+        object payloadControl = source.Value.ControlForTest()!;
         NativeTransfer<int> staleSource = source.Value;
         NativeShared<int> first = NativeShared<int>.Create(ref source, new(2, 1));
         Assert.Null(source);
@@ -27,7 +27,7 @@ public sealed class NativeSharingReuseTests
         Assert.Equal(1, released.PayloadReturnCount);
 
         NativeTransfer<int> next = NativeTransfer<int>.Create(4, 9);
-        Assert.Same(payloadControl, next.ControlForTest);
+        Assert.Same(payloadControl, next.ControlForTest());
         Assert.Equal(9, next.Read(static view => view[3]));
         Assert.Throws<InvalidOperationException>(() => first.Read(static view => view[0]));
         Assert.Throws<InvalidOperationException>(first.Dispose);

@@ -170,7 +170,7 @@ internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
                     context.Source.RecordLayoutHistory(ref context.Source._copiedBytes, (long)context.Values.Length * Unsafe.SizeOf<T>());
                     NativeMemoryTestHooks.CheckManagedPublicationBoundary("NativeLayoutOwner.DetachField", 8, "field copy observation after actual copy and before publication");
                 };
-                var control = (NativeMemoryReservationControl<T>)permission.Value.ControlForTest!;
+                var control = (NativeMemoryReservationControl<T>)permission.Value.Control!;
                 permission = null;
                 ReadOnlySpan<T> source = new((byte*)OwnedBlock.Pointer + _payloadOffset + region.Offset, region.Length);
                 long destinationVersion = control.ActivateWithState(1, copyInitializer, new CopyState<T>(this, source), cancellationToken);

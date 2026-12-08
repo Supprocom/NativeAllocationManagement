@@ -131,7 +131,7 @@ public sealed class NativeTransferDiagnosticsTests
         NativeMemoryBudget budget = new(16);
         NativeTransfer<int> owner = CreateDirect(budget);
         typeof(NativeTransferControl<int>).GetField("_returnFailures", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(owner.ControlForTest, long.MaxValue);
+            .SetValue(owner.ControlForTest(), long.MaxValue);
         Assert.False(owner.CaptureSnapshot().HistoryOverflowed);
         NativeMemoryTestHooks.FailAtManagedPublicationBoundary(4);
         Assert.Throws<InvalidOperationException>(owner.Dispose);
@@ -196,7 +196,7 @@ public sealed class NativeTransferDiagnosticsTests
         long representedBytes = 0;
         // The concrete control may add its own fields to the shared base layout.
         IEnumerable<FieldInfo> fields = [];
-        for (Type? type = owner.ControlForTest!.GetType(); type is not null && type != typeof(object); type = type.BaseType)
+        for (Type? type = owner.ControlForTest()!.GetType(); type is not null && type != typeof(object); type = type.BaseType)
         {
             fields = fields.Concat(type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly));
         }
@@ -270,13 +270,13 @@ public sealed class NativeTransferDiagnosticsTests
         Assert.False(returned.BindingIsActive);
         Assert.Throws<ObjectDisposedException>(() => observed.Read(static view => view.Length));
         NativeBlock descriptor = ((NativeBlockSlot)typeof(NativeTransferControl<int>)
-            .GetField("_block", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(observed.ControlForTest)!).Value;
+            .GetField("_block", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(observed.ControlForTest())!).Value;
         Assert.Equal(IntPtr.Zero, descriptor.Pointer);
         Assert.Equal((nuint)(initial.OwnedBackingBytes + initial.BorrowedBackingBytes), descriptor.ByteLength);
         Assert.Null(descriptor.Budget);
         Assert.Equal(initial.AllocationId, descriptor.OwnerId);
         Assert.Equal(0L, (long)typeof(NativeTransferControl<int>)
-            .GetProperty("BackingOrdinal", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(observed.ControlForTest)!);
+            .GetProperty("BackingOrdinal", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(observed.ControlForTest())!);
         Assert.Null(typeof(NativeTransferControl<int>)
             .GetField("_backingBytes", BindingFlags.Instance | BindingFlags.NonPublic));
         pool.Dispose();
@@ -414,7 +414,7 @@ public sealed class NativeTransferDiagnosticsTests
     private static WeakReference CreateAbandonedControl(NativeMemoryBudget budget)
     {
         NativeTransfer<int> owner = CreateDirect(budget);
-        WeakReference control = new(owner.ControlForTest!, trackResurrection: true);
+        WeakReference control = new(owner.ControlForTest()!, trackResurrection: true);
         NativeMemoryTestHooks.FailAtManagedPublicationBoundary(4);
         GC.KeepAlive(owner);
         return control;

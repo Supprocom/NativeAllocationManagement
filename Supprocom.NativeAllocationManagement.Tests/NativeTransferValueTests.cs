@@ -13,7 +13,7 @@ public sealed class NativeTransferValueTests
         using NativeBuilder<int> builder = new(budget, 4);
         builder.Append(42);
         NativeTransfer<int>? binding = builder.Complete();
-        object control = binding.Value.ControlForTest!;
+        object control = binding.Value.ControlForTest()!;
         NativeTransfer<int> current = NativeTransfer<int>.Move(ref binding);
         binding = current;
         NativeMemoryBudgetStatistics before = budget.CaptureStatistics();
@@ -31,7 +31,7 @@ public sealed class NativeTransferValueTests
         }
         while (probe.EndRound());
 
-        Assert.Same(control, current.ControlForTest);
+        Assert.Same(control, current.ControlForTest());
         Assert.Equal(before.AllocationCount, budget.CaptureStatistics().AllocationCount);
         Assert.Equal(before.CommittedBytes, budget.CaptureStatistics().CommittedBytes);
         Assert.Equal(42, current.Read(static view => view[0]));
@@ -108,7 +108,7 @@ public sealed class NativeTransferValueTests
         using NativeBuilder<int> builder = new(budget, 4);
         builder.Append(42);
         NativeTransfer<int> value = builder.Complete();
-        object control = value.ControlForTest!;
+        object control = value.ControlForTest()!;
         typeof(NativeTransferControl<int>).GetField("_authorityVersion", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
         object boxed = value;
         typeof(NativeTransfer<int>).GetField("_authorityVersion", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(boxed, long.MaxValue);
@@ -205,6 +205,6 @@ public sealed class NativeTransferValueTests
         builder.Append(42);
         NativeTransfer<int>? source = builder.Complete();
         NativeTransfer<int> destination = NativeTransfer<int>.Move(ref source);
-        return new WeakReference(destination.ControlForTest!);
+        return new WeakReference(destination.ControlForTest()!);
     }
 }

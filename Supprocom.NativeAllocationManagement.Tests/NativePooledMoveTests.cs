@@ -59,10 +59,8 @@ public sealed class NativePooledMoveTests
     public void IdentityExhaustionLeavesTheOriginalLeaseUsableAndReturnable()
     {
         using NativePool<int> pool = CreatePool(budget: null);
+        pool.SetGenFloorForTest(NativePool<int>.RetireGen - 2);
         Pooled<int> source = pool.Rent(2, static writer => writer.Fill(42));
-        NativePool<int> kernel = pool;
-        typeof(NativePool<int>).GetField("_leaseTokenCounter",
-            BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(kernel, long.MaxValue);
         try
         {
             _ = Pooled<int>.Move(ref source);
@@ -145,7 +143,7 @@ public sealed class NativePooledMoveTests
         NativeLeaseInitializer<byte> initialize = static writer => writer.Fill(7);
         NativeLeaseFunc<byte, int> read = static view => view[0] + view[^1];
         RunPreparedCycle(pool, initialize, read);
-        var banks = pool.CurrentBankCapacitiesForTest;
+        var banks = pool.CurrentBankCapacitiesForTest();
         long before = GC.GetAllocatedBytesForCurrentThread();
         int checksum = 0;
         for (int iteration = 0; iteration < 1024; iteration++)
@@ -156,7 +154,7 @@ public sealed class NativePooledMoveTests
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(0, allocated);
         Assert.Equal(14 * 1024, checksum);
-        Assert.Equal(banks, pool.CurrentBankCapacitiesForTest);
+        Assert.Equal(banks, pool.CurrentBankCapacitiesForTest());
         Assert.Equal(1, budget.CaptureStatistics().AllocationCount);
         Assert.Equal(0, budget.CaptureStatistics().ReallocationCount);
         Assert.Equal(0, pool.CapturePreparedSnapshot().OccupiedSlotCount);

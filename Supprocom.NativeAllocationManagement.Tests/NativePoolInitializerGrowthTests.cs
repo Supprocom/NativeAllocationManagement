@@ -12,7 +12,7 @@ public sealed class NativePoolInitializerGrowthTests
             using Pooled<int> second = pool.Rent(2, 13);
             using Pooled<int> third = pool.Rent(2, 17);
             using Pooled<int> fourth = pool.Rent(2, 19);
-            Assert.True(pool.CurrentBankCapacitiesForTest.Slabs > 4);
+            Assert.True(pool.CurrentBankCapacitiesForTest().Slabs > 4);
             Assert.Equal(1, pool.CurrentInitializationCountForTest);
             Assert.Equal(5, pool.CurrentAllocationRecordCountForTest);
             Assert.Equal(32, pool.GetStatistics().RequestedBytes);
@@ -45,7 +45,7 @@ public sealed class NativePoolInitializerGrowthTests
                 using Pooled<int> second = pool.Rent(2, 13);
                 using Pooled<int> third = pool.Rent(2, 17);
                 using Pooled<int> fourth = pool.Rent(2, 19);
-                Assert.True(pool.CurrentBankCapacitiesForTest.Slabs > 4);
+                Assert.True(pool.CurrentBankCapacitiesForTest().Slabs > 4);
                 writer.Write(7);
                 if (throws) throw expected;
             });

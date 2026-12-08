@@ -144,8 +144,6 @@ public readonly struct NativeTransfer<T> : IDisposable
     /// <summary>Retries consumed terminal cleanup without reopening ownership; false means the control is not an idle consumed terminal source or another attempt owns cleanup.</summary>
     public bool TryCompletePayloadReturn() => GetControl(nameof(TryCompletePayloadReturn)).TryCompletePayloadReturn();
 
-    internal object? ControlForTest => _control;
-
     internal NativeTransferControl<T> CustodyForSharing => GetControl("NativeShared.Adopt");
     internal long SharingAuthorityVersion => _authorityVersion;
 
@@ -710,7 +708,11 @@ internal partial class NativeTransferControl<T>
         {
             if (Volatile.Read(ref _state) == Active && Volatile.Read(ref _authorityVersion) == authorityVersion)
             {
-                _borrowed = true;
+                if (NativeMemoryAccounting.DetailedCounters)
+                {
+                    _borrowed = true;
+                }
+
                 return true;
             }
 
@@ -747,7 +749,11 @@ internal partial class NativeTransferControl<T>
         int state = Volatile.Read(ref _state);
         if (state == Active && Volatile.Read(ref _authorityVersion) == authorityVersion)
         {
-            RecordPeakBorrows(enteredCount + 1);
+            if (NativeMemoryAccounting.DetailedCounters)
+            {
+                RecordPeakBorrows(enteredCount + 1);
+            }
+
             return;
         }
 

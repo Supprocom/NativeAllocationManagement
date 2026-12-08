@@ -19,7 +19,7 @@ public readonly struct NativeMemoryReservation<T> : IDisposable where T : unmana
     }
 
     /// <summary>Gets immutable control lineage, not initialized native authority.</summary>
-    public long Id => Control(nameof(Id)).Id;
+    public long Id => GetControl(nameof(Id)).Id;
 
     /// <summary>Destructively moves producer permission, without allocating or acquiring a second charge.</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "Destructive permission movement consumes the exact unmanaged element type through a ref source.")]
@@ -27,14 +27,14 @@ public readonly struct NativeMemoryReservation<T> : IDisposable where T : unmana
     {
         NativeMemoryReservation<T> observed = source ?? throw new ArgumentNullException(nameof(source));
         source = null;
-        NativeMemoryReservationControl<T> control = observed.Control(nameof(Move));
+        NativeMemoryReservationControl<T> control = observed.GetControl(nameof(Move));
         return new(control, control.MoveReservation(observed._authorityVersion));
     }
 
     /// <summary>Acquires admitted backing before producing payload; failure throws and preserves permission for retry or cancellation.</summary>
     /// <remarks>Cancellation checked after successful acquisition can leave prepared backing held by this still-owning reservation.</remarks>
     public void PrepareBacking(CancellationToken cancellationToken = default) =>
-        Control(nameof(PrepareBacking)).PrepareBacking(_authorityVersion, cancellationToken);
+        GetControl(nameof(PrepareBacking)).PrepareBacking(_authorityVersion, cancellationToken);
 
     /// <summary>Consumes permission and publishes unique ownership only after complete initialization and the final cancellation check.</summary>
     /// <remarks>The same prepared control is reused. Invalid initializer arguments do not consume the source; initialization, cancellation and acquisition failures do.</remarks>
@@ -45,22 +45,22 @@ public readonly struct NativeMemoryReservation<T> : IDisposable where T : unmana
         ArgumentNullException.ThrowIfNull(initializer);
         NativeMemoryReservation<T> observed = source ?? throw new ArgumentNullException(nameof(source));
         source = null;
-        return observed.Control(nameof(Activate)).Activate(observed._authorityVersion, initializer, cancellationToken);
+        return observed.GetControl(nameof(Activate)).Activate(observed._authorityVersion, initializer, cancellationToken);
     }
 
     /// <summary>Cancels pending permission or physically frees its prepared unpublished backing, exactly once.</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1065", Justification = "Disposal rejects stale or actively preparing permission before returning its resource.")]
-    public void Dispose() => Control(nameof(Dispose)).DisposeReservation(_authorityVersion);
+    public void Dispose() => GetControl(nameof(Dispose)).DisposeReservation(_authorityVersion);
 
     /// <summary>Samples actual permission and control state; available on stale or returned non-default values without reopening authority.</summary>
-    public NativeMemoryReservationStatistics CaptureSnapshot() => Control(nameof(CaptureSnapshot)).CaptureReservation(_authorityVersion);
+    public NativeMemoryReservationStatistics CaptureSnapshot() => GetControl(nameof(CaptureSnapshot)).CaptureReservation(_authorityVersion);
 
     /// <summary>Retries idle consumed terminal cleanup without reopening producer permission or unique authority.</summary>
-    public bool TryCompletePayloadReturn() => Control(nameof(TryCompletePayloadReturn)).TryCompletePayloadReturn();
+    public bool TryCompletePayloadReturn() => GetControl(nameof(TryCompletePayloadReturn)).TryCompletePayloadReturn();
 
-    internal object? ControlForTest => _control;
+    internal object? Control => _control;
 
-    private NativeMemoryReservationControl<T> Control(string operation) => _control
+    private NativeMemoryReservationControl<T> GetControl(string operation) => _control
         ?? throw new NativeAllocationUninitializedException(nameof(NativeMemoryReservation<T>), operation);
 }
 

@@ -15,31 +15,33 @@ public sealed unsafe class BudgetParkedReuseTests
     [InlineData(true)]
     public void ABudgetedBuilderCommitsItsOwnCapacityAfterALargerBlockWasParked(bool depotDisabled)
     {
-        long committed = -1;
-        NativeBuilderControl<byte>.DepotDisabledForTest = depotDisabled;
-        try
+        if (depotDisabled && !NativeBuilderDepotForTest.Disabled)
         {
-            _ = TestThread.Run(() =>
-            {
-                NativeTransfer<byte> parked = NativeTransfer<byte>.Create(1000 * 1024, 1);
-                parked.Dispose();
-                NativeMemoryBudget budget = new(2_000_000);
-                NativeTransfer<byte>? result;
-                using (NativeBuilder<byte> builder = new(budget, 1_000_000))
-                {
-                    builder.Append(42);
-                    result = builder.Complete();
-                }
+            TestChildProcess.RunWithSwitch(
+                NativeBuilderDepotForTest.Switch,
+                typeof(BudgetParkedReuseTests),
+                nameof(ABudgetedBuilderCommitsItsOwnCapacityAfterALargerBlockWasParked),
+                "true");
+            return;
+        }
 
-                committed = budget.CaptureStatistics().CommittedBytes;
-                NativeTransfer<byte> owned = NativeTransfer<byte>.Move(ref result);
-                owned.Dispose();
-            });
-        }
-        finally
+        long committed = -1;
+        _ = TestThread.Run(() =>
         {
-            NativeBuilderControl<byte>.DepotDisabledForTest = false;
-        }
+            NativeTransfer<byte> parked = NativeTransfer<byte>.Create(1000 * 1024, 1);
+            parked.Dispose();
+            NativeMemoryBudget budget = new(2_000_000);
+            NativeTransfer<byte>? result;
+            using (NativeBuilder<byte> builder = new(budget, 1_000_000))
+            {
+                builder.Append(42);
+                result = builder.Complete();
+            }
+
+            committed = budget.CaptureStatistics().CommittedBytes;
+            NativeTransfer<byte> owned = NativeTransfer<byte>.Move(ref result);
+            owned.Dispose();
+        });
 
         Assert.Equal(1_000_000, committed);
     }

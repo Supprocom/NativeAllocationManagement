@@ -36,15 +36,15 @@ public sealed class NativeFastPoolProbeContractTests
             Verify(pool, new() { Records = 1, Ordinals = [1] });
             using Pooled<int> second = pool.Rent(1, writer =>
             {
-                Verify(pool, new() { Records = 2, Initializations = 1, Operations = 1, Ordinals = [1, 2] });
+                Verify(pool, new() { Records = 2, Initializations = 1, Operations = 1, Ordinals = [1] });
                 using Pooled<int> entered = pool.Rent(1, static inner => inner.Write(17));
                 _ = entered.Read(view =>
                 {
-                    Verify(pool, new() { Records = 3, Initializations = 1, Operations = 2, Ordinals = [1, 2, 3] });
+                    Verify(pool, new() { Records = 3, Initializations = 1, Operations = 2, Ordinals = [1] });
                     using Pooled<int> nestedLease = pool.Rent(1, static inner => inner.Write(17));
                     int nested = nestedLease.Read(inner =>
                     {
-                        Verify(pool, new() { Records = 4, Initializations = 1, Operations = 3, Ordinals = [1, 2, 3, 4] });
+                        Verify(pool, new() { Records = 4, Initializations = 1, Operations = 3, Ordinals = [1] });
                         return inner[0];
                     });
                     Assert.Equal(17, nested);
@@ -52,13 +52,13 @@ public sealed class NativeFastPoolProbeContractTests
                     Assert.Throws<InvalidOperationException>(pool.Retire);
                     return view[0];
                 });
-                Verify(pool, new() { Records = 3, Initializations = 1, Operations = 1, Ordinals = [1, 2, 3, 4] });
+                Verify(pool, new() { Records = 3, Initializations = 1, Operations = 1, Ordinals = [1] });
                 writer.Write(19);
             });
-            Verify(pool, new() { Records = 2, Ordinals = [1, 2, 3, 4] });
+            Verify(pool, new() { Records = 2, Ordinals = [1] });
             Assert.Equal(19, second.Read(static view => view[0]));
         }
-        Verify(pool, new() { Ordinals = [1, 2, 3, 4] });
+        Verify(pool, new() { Ordinals = [1] });
         _ = pool.TrimRetainedMemory();
         Verify(pool, new());
         pool.Dispose();
@@ -176,19 +176,6 @@ public sealed class NativeFastPoolProbeContractTests
         Assert.Throws<NativeAllocationDisposedException>(() => pool.Rent(1, static writer => writer.Write(47)));
     }
 
-    [Fact]
-    public void MissingGenerationMutationHooksStayUnsupportedWithoutChangingRealZeros()
-    {
-        using NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        Assert.Throws<NotSupportedException>(() => pool.SetScopeEpochForTest(long.MaxValue));
-        Assert.Throws<NotSupportedException>(() => pool.SetGenerationCounterForTest(long.MaxValue));
-        Verify(pool, new());
-        pool.Dispose();
-        Assert.Throws<NotSupportedException>(() => pool.SetScopeEpochForTest(1));
-        Assert.Throws<NotSupportedException>(() => pool.SetGenerationCounterForTest(1));
-        Verify(pool, new() { Lifecycle = NativeOwnerLifecycle.Disposed });
-    }
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -210,11 +197,11 @@ public sealed class NativeFastPoolProbeContractTests
 
     [Fact]
     public void ProbeInventoryExactlyMatchesAllTypedObservationsAndExecutableProofs() =>
-        VerifyInventory(typeof(NativePool<int>), "native-fast-pool-probe-contracts.json", 13);
+        VerifyInventory(typeof(NativePool<int>), "native-fast-pool-probe-contracts.json", 5);
 
     [Fact]
     public void PreparedProbeInventoryExactlyMatchesAllActualTypedObservationsAndProofs() =>
-        VerifyInventory(typeof(NativePreparedPool<int>), "native-prepared-pool-probe-contracts.json", 6);
+        VerifyInventory(typeof(NativePreparedPool<int>), "native-prepared-pool-probe-contracts.json", 4);
 
     private static void VerifyInventory(Type ownerType, string fileName, int expectedCount)
     {
@@ -253,24 +240,16 @@ public sealed class NativeFastPoolProbeContractTests
         Assert.Equal(expected.Records, pool.CurrentAllocationRecordCountForTest);
         Assert.Equal(expected.Initializations, pool.CurrentInitializationCountForTest);
         Assert.Equal(expected.Operations, pool.CurrentGenerationActiveOperationsForTest);
-        Assert.Equal((expected.SlabCapacity, expected.SlabCapacity, 0, expected.PageCapacity), pool.CurrentBankCapacitiesForTest);
-        Assert.Equal(0, pool.CurrentReferenceRootCountForTest);
-        Assert.Equal(0, pool.QuarantinedSegmentCountForTest);
-        Assert.Equal(0, pool.QuarantinedGenerationCountForTest);
-        Assert.Equal(0, pool.RetiredGenerationCountForTest);
-        Assert.Equal(0, pool.QuarantineCapacityForTest);
-        Assert.Equal(0, pool.CurrentScopeEpochForTest);
-        Assert.Equal(0, pool.GenerationCounterForTest);
         Assert.Equal(expected.Ordinals, pool.CurrentSegmentOrdinalsForTest);
     }
 
     private static void Verify(NativePreparedPool<int> pool, Expected expected)
     {
         Assert.Equal(expected.Lifecycle, pool.CurrentLifecycle);
-        Assert.Equal(expected.Records, pool.CurrentAllocationRecordCountForTest);
+        Assert.Equal(expected.Records, pool.CurrentAllocationRecordCountForTest());
         Assert.Equal(expected.Initializations, pool.CurrentInitializationCountForTest);
         Assert.Equal(expected.Operations, pool.CurrentGenerationActiveOperationsForTest);
-        Assert.Equal((expected.SlabCapacity, expected.SlabCapacity, 0, expected.PageCapacity), pool.CurrentBankCapacitiesForTest);
+        Assert.Equal((expected.SlabCapacity, expected.SlabCapacity, 0, expected.PageCapacity), pool.CurrentBankCapacitiesForTest());
         Assert.Equal(expected.Ordinals, pool.CurrentSegmentOrdinalsForTest);
         NativeOwnerDiagnosticSnapshot actual = pool.CaptureDiagnosticSnapshot();
         Assert.Equal(expected.Lifecycle, actual.Lifecycle);

@@ -1,4 +1,3 @@
-using System.Reflection;
 using Microsoft.CodeAnalysis;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
@@ -45,7 +44,7 @@ public sealed class NativePoolProcessTests
                 using Pooled<int> second = pool.Rent(2, 13);
                 using Pooled<int> third = pool.Rent(2, 17);
                 using Pooled<int> fourth = pool.Rent(2, 19);
-                Assert.True(pool.CurrentBankCapacitiesForTest.Slabs > 4);
+                Assert.True(pool.CurrentBankCapacitiesForTest().Slabs > 4);
                 Assert.Equal(5, pool.CurrentAllocationRecordCountForTest);
                 Assert.Equal(40, pool.GetStatistics().RequestedBytes);
                 Assert.Equal(-1, values.IndexOfAnyExcept(7));
@@ -75,7 +74,7 @@ public sealed class NativePoolProcessTests
             Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
             Assert.Throws<InvalidOperationException>(pool.Dispose);
             Assert.Throws<InvalidOperationException>(pool.Retire);
-            Assert.Equal(NativeAlignedAllocation.GetBackingByteLength(8), pool.TrimRetainedMemory());
+            Assert.Equal((nuint)NativePool<int>.ChunkBytes, pool.TrimRetainedMemory());
             Assert.Equal(8, pool.GetStatistics().RequestedBytes);
             return outer[0] + outer[1];
         });
@@ -88,17 +87,24 @@ public sealed class NativePoolProcessTests
     public void OldTokensCannotBorrowOrReturnThePrivateRental()
     {
         using NativePool<int> pool = new(2, NativeMemoryReturn.Free);
-        using (Pooled<int> old = pool.Rent(2, 5)) { }
+        nint ptr;
+        uint staleGen;
+        using (Pooled<int> old = pool.Rent(2, 5))
+        {
+            ptr = old.PointerForTest();
+            staleGen = old.GenForTest();
+        }
+        uint guessedGen = staleGen + 2;
         Assert.Equal(14, pool.Process(2, 7, 0, (values, _) =>
         {
-            NativeAllocationReturnedException stale = Assert.Throws<NativeAllocationReturnedException>(() => pool.EnterBorrow(pool.SlabForTest(0), 1, "stale"));
+            NativeAllocationReturnedException stale = Assert.Throws<NativeAllocationReturnedException>(() => pool.EnterBorrow(ptr, staleGen, "stale"));
             Assert.Equal(1, stale.ActiveOperationCount);
-            Assert.Throws<NativeAllocationReturnedException>(() => pool.Return(pool.SlabForTest(0), 1, 2));
-            Assert.Throws<NativeAllocationReturnedException>(() => pool.Move(pool.SlabForTest(0), 1));
-            NativeAllocationReturnedException guessed = Assert.Throws<NativeAllocationReturnedException>(() => pool.EnterBorrow(pool.SlabForTest(0), 2, "guessed"));
+            Assert.Throws<NativeAllocationReturnedException>(() => pool.Return(ptr, staleGen, 2));
+            Assert.Throws<NativeAllocationReturnedException>(() => pool.Move(ptr, staleGen, 2));
+            NativeAllocationReturnedException guessed = Assert.Throws<NativeAllocationReturnedException>(() => pool.EnterBorrow(ptr, guessedGen, "guessed"));
             Assert.Equal(1, guessed.ActiveOperationCount);
-            Assert.Throws<NativeAllocationReturnedException>(() => pool.Return(pool.SlabForTest(0), 2, 2));
-            Assert.Throws<NativeAllocationReturnedException>(() => pool.Move(pool.SlabForTest(0), 2));
+            Assert.Throws<NativeAllocationReturnedException>(() => pool.Return(ptr, guessedGen, 2));
+            Assert.Throws<NativeAllocationReturnedException>(() => pool.Move(ptr, guessedGen, 2));
             Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
             return values[0] + values[1];
         }));
@@ -126,22 +132,25 @@ public sealed class NativePoolProcessTests
     public void PrivateScopesDoNotConsumeOrDependOnPublicLeaseTokens()
     {
         using NativePool<int> pool = new(2, NativeMemoryReturn.Free);
-        FieldInfo counter = typeof(NativePool<int>).GetField("_leaseTokenCounter", BindingFlags.NonPublic | BindingFlags.Instance)!;
         Assert.Equal(14, pool.Process(2, 7, 0, static (values, _) => values[0] + values[1]));
         Assert.Throws<OperationCanceledException>(() => pool.Process<int, int>(2, 11, 0,
             static (_, _) => throw new OperationCanceledException()));
-        Assert.Equal(0L, counter.GetValue(pool));
+        Assert.Equal(0u, pool.FirstStandaloneRawGenForTest());
         using (Pooled<int> lease = pool.Rent(2, 13))
         {
-            Assert.Equal(1L, counter.GetValue(pool));
+            Assert.Equal(1u, pool.FirstStandaloneRawGenForTest());
             Assert.Equal(26, lease.Read(static view => view[0] + view[1]));
         }
-        counter.SetValue(pool, long.MaxValue);
+        Assert.Equal(2u, pool.FirstStandaloneRawGenForTest());
+        pool.SetGenFloorForTest(NativePool<int>.RetireGen - 2);
         Assert.Equal(34, pool.Process(2, 17, 0, static (values, _) => values[0] + values[1]));
-        Assert.Equal(long.MaxValue, counter.GetValue(pool));
-        NativeOwnerStatistics before = pool.GetStatistics();
-        Assert.Throws<InvalidOperationException>(() => pool.Rent(2, 19));
-        Assert.Equal(before, pool.GetStatistics());
+        Assert.Equal(NativePool<int>.RetireGen - 2, pool.FirstStandaloneRawGenForTest());
+        Pooled<int> finalLease = pool.Rent(2, 19);
+        bool moveRefused = false;
+        try { _ = Pooled<int>.Move(ref finalLease); }
+        catch (InvalidOperationException) { moveRefused = true; }
+        Assert.True(moveRefused);
+        finalLease.Dispose();
     }
 
     [Fact]

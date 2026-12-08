@@ -99,7 +99,7 @@ public sealed class NativeGeneratedOwnershipModelTests(ITestOutputHelper output)
         NativeMemoryBudget budget = new(4096);
         Assert.True(budget.TryReserve<int>(1024, out NativeMemoryReservation<int>? permission, out _));
         NativeTransfer<int>? unique = NativeMemoryReservation<int>.Activate(ref permission, writer => writer.Fill(value));
-        WeakReference control = new(unique.Value.ControlForTest!);
+        WeakReference control = new(unique.Value.ControlForTest()!);
         NativeShared<int> owner = NativeShared<int>.Create(ref unique, new(4, 2));
         Assert.True(owner.TryDowngrade(out NativeWeak<int> weak, out _));
         owner.Dispose();

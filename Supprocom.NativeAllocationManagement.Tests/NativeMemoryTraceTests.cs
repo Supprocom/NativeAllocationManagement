@@ -283,12 +283,13 @@ public sealed class NativeMemoryTraceTests
     public void FastPoolMetadataCapacitiesDoNotPretendToBeUsageCounts()
     {
         using NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        var before = pool.CurrentBankCapacitiesForTest;
-        Assert.True(before.Slabs > 0);
-        Assert.Equal(before.Slabs, before.AvailableSlabs);
+        var before = pool.CurrentBankCapacitiesForTest();
+        Assert.Equal((0, 0, 0, 0), before);
         Assert.Equal(0, pool.GetStatistics().SegmentCount);
         using Pooled<int> lease = pool.Rent(1, static writer => writer.Write(42));
-        Assert.Equal(before, pool.CurrentBankCapacitiesForTest);
+        var after = pool.CurrentBankCapacitiesForTest();
+        Assert.True(after.Slabs > 1);
+        Assert.Equal(after.Slabs, after.AvailableSlabs);
         Assert.Equal(1, pool.GetStatistics().SegmentCount);
     }
 

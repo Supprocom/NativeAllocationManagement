@@ -138,13 +138,16 @@ internal sealed unsafe partial class NativeArenaKernel
             return false;
         }
 
-        if (scoped)
+        if (NativeMemoryAccounting.DetailedCounters)
         {
-            _preparedPeakScopedUsedBytes = Math.Max(_preparedPeakScopedUsedBytes, checked((long)lane.UsedBytes));
-        }
-        else
-        {
-            _preparedPeakOrdinaryUsedBytes = Math.Max(_preparedPeakOrdinaryUsedBytes, checked((long)lane.UsedBytes));
+            if (scoped)
+            {
+                _preparedPeakScopedUsedBytes = Math.Max(_preparedPeakScopedUsedBytes, checked((long)lane.UsedBytes));
+            }
+            else
+            {
+                _preparedPeakOrdinaryUsedBytes = Math.Max(_preparedPeakOrdinaryUsedBytes, checked((long)lane.UsedBytes));
+            }
         }
 
         return true;
@@ -173,8 +176,14 @@ internal sealed unsafe partial class NativeArenaKernel
         return true;
     }
 
-    private void IncrementPreparedHistory(ref long counter) =>
-        NativeOwnerHistory.Increment(ref counter, ref _historyOverflowed);
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private void IncrementPreparedHistory(ref long counter)
+    {
+        if (NativeMemoryAccounting.DetailedCounters)
+        {
+            NativeOwnerHistory.Increment(ref counter, ref _historyOverflowed);
+        }
+    }
 
     private void EnsurePrepared()
     {
