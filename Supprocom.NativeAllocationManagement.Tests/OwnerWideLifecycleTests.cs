@@ -77,36 +77,57 @@ public sealed class OwnerWideLifecycleTests
     public async Task ArenaGarbageCollectorReturnDetachesRetiredGenerationsAndNeverReusesTheirSegments()
     {
         NativeMemoryTestHooks.Reset();
-        NativeConcurrentArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        NativeMemoryBudget budget = new(1L << 30);
+        NativeConcurrentArena arena = new(budget, preAllocateBytes: 0, returnMemoryOnDispose: NativeMemoryReturn.Free, doNotLeaseOnDeclaration: false);
         BusyGenerationSet busy = StartBusyArenaGenerations(arena, 2);
 
         try
         {
             WaitForEntry(busy);
-            long freeBeforeDrain = 0;
+            long freeBeforeDrain;
             {
                 ConcurrentArenaLease<int> current = arena.Scratch<int>(1, static writer => writer.Fill(default!));
                 current.Access(__namIndexedView => __namIndexedView[0] = 8);
+                long budgetFreeBeforeReturn = budget.CaptureStatistics().FreeCount;
                 long freeBeforeReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
 
                 arena.ReturnMemoryToGarbageCollector();
                 Assert.Equal(NativeOwnerLifecycle.Returned, arena.CurrentLifecycle);
-                Assert.Equal(freeBeforeReturn, NativeMemoryTestHooks.Snapshot().FreeCount);
+                Assert.Equal(0, arena.RetiredGenerationCountForTest);
+                Assert.Equal(budgetFreeBeforeReturn, budget.CaptureStatistics().FreeCount);
+                Assert.True(NativeMemoryTestHooks.Snapshot().FreeCount >= freeBeforeReturn);
                 arena.LeaseFromMemory();
                 ConcurrentArenaLease<int> fresh = arena.Scratch<int>(1, static writer => writer.Fill(default!));
                 Assert.Equal([4L], arena.CurrentSegmentOrdinalsForTest);
+                Assert.Equal(4, budget.CaptureStatistics().AllocationCount);
                 Assert.Equal(0, fresh.Read(__namIndexedView => __namIndexedView[0]));
+                long budgetFreeBeforeStrictReturn = budget.CaptureStatistics().FreeCount;
                 long freeBeforeStrictReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
                 arena.ReturnMemoryToNativeMemory();
                 Assert.Equal(NativeOwnerLifecycle.Returned, arena.CurrentLifecycle);
+                long budgetFreeAfterStrictReturn = budget.CaptureStatistics().FreeCount;
                 long freeAfterStrictReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
+                Assert.True(budgetFreeAfterStrictReturn > budgetFreeBeforeStrictReturn);
                 Assert.True(freeAfterStrictReturn > freeBeforeStrictReturn);
                 freeBeforeDrain = freeAfterStrictReturn;
+
+                // While the two busy workers are still inside Access, their detached generations remain pinned by operation tokens.
+                NativeMemoryBudgetStatistics whileBusy = budget.CaptureStatistics();
+                Assert.True(whileBusy.ActiveAllocationCount >= 2);
+                Assert.True(whileBusy.FreeCount <= 2);
             }
             await ReleaseBusyAsync(busy, [1, 0]);
-            Assert.Equal(freeBeforeDrain, NativeMemoryTestHooks.Snapshot().FreeCount);
+            // Process-wide FreeCount: another ended thread's state can be released while awaiting (only raising FreeCount);
+            // the arena's dedicated budget counts stay bounded to its 4 segments and settle to exact 4/4 after finalization.
+            Assert.True(NativeMemoryTestHooks.Snapshot().FreeCount >= freeBeforeDrain);
+            Assert.True(budget.CaptureStatistics().FreeCount <= 4);
             arena.Dispose();
-            ForceFinalizationUntilDetachedStorageIsGone();
+            ForceFinalizationUntilDetachedStorageIsGone(budget);
+            NativeMemoryBudgetStatistics ended = budget.CaptureStatistics();
+            Assert.Equal(4, ended.AllocationCount);
+            Assert.Equal(4, ended.FreeCount);
+            Assert.Equal(0, ended.CommittedBytes);
+            Assert.Equal(0, ended.ActiveAllocationCount);
             Assert.Equal(0, NativeMemoryTestHooks.Snapshot().DetachedNativeBytes);
         }
         finally
@@ -442,10 +463,12 @@ public sealed class OwnerWideLifecycleTests
         }
     }
 
-    private static void ForceFinalizationUntilDetachedStorageIsGone()
+    private static void ForceFinalizationUntilDetachedStorageIsGone(NativeMemoryBudget? budget = null)
     {
         for (int attempt = 0;
-            attempt < 20 && NativeMemoryTestHooks.Snapshot().DetachedNativeBytes != 0;
+            attempt < 20
+            && (NativeMemoryTestHooks.Snapshot().DetachedNativeBytes != 0
+                || (budget is not null && budget.CaptureStatistics().ActiveAllocationCount != 0));
             attempt++)
         {
             GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);

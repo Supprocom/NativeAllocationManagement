@@ -258,7 +258,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal bool ContainsNativeOwnership(IOperation operation)
         {
             return operation.DescendantsAndSelf().Any(candidate =>
-                IsTrackedType(candidate.Type));
+                IsTrackedType(candidate.Type)
+                || (candidate is IPatternOperation pattern
+                    && (IsTrackedType(pattern.NarrowedType) || IsTrackedType(pattern.InputType))));
         }
 
         internal bool HasTrackedParameters(ISymbol? symbol)
@@ -421,6 +423,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         // Flow captures that hold the hidden copy of a "using (lease)" resource, so the Dispose in the lowered finally
         // reaches the lease the name still refers to.
         private readonly Dictionary<CaptureId, ISymbol> _usingCaptures = [];
+        private readonly Dictionary<CaptureId, IOperation> _flowCaptureOperations = [];
+        private readonly HashSet<ISymbol> _visitedPatternLocals = new(SymbolEqualityComparer.Default);
         private readonly List<FlowSnapshot> _exitSnapshots = [];
         private readonly HashSet<string> _reported = new(StringComparer.Ordinal);
         private readonly HashSet<ISymbol> _reportedScopedCompletions = new(SymbolEqualityComparer.Default);
@@ -480,23 +484,27 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             if (operationBlock is IMethodBodyOperation methodBody)
             {
                 AnalyzeControlFlowGraph(ControlFlowGraph.Create(methodBody, _context.CancellationToken));
+                ReportLoweredPatternDesignations(operationBlock.Syntax);
                 return;
             }
 
             if (operationBlock.Parent is IMethodBodyOperation parentMethodBody)
             {
                 AnalyzeControlFlowGraph(ControlFlowGraph.Create(parentMethodBody, _context.CancellationToken));
+                ReportLoweredPatternDesignations(operationBlock.Syntax);
                 return;
             }
 
             if (operationBlock is IBlockOperation block && block.Parent is null)
             {
                 AnalyzeControlFlowGraph(ControlFlowGraph.Create(block, _context.CancellationToken));
+                ReportLoweredPatternDesignations(operationBlock.Syntax);
                 return;
             }
 
             _cfgMode = false;
             Visit(operationBlock);
+            ReportLoweredPatternDesignations(operationBlock.Syntax);
             _exitSnapshots.Add(CaptureSnapshot());
         }
 
@@ -2407,24 +2415,26 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         public override void VisitFlowCapture(IFlowCaptureOperation operation)
         {
-            // The lowered form of "using (lease)" and of a switch over a lease: a hidden copy that the lowered finally
-            // or the arm patterns refer to, so the capture is mapped back to the lease the name still refers to.
+            // The lowered form of "using (lease)" and of a switch over a lease/owner/transfer: a hidden copy that the lowered
+            // finally or the arm patterns refer to, so the capture is mapped back to the original value.
             IOperation? value = Unwrap(operation.Value);
-            if (value is not null
-                && IsHandleType(value.Type)
-                && GetHandle(value) is HandleState handle)
+            if (value is not null)
             {
-                SyntaxNode? parent = value.Syntax.Parent;
-                if (parent is UsingStatementSyntax statement && statement.Expression == value.Syntax)
+                _flowCaptureOperations[operation.Id] = value;
+                if (IsHandleType(value.Type) && GetHandle(value) is HandleState handle)
                 {
-                    ReportUsingCopy(handle, value.Syntax);
-                }
+                    SyntaxNode? parent = value.Syntax.Parent;
+                    if (parent is UsingStatementSyntax statement && statement.Expression == value.Syntax)
+                    {
+                        ReportUsingCopy(handle, value.Syntax);
+                    }
 
-                if (handle.Symbol is not null
-                    && (parent is UsingStatementSyntax
-                        || parent is SwitchStatementSyntax or SwitchExpressionSyntax))
-                {
-                    _usingCaptures[operation.Id] = handle.Symbol;
+                    if (handle.Symbol is not null
+                        && (parent is UsingStatementSyntax
+                            || parent is SwitchStatementSyntax or SwitchExpressionSyntax))
+                    {
+                        _usingCaptures[operation.Id] = handle.Symbol;
+                    }
                 }
             }
 
@@ -2455,29 +2465,199 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             Report(NativeAllocationDiagnosticDescriptors.HandleUsingCopy, syntax, handle.DisplayName);
 
         // A pattern variable ("is var x", "is { } x", "{ Lease: var x }", switch arms and case clauses) is a second
-        // owner-shaped name. A positional or list pattern has no operation for its input: the variable is reported by type.
+        // owner-shaped name across handles, transfers, builders, workspaces, and owners.
         private void ReportPatternCopy(IPatternOperation pattern, ISymbol? declared)
         {
-            if (declared is not ILocalSymbol local || !IsHandleType(local.Type))
+            if (declared is not ILocalSymbol local)
             {
                 return;
             }
 
-            // An input that is not a tracked handle (a lowered capture of a Deconstruct out-value, a metadata member)
-            // still leaves a handle-typed variable: it is reported by the source text or the type.
-            if (Unwrap(PatternInput(pattern)) is { } input && GetHandle(input) is HandleState handle)
+            bool isHandle = IsHandleType(local.Type);
+            bool isTransfer = !isHandle && IsNativeTransfer(local.Type);
+            bool isBuilder = !isHandle && !isTransfer && IsNativeBuilder(local.Type);
+            bool isWorkspace = !isHandle && !isTransfer && !isBuilder && IsNativeWorkspace(local.Type);
+            bool isOwner = !isHandle && !isTransfer && !isBuilder && !isWorkspace && IsOwnerType(local.Type);
+            if (!isHandle && !isTransfer && !isBuilder && !isWorkspace && !isOwner)
             {
-                ReportHandleTransfer(handle, new Target(local, pattern.Syntax));
                 return;
             }
 
+            if (!_suppressDiagnostics)
+            {
+                _visitedPatternLocals.Add(local);
+            }
+
+            IOperation? input = ResolvePatternInput(pattern);
+            Target target = new(local, pattern.Syntax);
+
+            if (isHandle)
+            {
+                // An input that is not a tracked handle (a lowered capture of a Deconstruct out-value, a metadata member)
+                // still leaves a handle-typed variable: it is reported by the source text or the type.
+                if (input is not null && GetHandle(input) is HandleState handle)
+                {
+                    ReportHandleTransfer(handle, target);
+                    _handles[local] = new HandleState(local, handle.Owner, handle.Generation, isUsing: false, pattern.Syntax)
+                    {
+                        GenerationRelation = handle.GenerationRelation,
+                        IsBorrowed = true,
+                    };
+                    return;
+                }
+
+                Report(NativeAllocationDiagnosticDescriptors.HandleAlias, pattern.Syntax, TopPatternInputText(pattern, local), local.Name);
+                OwnerState dummyOwner = new(symbol: null, local.Type, IsNativeLocal(local.Type), isArena: false, isUsing: false, isField: false, requiresDeterministicReturn: false, pattern.Syntax);
+                _handles[local] = new HandleState(local, dummyOwner, 0, isUsing: false, pattern.Syntax) { IsBorrowed = true };
+                return;
+            }
+
+            if (isTransfer)
+            {
+                if (input is not null)
+                {
+                    ProcessTransferAssignment(target, input);
+                    return;
+                }
+
+                Report(NativeAllocationDiagnosticDescriptors.TransferAlias, pattern.Syntax, TopPatternInputText(pattern, local), local.Name);
+                _transfers[local] = TransferState.CreateExternal(local, pattern.Syntax);
+                return;
+            }
+
+            if (isBuilder)
+            {
+                if (input is not null)
+                {
+                    ProcessBuilderAssignment(target, input);
+                    return;
+                }
+
+                ReportUnknownBuilderCopy(pattern.Syntax, local.Name);
+                _transfers[local] = TransferState.CreateExternalBuilder(local, pattern.Syntax);
+                return;
+            }
+
+            if (isWorkspace)
+            {
+                if (input is not null)
+                {
+                    ProcessWorkspaceAssignment(target, input);
+                    return;
+                }
+
+                ReportUnknownWorkspaceCopy(pattern.Syntax, local.Name);
+                return;
+            }
+
+            if (input is not null && TryRegisterSharedPoolLocal(target, input))
+            {
+                return;
+            }
+
+            if (input is not null && GetOwner(input) is OwnerState owner)
+            {
+                if (!SymbolEqualityComparer.Default.Equals(owner.Symbol, local))
+                {
+                    ReportOwnerTransfer(owner, target);
+                }
+
+                return;
+            }
+
+            Report(NativeAllocationDiagnosticDescriptors.OwnerAlias, pattern.Syntax, TopPatternInputText(pattern, local), local.Name);
+        }
+
+        private IOperation? ResolvePatternInput(IPatternOperation pattern)
+        {
+            IOperation? input = Unwrap(PatternInput(pattern));
+            while (input is IFlowCaptureReferenceOperation capture
+                && _flowCaptureOperations.TryGetValue(capture.Id, out IOperation? captured))
+            {
+                input = Unwrap(captured);
+            }
+
+            return input;
+        }
+
+        private static string TopPatternInputText(IPatternOperation pattern, ILocalSymbol local)
+        {
             IOperation top = pattern;
             while (top.Parent is IPatternOperation or IPropertySubpatternOperation)
             {
                 top = top.Parent;
             }
 
-            Report(NativeAllocationDiagnosticDescriptors.HandleAlias, pattern.Syntax, PatternInput((IPatternOperation)top)?.Syntax.ToString() ?? local.Type.Name, local.Name);
+            return (top is IPatternOperation topPattern ? PatternInput(topPattern)?.Syntax.ToString() : null) ?? local.Type.Name;
+        }
+
+        private static bool IsPatternVariableDesignation(SingleVariableDesignationSyntax designation) =>
+            designation.Ancestors().Any(static node => node is PatternSyntax);
+
+        private static string FindPatternInputSyntaxText(SyntaxNode designation, ITypeSymbol fallbackType)
+        {
+            for (SyntaxNode? node = designation; node is not null; node = node.Parent)
+            {
+                ExpressionSyntax? input = node switch
+                {
+                    IsPatternExpressionSyntax test => test.Expression,
+                    SwitchExpressionSyntax arms => arms.GoverningExpression,
+                    SwitchStatementSyntax statement => statement.Expression,
+                    _ => null,
+                };
+                if (input is not null)
+                {
+                    return input.ToString();
+                }
+            }
+
+            return fallbackType.Name;
+        }
+
+        private void ReportLoweredPatternDesignations(SyntaxNode rootSyntax)
+        {
+            IEnumerable<SingleVariableDesignationSyntax> designations = rootSyntax
+                .DescendantNodes(descendIntoChildren: static node =>
+                    node is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax)
+                .OfType<SingleVariableDesignationSyntax>()
+                .Where(IsPatternVariableDesignation);
+
+            SemanticModel? model = null;
+            foreach (SingleVariableDesignationSyntax designation in designations)
+            {
+                model ??= _context.Compilation.GetSemanticModel(rootSyntax.SyntaxTree);
+                if (model.GetDeclaredSymbol(designation, _context.CancellationToken) is not ILocalSymbol local
+                    || _visitedPatternLocals.Contains(local)
+                    || _handles.ContainsKey(local)
+                    || _transfers.ContainsKey(local)
+                    || _owners.ContainsKey(local))
+                {
+                    continue;
+                }
+
+                DiagnosticDescriptor? descriptor = IsHandleType(local.Type)
+                    ? NativeAllocationDiagnosticDescriptors.HandleAlias
+                    : IsNativeTransfer(local.Type)
+                        ? NativeAllocationDiagnosticDescriptors.TransferAlias
+                        : IsNativeBuilder(local.Type)
+                            ? NativeAllocationDiagnosticDescriptors.BuilderAlias
+                            : IsNativeWorkspace(local.Type)
+                                ? NativeAllocationDiagnosticDescriptors.WorkspaceAlias
+                                : IsOwnerType(local.Type)
+                                    ? NativeAllocationDiagnosticDescriptors.OwnerAlias
+                                    : null;
+                if (descriptor is null)
+                {
+                    continue;
+                }
+
+                _visitedPatternLocals.Add(local);
+                Report(
+                    descriptor,
+                    designation,
+                    FindPatternInputSyntaxText(designation, local.Type),
+                    designation.Identifier.ValueText);
+            }
         }
 
         private static IOperation? PatternInput(IPatternOperation pattern) => pattern.Parent switch
@@ -6234,6 +6414,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     : owner.GenerationRelation;
                 owner.Generation++;
                 owner.ScopedPending = false;
+                owner.ScopedPendingAmbiguous = false;
+                owner.ScopedPendingPreparedOnly = false;
                 foreach (HandleState handle in _handles.Values)
                 {
                     if (ReferenceEquals(handle.Owner, owner) && !handle.Returned)
@@ -6366,6 +6548,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 owner.Unleased = false;
                 owner.Returned = true;
                 owner.ScopedPending = false;
+                owner.ScopedPendingAmbiguous = false;
+                owner.ScopedPendingPreparedOnly = false;
                 foreach (HandleState handle in _handles.Values)
                 {
                     if (ReferenceEquals(handle.Owner, owner))
@@ -6932,25 +7116,23 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 _handles[symbol] = handle;
             }
 
-            // A positional pattern variable ("is (var alias, _)") has no pattern or Deconstruct operation after lowering: its
-            // first read finds the copy here. It is reported once and does not own, so it adds no NAM1003.
+            // A positional or var-deconstruct pattern variable ("is (var alias, _)", "is var (alias, _)") has no pattern or
+            // Deconstruct operation after lowering: its first read finds the copy here. It is reported once and does not own.
             if (symbol is ILocalSymbol { DeclaringSyntaxReferences.Length: 1 } local
-                && local.DeclaringSyntaxReferences[0].GetSyntax(_context.CancellationToken) is SingleVariableDesignationSyntax { Parent.Parent: SubpatternSyntax { Parent: PositionalPatternClauseSyntax } } designation)
+                && local.DeclaringSyntaxReferences[0].GetSyntax(_context.CancellationToken) is SingleVariableDesignationSyntax designation
+                && IsPatternVariableDesignation(designation))
             {
                 handle.IsBorrowed = true;
-                ExpressionSyntax? input = null;
-                for (SyntaxNode? node = designation; input is null && node is not null; node = node.Parent)
+                if (!_suppressDiagnostics)
                 {
-                    input = node switch
-                    {
-                        IsPatternExpressionSyntax test => test.Expression,
-                        SwitchExpressionSyntax arms => arms.GoverningExpression,
-                        SwitchStatementSyntax statement => statement.Expression,
-                        _ => null
-                    };
+                    _visitedPatternLocals.Add(local);
                 }
 
-                Report(NativeAllocationDiagnosticDescriptors.HandleAlias, designation, input?.ToString() ?? operation.Type!.Name, designation.Identifier.ValueText);
+                Report(
+                    NativeAllocationDiagnosticDescriptors.HandleAlias,
+                    designation,
+                    FindPatternInputSyntaxText(designation, operation.Type!),
+                    designation.Identifier.ValueText);
             }
 
             return handle;
