@@ -90,6 +90,21 @@ internal static class Program
             return ContainerCacheBenchmark.RunWorker(args);
         }
 
+        if (args.Length != 0 && string.Equals(args[0], "--shared-ring-bench", StringComparison.Ordinal))
+        {
+            return SharedRingBenchmark.Run(args);
+        }
+
+        if (args.Length != 0 && string.Equals(args[0], "--shared-ring-child", StringComparison.Ordinal))
+        {
+            return SharedRingBenchmark.RunChildProcess(args);
+        }
+
+        if (args.Length != 0 && string.Equals(args[0], "--shared-ring-test-peer", StringComparison.Ordinal))
+        {
+            return SharedRingBenchmark.RunTestPeer(args);
+        }
+
         if (args is ["--stress-pool", string poolThreads, string poolSeconds, string poolScenario])
         {
             return PoolStress.Run(int.Parse(poolThreads, CultureInfo.InvariantCulture), int.Parse(poolSeconds, CultureInfo.InvariantCulture), poolScenario);

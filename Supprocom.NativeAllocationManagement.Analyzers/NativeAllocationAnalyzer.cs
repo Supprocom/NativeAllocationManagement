@@ -132,6 +132,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 Namespace + "NativeMap`2");
             NativeMapUtf8Ext = runtimeAssembly.GetTypeByMetadataName(
                 Namespace + "NativeMapUtf8Extensions");
+            SharedRing = runtimeAssembly.GetTypeByMetadataName(
+                Namespace + "NativeSharedRing");
             Local = runtimeAssembly.GetTypeByMetadataName(
                 Namespace + "Local`1");
             ArenaLease = runtimeAssembly.GetTypeByMetadataName(
@@ -195,6 +197,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal INamedTypeSymbol? NativeMap { get; }
 
         internal INamedTypeSymbol? NativeMapUtf8Ext { get; }
+
+        internal INamedTypeSymbol? SharedRing { get; }
 
         internal INamedTypeSymbol? Local { get; }
 
@@ -322,7 +326,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 || Is(type, ConcurrentArena)
                 || Is(type, MappedFile)
                 || Is(type, Utf8Table)
-                || Is(type, NativeMap);
+                || Is(type, NativeMap)
+                || Is(type, SharedRing);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2489,10 +2494,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             _context.CancellationToken.ThrowIfCancellationRequested();
             if (operation.TargetMethod.IsStatic
-                && operation.TargetMethod.Name is "OpenRead" or "OpenReadWrite"
-                && NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.MappedFile))
+                && ((operation.TargetMethod.Name is "OpenRead" or "OpenReadWrite"
+                        && NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.MappedFile))
+                    || (operation.TargetMethod.Name is "Create" or "Open"
+                        && NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.SharedRing))))
             {
-                // The mapped file is an owner created by a factory instead of a constructor.
+                // The mapped file or shared ring is an owner created by a factory instead of a constructor.
                 RegisterOwner(operation);
                 base.VisitInvocation(operation);
                 return;
@@ -2968,9 +2975,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             if ((NativeSymbols.Is(operation.Instance?.Type, _symbols.Utf8Table)
-                    || NativeSymbols.Is(operation.Instance?.Type, _symbols.NativeMap))
+                    || NativeSymbols.Is(operation.Instance?.Type, _symbols.NativeMap)
+                    || NativeSymbols.Is(operation.Instance?.Type, _symbols.SharedRing))
                 && !string.Equals(operation.Property.Name, "Id", StringComparison.Ordinal)
                 && !string.Equals(operation.Property.Name, "IsDisposed", StringComparison.Ordinal)
+                && !string.Equals(operation.Property.Name, "Name", StringComparison.Ordinal)
+                && !string.Equals(operation.Property.Name, "IsProducer", StringComparison.Ordinal)
                 && GetOwner(Unwrap(operation.Instance)) is OwnerState utf8Owner)
             {
                 CheckOwnerActive(utf8Owner, operation.Syntax, operation.Property.IsIndexer ? "this[]" : operation.Property.Name);
@@ -5705,7 +5715,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             bool isUsing = isRegion
                 ? IsDirectRegionUsingSyntax(operation.Syntax, target.Symbol)
                 : IsUsingSyntax(operation.Syntax, target.Symbol);
-            bool requiresDeterministicReturn = IsNativeArena(operation.Type) || (creation is not null && RequiresDeterministicReturn(creation));
+            bool requiresDeterministicReturn = IsNativeArena(operation.Type)
+                || NativeSymbols.Is(operation.Type, _symbols.SharedRing)
+                || (creation is not null && RequiresDeterministicReturn(creation));
             TextSpan? regionScope = isRegion && isUsing ? GetUsingScope(operation.Syntax, target.Symbol) : null;
 
             if (target.Symbol is null)
@@ -6114,6 +6126,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 || (NativeSymbols.Is(owner.Type, _symbols.NativeMap)
                     && name is "TryGetValue" or "ContainsKey" or "Add" or "TryAdd" or "GetValueRef" or "GetValueRefOrAddDefault"
                         or "AccessValue" or "Remove" or "Clear" or "EnsureCapacity" or "GetEnumerator")
+                || (NativeSymbols.Is(owner.Type, _symbols.SharedRing)
+                    && name is "Write" or "TryWrite" or "TryRead" or "Heartbeat" or "IsPeerCrashed" or "ResetAfterPeerCrash")
                 || AcquisitionName(name) is "Rent" or "TryRent" or "TryScratch" or "TryScratchScoped" or "Lease" or "Scratch" or "LeaseScoped" or "ScratchScoped"
                 || (string.Equals(name, "Process", StringComparison.Ordinal) && NativeSymbols.Is(owner.Type, _symbols.Pool)))
             {
@@ -7752,7 +7766,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (string.Equals(containing.ContainingNamespace?.ToDisplayString(), "Supprocom.NativeAllocationManagement", StringComparison.Ordinal))
             {
-                if (containing.MetadataName is "NativeText" or "NativeList`1" or "INativeObject`1" or "NativeMap`2" or "NativeMapUtf8Extensions")
+                if (containing.MetadataName is "NativeText" or "NativeList`1" or "INativeObject`1" or "NativeMap`2" or "NativeMapUtf8Extensions" or "NativeSharedRing")
                 {
                     return true;
                 }
@@ -8248,8 +8262,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         }
 
         private bool IsMappedFileFactory(IOperation operation) =>
-            Unwrap(operation) is IInvocationOperation { TargetMethod: { IsStatic: true, Name: "OpenRead" or "OpenReadWrite" } method }
-            && NativeSymbols.Is(method.ContainingType, _symbols.MappedFile);
+            Unwrap(operation) is IInvocationOperation { TargetMethod: { IsStatic: true } method }
+            && ((method.Name is "OpenRead" or "OpenReadWrite" && NativeSymbols.Is(method.ContainingType, _symbols.MappedFile))
+                || (method.Name is "Create" or "Open" && NativeSymbols.Is(method.ContainingType, _symbols.SharedRing)));
 
         private bool IsHandleCreatingInvocation(IOperation operation)
         {
@@ -8499,7 +8514,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 || NativeSymbols.Is(type, _symbols.ConcurrentPool)
                 || NativeSymbols.Is(type, _symbols.MappedFile)
                 || NativeSymbols.Is(type, _symbols.Utf8Table)
-                || NativeSymbols.Is(type, _symbols.NativeMap);
+                || NativeSymbols.Is(type, _symbols.NativeMap)
+                || NativeSymbols.Is(type, _symbols.SharedRing);
         }
 
         private bool IsNativeRegion(ITypeSymbol? type)
