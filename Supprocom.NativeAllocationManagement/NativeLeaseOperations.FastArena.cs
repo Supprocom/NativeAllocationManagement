@@ -53,35 +53,6 @@ public static partial class NativeLeaseOperations
         }
     }
 
-    /// <summary>Runs one same-owner fast-arena callback after validating all 4 ranges.</summary>
-    public static void Access<TFirst, TSecond, TThird, TFourth>(
-        scoped ArenaLease<TFirst> first,
-        scoped ArenaLease<TSecond> second,
-        scoped ArenaLease<TThird> third,
-        scoped ArenaLease<TFourth> fourth,
-        NativeLeaseQuadrupleAction<TFirst, TSecond, TThird, TFourth> action)
-        where TFirst : unmanaged
-        where TSecond : unmanaged
-        where TThird : unmanaged
-        where TFourth : unmanaged
-    {
-        ArgumentNullException.ThrowIfNull(action);
-        NativeArenaKernel kernel = first.KernelForComposite;
-        kernel.BeginCompositeBorrow();
-        try
-        {
-            NativeLeaseView<TFirst> firstView = first.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TSecond> secondView = second.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TThird> thirdView = third.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TFourth> fourthView = fourth.GetViewForComposite(kernel, nameof(Access));
-            action(firstView, secondView, thirdView, fourthView);
-        }
-        finally
-        {
-            kernel.ExitBorrow();
-        }
-    }
-
     /// <summary>Runs one same-owner fast-arena callback after validating all 5 ranges.</summary>
     public static void Access<TFirst, TSecond, TThird, TFourth, TFifth>(
         scoped ArenaLease<TFirst> first,
@@ -107,85 +78,6 @@ public static partial class NativeLeaseOperations
             NativeLeaseView<TFourth> fourthView = fourth.GetViewForComposite(kernel, nameof(Access));
             NativeLeaseView<TFifth> fifthView = fifth.GetViewForComposite(kernel, nameof(Access));
             action(firstView, secondView, thirdView, fourthView, fifthView);
-        }
-        finally
-        {
-            kernel.ExitBorrow();
-        }
-    }
-
-    /// <summary>Runs one same-owner fast-arena callback after validating all 7 ranges.</summary>
-    public static void Access<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh>(
-        scoped ArenaLease<TFirst> first,
-        scoped ArenaLease<TSecond> second,
-        scoped ArenaLease<TThird> third,
-        scoped ArenaLease<TFourth> fourth,
-        scoped ArenaLease<TFifth> fifth,
-        scoped ArenaLease<TSixth> sixth,
-        scoped ArenaLease<TSeventh> seventh,
-        NativeLeaseSeptupleAction<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh> action)
-        where TFirst : unmanaged
-        where TSecond : unmanaged
-        where TThird : unmanaged
-        where TFourth : unmanaged
-        where TFifth : unmanaged
-        where TSixth : unmanaged
-        where TSeventh : unmanaged
-    {
-        ArgumentNullException.ThrowIfNull(action);
-        NativeArenaKernel kernel = first.KernelForComposite;
-        kernel.BeginCompositeBorrow();
-        try
-        {
-            NativeLeaseView<TFirst> firstView = first.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TSecond> secondView = second.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TThird> thirdView = third.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TFourth> fourthView = fourth.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TFifth> fifthView = fifth.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TSixth> sixthView = sixth.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TSeventh> seventhView = seventh.GetViewForComposite(kernel, nameof(Access));
-            action(firstView, secondView, thirdView, fourthView, fifthView, sixthView, seventhView);
-        }
-        finally
-        {
-            kernel.ExitBorrow();
-        }
-    }
-
-    /// <summary>Runs one same-owner fast-arena callback after validating all 8 ranges.</summary>
-    public static void Access<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TEighth>(
-        scoped ArenaLease<TFirst> first,
-        scoped ArenaLease<TSecond> second,
-        scoped ArenaLease<TThird> third,
-        scoped ArenaLease<TFourth> fourth,
-        scoped ArenaLease<TFifth> fifth,
-        scoped ArenaLease<TSixth> sixth,
-        scoped ArenaLease<TSeventh> seventh,
-        scoped ArenaLease<TEighth> eighth,
-        NativeLeaseOctupleAction<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TEighth> action)
-        where TFirst : unmanaged
-        where TSecond : unmanaged
-        where TThird : unmanaged
-        where TFourth : unmanaged
-        where TFifth : unmanaged
-        where TSixth : unmanaged
-        where TSeventh : unmanaged
-        where TEighth : unmanaged
-    {
-        ArgumentNullException.ThrowIfNull(action);
-        NativeArenaKernel kernel = first.KernelForComposite;
-        kernel.BeginCompositeBorrow();
-        try
-        {
-            NativeLeaseView<TFirst> firstView = first.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TSecond> secondView = second.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TThird> thirdView = third.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TFourth> fourthView = fourth.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TFifth> fifthView = fifth.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TSixth> sixthView = sixth.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TSeventh> seventhView = seventh.GetViewForComposite(kernel, nameof(Access));
-            NativeLeaseView<TEighth> eighthView = eighth.GetViewForComposite(kernel, nameof(Access));
-            action(firstView, secondView, thirdView, fourthView, fifthView, sixthView, seventhView, eighthView);
         }
         finally
         {

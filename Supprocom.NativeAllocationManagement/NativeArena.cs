@@ -112,11 +112,6 @@ public sealed class NativeArena : IDisposable
     // The kernel serving this arena's lifetime, for lease operations.
     internal NativeArenaKernel KernelFor(string operation) => Kernel(operation);
 
-    // Compatibility probe retains the per-owner instance shape.
-#pragma warning disable CA1822
-    internal int CurrentAllocationRecordCountForTest => 0;
-#pragma warning restore CA1822
-
     /// <summary>Initializes one generation-bound bump range.</summary>
     public ArenaLease<T> Scratch<T>(
         int length,

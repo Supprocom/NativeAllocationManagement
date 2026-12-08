@@ -77,7 +77,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static NativeBuilderControl<T>? TakeFromOtherThreads(NativeThreadState thread, nuint byteLength)
     {
-        if (Depot.HasFull && !DepotDisabledForTest)
+        if (Depot.HasFull && !NativeBuilderDepotForTest.Disabled)
         {
             ParkedControls stack = thread.GetTyped<ParkedControls>(s_parkedSlot) ?? CreateParkedControls(thread);
             if (stack.Count == 0 && Depot.TryRefill(thread, stack))
@@ -275,7 +275,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         NativeThreadState thread = NativeThreadState.Current;
         ParkedControls stack = thread.GetTyped<ParkedControls>(s_parkedSlot) ?? CreateParkedControls(thread);
         if (stack.HasRoom(thread, block.ByteLength)
-            || (!DepotDisabledForTest && Depot.TrySpill(stack) && stack.HasRoom(thread, block.ByteLength)))
+            || (!NativeBuilderDepotForTest.Disabled && Depot.TrySpill(stack) && stack.HasRoom(thread, block.ByteLength)))
         {
             BecomeParked(block);
             stack.Push(this, block.ByteLength);
@@ -335,11 +335,6 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         }
     }
 
-    // Lets a test thread exercise the single-control overflow and per-thread
-    // ceiling without the magazine depot.
-    [ThreadStatic]
-    internal static bool DepotDisabledForTest;
-
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static ParkedControls CreateParkedControls(NativeThreadState thread)
     {
@@ -368,8 +363,6 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         NativeBlockAllocator.Free(_spare.Value);
         _spare.Clear();
     }
-
-    internal bool HasSpareForTest => _spare.Pointer != IntPtr.Zero;
 
     // A thread's parked blocks of the current measurement epoch: still
     // counted as outstanding in it. Read without synchronization, for a
@@ -999,4 +992,15 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         CompleteStorageReturn();
         PublishControlState(Disposed);
     }
+}
+
+// Lets an isolated test process exercise the single-control overflow and
+// per-thread ceiling without the magazine depot; static readonly folds to false
+// in optimized production code.
+internal static class NativeBuilderDepotForTest
+{
+    internal const string Switch = "Supprocom.NativeAllocationManagement.Testing.DepotDisabled";
+
+    internal static readonly bool Disabled =
+        AppContext.TryGetSwitch(Switch, out bool disabled) && disabled;
 }

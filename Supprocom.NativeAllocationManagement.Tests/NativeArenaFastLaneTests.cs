@@ -61,7 +61,6 @@ public sealed class NativeArenaFastLaneTests
 
         Assert.Equal(28_000, checksum);
         Assert.Equal(0, allocated);
-        Assert.Equal(0, arena.CurrentAllocationRecordCountForTest);
         Assert.Equal(
             before.FreshSegmentAllocationCount,
             after.FreshSegmentAllocationCount);

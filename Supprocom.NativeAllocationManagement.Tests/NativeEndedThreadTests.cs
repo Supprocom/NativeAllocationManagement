@@ -74,8 +74,9 @@ public sealed class NativeEndedThreadTests
         thread.Start();
         disposed.Wait();
 
+        Assert.NotNull(pool);
         NativeEndedThreads.ReleaseEndedForTest();
-        Assert.NotEqual(IntPtr.Zero, pool!.SlabForTest(0).Pointer);
+        Assert.NotEqual(IntPtr.Zero, pool.SlabForTest(0).Pointer);
 
         end.Set();
         thread.Join();
@@ -96,7 +97,8 @@ public sealed class NativeEndedThreadTests
             _ = shared.Rent(64, 1);
         });
 
-        NativePool<long>.Slab slab = shared!.SlabForTest(0);
+        Assert.NotNull(shared);
+        NativePool<long>.Slab slab = shared.SlabForTest(0);
         NativeEndedThreads.ReleaseEndedForTest();
 
         Assert.Equal(NativeOwnerLifecycle.Disposed, shared.CurrentLifecycle);
@@ -119,7 +121,8 @@ public sealed class NativeEndedThreadTests
             shared.Retire();
         });
 
-        NativePool<short>.Slab slab = shared!.SlabForTest(0);
+        Assert.NotNull(shared);
+        NativePool<short>.Slab slab = shared.SlabForTest(0);
         NativeEndedThreads.ReleaseEndedForTest();
         Assert.NotEqual(IntPtr.Zero, slab.Pointer);
 
@@ -173,11 +176,11 @@ public sealed class NativeEndedThreadTests
             transfer.Dispose();
         });
 
-        NativeBuilderControl<int> control = Assert.IsType<NativeBuilderControl<int>>(transfer.ControlForTest);
-        Assert.True(control.HasSpareForTest);
+        NativeBuilderControl<int> control = Assert.IsType<NativeBuilderControl<int>>(transfer.ControlForTest());
+        Assert.True(control.HasSpareForTest());
         NativeEndedThreads.ReleaseEndedForTest();
 
-        Assert.False(control.HasSpareForTest);
+        Assert.False(control.HasSpareForTest());
         GC.KeepAlive(state);
     }
 

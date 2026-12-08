@@ -62,14 +62,18 @@ internal sealed unsafe partial class NativeArenaKernel
             span = default;
             return false;
         }
-        _preparedPeakScopedUsedBytes = Math.Max(_preparedPeakScopedUsedBytes, checked((long)_scoped.UsedBytes));
+        if (NativeMemoryAccounting.DetailedCounters)
+        {
+            _preparedPeakScopedUsedBytes = Math.Max(_preparedPeakScopedUsedBytes, checked((long)_scoped.UsedBytes));
+        }
+
         span = new Span<T>((void*)reservation.Pointer, length);
         return true;
     }
 
     internal ArenaLease<T> PublishScopedGroupRange<T>(Span<T> span) where T : unmanaged
     {
-        if (_prepared)
+        if (NativeMemoryAccounting.DetailedCounters && _prepared)
         {
             IncrementPreparedHistory(ref _preparedSuccessCount);
         }
@@ -92,7 +96,7 @@ internal sealed unsafe partial class NativeArenaKernel
 
     internal void RecordScopedGroupInitializerFailure()
     {
-        if (_prepared)
+        if (NativeMemoryAccounting.DetailedCounters && _prepared)
         {
             IncrementPreparedHistory(ref _preparedInitializerFailureCount);
         }

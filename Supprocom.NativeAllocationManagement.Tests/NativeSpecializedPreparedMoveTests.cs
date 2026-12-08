@@ -26,7 +26,7 @@ public sealed class NativeSpecializedPreparedMoveTests
         AssertReturned(secondAlias);
         Assert.Equal(20, current.Read(static view => view[0] + view[1]));
         Assert.Equal(before, pool.GetStatistics());
-        Assert.Equal(1, pool.CurrentAllocationRecordCountForTest);
+        Assert.Equal(1, pool.CurrentAllocationRecordCountForTest());
         Assert.Equal(8, budget.CaptureStatistics().CommittedBytes);
         current.Dispose();
         AssertReturned(current);
@@ -72,9 +72,9 @@ public sealed class NativeSpecializedPreparedMoveTests
             Assert.Contains("lease-token authority", exception.Message, StringComparison.Ordinal);
         }
         Assert.Equal(84, source.Read(static view => view[0] + view[1]));
-        Assert.Equal(1, pool.CurrentAllocationRecordCountForTest);
+        Assert.Equal(1, pool.CurrentAllocationRecordCountForTest());
         source.Dispose();
-        Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
+        Assert.Equal(0, pool.CurrentAllocationRecordCountForTest());
     }
 
     [Fact]
@@ -144,7 +144,7 @@ public sealed class NativeSpecializedPreparedMoveTests
         NativeLeaseInitializer<byte> initialize = static writer => writer.Fill(7);
         NativeLeaseFunc<byte, int> read = static view => view[0] + view[^1];
         RunPreparedCycle(pool, initialize, read);
-        var banks = pool.CurrentBankCapacitiesForTest;
+        var banks = pool.CurrentBankCapacitiesForTest();
         long before = GC.GetAllocatedBytesForCurrentThread();
         int checksum = 0;
         for (int iteration = 0; iteration < 1024; iteration++)
@@ -155,7 +155,7 @@ public sealed class NativeSpecializedPreparedMoveTests
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(0, allocated);
         Assert.Equal(14 * 1024, checksum);
-        Assert.Equal(banks, pool.CurrentBankCapacitiesForTest);
+        Assert.Equal(banks, pool.CurrentBankCapacitiesForTest());
         Assert.Equal(1, budget.CaptureStatistics().AllocationCount);
         Assert.Equal(0, budget.CaptureStatistics().ReallocationCount);
         Assert.Equal(0, pool.CapturePreparedSnapshot().OccupiedSlotCount);

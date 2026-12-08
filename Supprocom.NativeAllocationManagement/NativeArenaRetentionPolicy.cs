@@ -19,11 +19,9 @@ public readonly record struct NativeArenaRetentionPolicy
         IdleRetentionBytes = idleRetentionBytes;
     }
 
-    /// <summary>Gets the preferred ordinary usable-capacity ceiling; it does not cap individual requests.</summary>
-    public nuint OrdinarySegmentCeilingBytes { get; }
+    internal nuint OrdinarySegmentCeilingBytes { get; }
 
-    /// <summary>Gets the complete idle native-extent ceiling, including headers and alignment.</summary>
-    public nuint IdleRetentionBytes { get; }
+    internal nuint IdleRetentionBytes { get; }
 }
 
 /// <summary>Reports actual thread-confined arena retention state without resetting history or allocating.</summary>

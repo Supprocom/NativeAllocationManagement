@@ -325,6 +325,7 @@ internal static class NativeMemoryAccounting
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void PrepareThread()
     {
         if (DetailedCounters)

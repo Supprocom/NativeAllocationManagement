@@ -939,53 +939,6 @@ public static partial class NativeLeaseOperations
     }
 
     /// <summary>
-    /// Enters three pooled leases for the duration of one callback. The callback is
-    /// the only place where the three bounded native spans can be observed.
-    /// </summary>
-    public static void Access<TFirst, TSecond, TThird>(
-        scoped Pooled<TFirst> first,
-        scoped Pooled<TSecond> second,
-        scoped Pooled<TThird> third,
-        NativeLeaseTripleAction<TFirst, TSecond, TThird> action)
-        where TFirst : unmanaged
-        where TSecond : unmanaged
-        where TThird : unmanaged
-    {
-        ArgumentNullException.ThrowIfNull(action);
-        PooledBorrow<TFirst> firstToken =
-            first.EnterBorrow(nameof(Access));
-        try
-        {
-            PooledBorrow<TSecond> secondToken =
-                second.EnterBorrow(nameof(Access));
-            try
-            {
-                PooledBorrow<TThird> thirdToken =
-                    third.EnterBorrow(nameof(Access));
-                try
-                {
-                    action(
-                        firstToken.View,
-                        secondToken.View,
-                        thirdToken.View);
-                }
-                finally
-                {
-                    thirdToken.Dispose();
-                }
-            }
-            finally
-            {
-                secondToken.Dispose();
-            }
-        }
-        finally
-        {
-            firstToken.Dispose();
-        }
-    }
-
-    /// <summary>
     /// Enters three arena leases for one bounded callback. Same-owner leases use one
     /// failure-atomic composite admission.
     /// </summary>

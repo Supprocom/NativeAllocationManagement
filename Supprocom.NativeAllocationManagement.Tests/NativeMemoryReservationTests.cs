@@ -106,7 +106,7 @@ public sealed class NativeMemoryReservationTests
         NativeMemoryBudget budget = new(16);
         Assert.True(budget.TryReserve<int>(4, out NativeMemoryReservation<int>? source, out _));
         NativeMemoryReservation<int> stale = source.Value;
-        object control = stale.ControlForTest!;
+        object control = stale.ControlForTest()!;
         NativeMemoryReservation<int> current = NativeMemoryReservation<int>.Move(ref source);
         Assert.Null(source);
         Assert.False(stale.CaptureSnapshot().BindingIsActive);
@@ -122,7 +122,7 @@ public sealed class NativeMemoryReservationTests
         try
         {
             Assert.Null(activating);
-            Assert.Same(control, unique.ControlForTest);
+            Assert.Same(control, unique.ControlForTest());
             Assert.Equal(0, unique.CaptureSnapshot().MoveCount);
             Assert.Equal(2, unique.CaptureSnapshot().AuthorityVersion);
             Assert.Equal(1, stale.CaptureSnapshot().ReservationMoveCount);
@@ -148,7 +148,7 @@ public sealed class NativeMemoryReservationTests
         Assert.True(budget.TryReserve<int>(1, out NativeMemoryReservation<int>? source, out _));
         NativeMemoryReservation<int> current = NativeMemoryReservation<int>.Move(ref source);
         source = current;
-        object control = current.ControlForTest!;
+        object control = current.ControlForTest()!;
         _ = MeasureReservationMoves(ref source);
         long moveAllocated = MeasureReservationMoves(ref source);
         Assert.NotNull(source);
@@ -165,7 +165,7 @@ public sealed class NativeMemoryReservationTests
         try
         {
             Assert.Equal(0, allocated);
-            Assert.Same(control, unique.ControlForTest);
+            Assert.Same(control, unique.ControlForTest());
             Assert.Equal(17, unique.Read(static view => view[0]));
             Assert.Equal(0, unique.CaptureSnapshot().MoveCount);
         }
@@ -455,7 +455,7 @@ public sealed class NativeMemoryReservationTests
 
         NativeMemoryBudget budget = new(4);
         Assert.True(budget.TryReserve<int>(1, out NativeMemoryReservation<int>? source, out _));
-        var control = (NativeMemoryReservationControl<int>)source.Value.ControlForTest!;
+        var control = (NativeMemoryReservationControl<int>)source.Value.ControlForTest()!;
         typeof(NativeTransferControl<int>).GetField("_authorityVersion", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(control, long.MaxValue);
         source = new NativeMemoryReservation<int>(control, long.MaxValue);
@@ -476,7 +476,7 @@ public sealed class NativeMemoryReservationTests
         Assert.True(budget.TryReserve<int>(1, out NativeMemoryReservation<int>? source, out _));
         try
         {
-            object control = source.Value.ControlForTest!;
+            object control = source.Value.ControlForTest()!;
             long bytes = 0;
             for (Type? type = control.GetType(); type is not null && type != typeof(object); type = type.BaseType)
                 bytes += type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
@@ -560,7 +560,7 @@ public sealed class NativeMemoryReservationTests
     {
         Assert.True(budget.TryReserve<int>(1, out NativeMemoryReservation<int>? source, out _));
         if (prepared) source.Value.PrepareBacking();
-        return new WeakReference(source.Value.ControlForTest!);
+        return new WeakReference(source.Value.ControlForTest()!);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

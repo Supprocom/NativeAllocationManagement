@@ -321,7 +321,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             new Span<T>((void*)reservation.Pointer, length).Fill(value);
         }
 
-        if (_prepared)
+        if (NativeMemoryAccounting.DetailedCounters && _prepared)
         {
             IncrementPreparedHistory(ref _preparedSuccessCount);
         }

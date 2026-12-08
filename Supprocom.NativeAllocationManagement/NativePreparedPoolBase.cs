@@ -75,7 +75,7 @@ public abstract unsafe class NativePreparedPoolBase
 
     private protected NativeOwnerStatistics GetStatisticsCore(int elementSize)
     {
-        ValidateColdOwner("GetStatistics");
+        ValidateOwner("GetStatistics");
         var counts = GetStorageCounts(elementSize);
 
         return new NativeOwnerStatistics(
@@ -103,7 +103,7 @@ public abstract unsafe class NativePreparedPoolBase
 
     private protected NativeOwnerDiagnosticSnapshot GetDiagnosticSnapshotCore(int elementSize)
     {
-        ValidateColdThread("CaptureDiagnosticSnapshot");
+        ValidateThread("CaptureDiagnosticSnapshot");
         var counts = GetStorageCounts(elementSize);
         NativeOwnerDiagnosticSnapshot snapshot = new(
             _lifecycle, 0, 0, NativeMemoryAccounting.CurrentMetricsEpoch,
@@ -144,7 +144,7 @@ public abstract unsafe class NativePreparedPoolBase
 
     private protected nuint TrimRetainedMemoryCore(nuint byteBudget)
     {
-        ValidateColdOwner("TrimRetainedMemory");
+        ValidateOwner("TrimRetainedMemory");
         IncrementHistory(ref _trimCallCount);
         nuint released = 0;
         foreach (ref Page page in _pages.AsSpan())
@@ -182,7 +182,7 @@ public abstract unsafe class NativePreparedPoolBase
 
     private protected void RetireCore()
     {
-        ValidateColdOwner("Retire");
+        ValidateOwner("Retire");
         // Initializing and borrowed slots are included in the live count. Return
         // cannot decrement it while borrowed, so no redundant slot scan is needed.
         if (_liveLeaseCount != 0)
@@ -210,7 +210,7 @@ public abstract unsafe class NativePreparedPoolBase
 
     private protected bool DisposeCore()
     {
-        ValidateColdThread("Dispose");
+        ValidateThread("Dispose");
         if (Volatile.Read(ref _retirementState) != 0)
         {
             ThrowRetiredDispose();
@@ -229,9 +229,9 @@ public abstract unsafe class NativePreparedPoolBase
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ValidateColdOwner(string operation)
+    private protected void ValidateOwner(string operation)
     {
-        ValidateColdThread(operation);
+        ValidateThread(operation);
         if (_lifecycle != NativeOwnerLifecycle.Active)
         {
             ThrowDisposed(operation);
@@ -239,7 +239,7 @@ public abstract unsafe class NativePreparedPoolBase
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ValidateColdThread(string operation)
+    private protected void ValidateThread(string operation)
     {
         if (_owner.IsCurrent())
         {
@@ -272,7 +272,7 @@ public abstract unsafe class NativePreparedPoolBase
                 : "NativePreparedPool retired storage was already released.");
 
     [DoesNotReturn]
-    private void ThrowDisposed(string operation) =>
+    private protected void ThrowDisposed(string operation) =>
         throw new NativeAllocationDisposedException(
             "The native pool is disposed.",
             OwnerKind,
@@ -284,7 +284,7 @@ public abstract unsafe class NativePreparedPoolBase
             _lifecycle);
 
     [DoesNotReturn]
-    private void ThrowWrongThread(string operation) =>
+    private protected void ThrowWrongThread(string operation) =>
         throw new NativeAllocationStateException(
             "NativePreparedPool is confined to its construction thread.",
             OwnerKind,
@@ -338,7 +338,7 @@ public abstract unsafe class NativePreparedPoolBase
 
     private protected NativePreparedPoolStatistics GetPreparedStatisticsCore(int elementSize)
     {
-        ValidateColdThread("CapturePreparedSnapshot");
+        ValidateThread("CapturePreparedSnapshot");
         int pages = 0;
         int slots = 0;
         foreach (ref readonly Page page in _pages.AsSpan())
@@ -361,12 +361,18 @@ public abstract unsafe class NativePreparedPoolBase
         return result;
     }
 
-    private void IncrementHistory(ref long counter) =>
-        NativeOwnerHistory.Increment(ref counter, ref _historyOverflowed);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private protected void IncrementHistory(ref long counter)
+    {
+        if (NativeMemoryAccounting.DetailedCounters)
+        {
+            NativeOwnerHistory.Increment(ref counter, ref _historyOverflowed);
+        }
+    }
 
     private protected long[] GetSegmentOrdinalsCore(int elementSize)
     {
-        ValidateColdThread("GetSegmentOrdinals");
+        ValidateThread("GetSegmentOrdinals");
         long[] result = new long[GetStorageCounts(elementSize).Retained];
         int index = 0;
         foreach (ref readonly Page page in _pages.AsSpan())
@@ -381,7 +387,7 @@ public abstract unsafe class NativePreparedPoolBase
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static nuint CalculateByteLength(int length, int elementSize)
+    private protected static nuint CalculateByteLength(int length, int elementSize)
     {
         if (IntPtr.Size == 4)
         {

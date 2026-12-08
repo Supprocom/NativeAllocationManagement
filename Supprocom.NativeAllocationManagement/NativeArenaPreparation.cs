@@ -16,8 +16,7 @@ public readonly record struct NativeArenaPreparation
         ScopedBytes = scopedBytes;
     }
 
-    /// <summary>Gets the declared ordinary usable-byte bound.</summary>
-    public nuint OrdinaryBytes { get; }
+    internal nuint OrdinaryBytes { get; }
 
     /// <summary>Gets the declared scoped usable-byte bound.</summary>
     public nuint ScopedBytes { get; }

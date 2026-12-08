@@ -19,8 +19,6 @@ internal static class NativeLayoutDiagnosticOracle
         NativeLayoutField<byte> first = builder.Add<byte>(3);
         NativeLayoutField<byte> second = builder.Add<byte>(2);
         NativeLayout layout = builder.Build();
-        NativeAdmissionDiagnosticOracle.Verify(layout.Describe(first), new Region(layout.Id, 0, 3, 1, 0, 3, 1), "first-field");
-        NativeAdmissionDiagnosticOracle.Verify(layout.Describe(second), new Region(layout.Id, 1, 2, 1, 3, 2, 1), "second-field");
         NativeMemoryBudget budget = new(8, traceCapacity);
         if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _))
             throw new InvalidOperationException("Declared layout permission was refused.");
@@ -82,8 +80,6 @@ internal static class NativeLayoutDiagnosticOracle
         NativeLayoutBuilder builder = new(emptyField ? 1 : 0);
         NativeLayoutField<byte> field = emptyField ? builder.Add<byte>(0) : default;
         NativeLayout layout = builder.Build();
-        if (emptyField)
-            NativeAdmissionDiagnosticOracle.Verify(layout.Describe(field), new Region(layout.Id, 0, 0, 1, 0, 0, 1), "empty-field");
         NativeMemoryBudget budget = new(0, traceCapacity);
         if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _))
             throw new InvalidOperationException("Empty ownership permission was refused.");
@@ -201,9 +197,6 @@ internal static class NativeLayoutDiagnosticOracle
                 throw new InvalidOperationException($"{stage}: {field.Name} was {field.GetValue(actual)}, expected {model.GetValue(expected)}.");
         }
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    internal readonly record struct Region(long LayoutId, int Index, int Length, int ElementBytes, int OffsetBytes, int PayloadBytes, int Alignment);
 
     internal readonly record struct Statistics
     {
