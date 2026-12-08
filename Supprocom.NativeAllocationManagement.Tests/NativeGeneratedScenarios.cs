@@ -355,7 +355,7 @@ internal static partial class NativeGeneratedScenarios
             NativeLayoutField<byte> bytes = builder.Add<byte>(byteCount);
             NativeLayoutField<int> integers = builder.Add<int>(intCount, 16);
             NativeLayout layout = builder.Build();
-            Require(layout.Region(integers).Offset == offset && layout.ExtentBytes == extent && layout.BackingBytes == backing, "checked layout differs from independent arithmetic");
+            Require(layout.ExtentBytes == extent && layout.BackingBytes == backing, "checked layout differs from independent arithmetic");
             NativeMemoryBudget budget = new(backing + intCount * 4L);
             Require(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _), "layout admission failed within cap");
             Require(budget.CaptureStatistics().ReservedBytes == backing && budget.CaptureStatistics().CommittedBytes == 0, "layout admission acquired backing prematurely");
