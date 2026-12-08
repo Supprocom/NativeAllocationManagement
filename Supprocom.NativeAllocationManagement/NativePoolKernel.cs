@@ -11,7 +11,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     internal const int ChunkBytes = NativeBlockPoolCore.ChunkBytes;
     private const nuint ChunkMask = NativeBlockPoolCore.ChunkMask;
     private const int MaxChunkBlockBytes = NativeBlockPoolCore.MaxChunkBlockBytes;
-    private const int HeaderBytes = 64;
+    private const int FirstBlockOffset = 4096;
+    private const int GenRegionOffset = FirstBlockOffset >> 4;
     private const nuint SlabAlignment = 64;
     private const string OwnerKind = "NativePool";
 
@@ -30,19 +31,16 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     private const uint NoEntry = uint.MaxValue;
     private const long ReuseLimitBytes = 1024 * 1024;
 
-    private static readonly int s_chunkClassCount = ComputeChunkClassCount();
-    private static readonly int s_reuseSlot = NativeThreadState.AllocateTypedSlot();
-
-    private static int ComputeChunkClassCount()
+    private static class ReuseSlot
     {
-        int elemSize = Unsafe.SizeOf<T>();
-        if (elemSize <= 0 || elemSize > MaxChunkBlockBytes)
-        {
-            return 0;
-        }
-
-        return BitOperations.Log2((uint)(MaxChunkBlockBytes / elemSize)) + 1;
+        internal static readonly int Index = NativeThreadState.AllocateTypedSlot();
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int ChunkClassCount() =>
+        Unsafe.SizeOf<T>() <= MaxChunkBlockBytes
+            ? BitOperations.Log2((uint)(MaxChunkBlockBytes / Unsafe.SizeOf<T>())) + 1
+            : 0;
 
     private readonly NativeMemoryReturn _returnMemoryOnDispose;
     private NativeMemoryBudget? _budget;
@@ -64,8 +62,14 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     private bool _historyOverflowed;
     private int _retainEpoch;
 
+    [InlineArray(15)]
+    private struct PoolChunkHeads
+    {
+        private nint _head;
+    }
+
     // Intrusive per-element-class free lists inline in the pool object (0..14).
-    private NativeBlockHeads _heads;
+    private PoolChunkHeads _heads;
     private nint _chunks;
     private int _chunkCount;
     private uint _genFloor;
@@ -150,7 +154,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     internal static void RegisterShared(NativePool<T> pool)
     {
         NativeThreadState thread = NativeThreadState.Current;
-        (thread.GetTyped<ReusablePools>(s_reuseSlot) ?? CreateReusablePools(thread)).Shared = pool;
+        (thread.GetTyped<ReusablePools>(ReuseSlot.Index) ?? CreateReusablePools(thread)).Shared = pool;
     }
 
     private NativePool(
@@ -229,7 +233,14 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref nint Head(int elementClass) =>
-        ref Unsafe.Add(ref Unsafe.As<NativeBlockHeads, nint>(ref _heads), elementClass);
+        ref Unsafe.Add(ref Unsafe.As<PoolChunkHeads, nint>(ref _heads), elementClass);
+
+    // Every block in [h + 4096, h + 65536) is >= 64-byte aligned, so ((p & 0xFFFF) >> 4)
+    // maps each block directly to its own 4-byte uint generation word in [h + 256, h + 4096)
+    // with zero loads of h->FirstOffset or h->Shift.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint* ChunkGenSlot(nint p) =>
+        (uint*)((p & ~(nint)ChunkMask) + ((p & (nint)ChunkMask) >> 4));
 
     /// <summary>Initializes and publishes one pooled slab lease.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -272,18 +283,16 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     internal Pooled<T> RentTrusted(int length, T value)
     {
         int ec = ElementClass(length);
-        if ((uint)ec < (uint)s_chunkClassCount)
+        if ((uint)ec < (uint)ChunkClassCount())
         {
             ref nint head = ref Head(ec);
             nint p = head;
             if (p != 0)
             {
                 head = *(nint*)p;
-                NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(p & ~(nint)ChunkMask);
-                uint* g = (uint*)(h + 1) + ((nuint)(p - (nint)h - h->FirstOffset) >> h->Shift);
+                uint* g = ChunkGenSlot(p);
                 uint gen = *g | LeasedBit;
                 *g = gen;
-                h->Live++;
                 _liveLeaseCount++;
                 _requestedBytes += (long)(uint)length * Unsafe.SizeOf<T>();
                 new Span<T>((void*)p, length).Fill(value);
@@ -298,18 +307,16 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     internal Pooled<T> RentUninitializedTrusted(int length)
     {
         int ec = ElementClass(length);
-        if ((uint)ec < (uint)s_chunkClassCount)
+        if ((uint)ec < (uint)ChunkClassCount())
         {
             ref nint head = ref Head(ec);
             nint p = head;
             if (p != 0)
             {
                 head = *(nint*)p;
-                NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(p & ~(nint)ChunkMask);
-                uint* g = (uint*)(h + 1) + ((nuint)(p - (nint)h - h->FirstOffset) >> h->Shift);
+                uint* g = ChunkGenSlot(p);
                 uint gen = *g | LeasedBit;
                 *g = gen;
-                h->Live++;
                 _liveLeaseCount++;
                 _requestedBytes += (long)(uint)length * Unsafe.SizeOf<T>();
                 return new Pooled<T>(this, p, gen, length);
@@ -358,13 +365,11 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
         int ec = ElementClass(length);
         nuint preReservedBytes = 0;
-        if ((uint)ec < (uint)s_chunkClassCount && TryAllocateChunk(ec, length, "rent growth", out nint chunkBlock, out preReservedBytes))
+        if ((uint)ec < (uint)ChunkClassCount() && TryAllocateChunk(ec, length, "rent growth", out nint chunkBlock, out preReservedBytes))
         {
-            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(chunkBlock & ~(nint)ChunkMask);
-            uint* g = (uint*)(h + 1) + ((nuint)(chunkBlock - (nint)h - h->FirstOffset) >> h->Shift);
+            uint* g = ChunkGenSlot(chunkBlock);
             uint gen = *g | LeasedBit;
             *g = gen;
-            h->Live++;
             _liveLeaseCount++;
             _requestedBytes += (long)(uint)length * Unsafe.SizeOf<T>();
             return new Pooled<T>(this, chunkBlock, gen, length);
@@ -415,7 +420,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
         int ec = ElementClass(length);
         nint chunkPtr = 0;
-        if ((uint)ec < (uint)s_chunkClassCount)
+        if ((uint)ec < (uint)ChunkClassCount())
         {
             ref nint head = ref Head(ec);
             if (head != 0)
@@ -432,7 +437,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             if (standaloneIndex < 0)
             {
                 nuint preReservedBytes = 0;
-                if ((uint)ec < (uint)s_chunkClassCount && TryAllocateChunk(ec, length, "rent growth", out chunkPtr, out preReservedBytes))
+                if ((uint)ec < (uint)ChunkClassCount() && TryAllocateChunk(ec, length, "rent growth", out chunkPtr, out preReservedBytes))
                 {
                     // chunkPtr was popped as the first block of the new chunk.
                 }
@@ -448,9 +453,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
         if (chunkPtr != 0)
         {
-            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(chunkPtr & ~(nint)ChunkMask);
-            uint* g = (uint*)(h + 1) + ((nuint)(chunkPtr - (nint)h - h->FirstOffset) >> h->Shift);
-            h->Live++;
+            uint* g = ChunkGenSlot(chunkPtr);
             *g |= BorrowBit;
             _liveLeaseCount++;
             _initializingCount++;
@@ -478,7 +481,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
                 _activeBorrowCount--;
                 _liveLeaseCount--;
                 *g &= ~BorrowBit;
-                h->Live--;
                 ref nint head = ref Head(ec);
                 *(nint*)chunkPtr = head;
                 head = chunkPtr;
@@ -600,7 +602,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return;
         }
 
-        if ((uint)ec < (uint)s_chunkClassCount)
+        if ((uint)ec < (uint)ChunkClassCount())
         {
             ref nint head = ref Head(ec);
             if (head != 0)
@@ -616,7 +618,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             if (standaloneIndex < 0)
             {
                 nuint preReservedBytes = 0;
-                if ((uint)ec < (uint)s_chunkClassCount && TryAllocateChunk(ec, length, "rent growth", out chunkPtr, out preReservedBytes))
+                if ((uint)ec < (uint)ChunkClassCount() && TryAllocateChunk(ec, length, "rent growth", out chunkPtr, out preReservedBytes))
                 {
                 }
                 else
@@ -631,10 +633,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
         if (chunkPtr != 0)
         {
-            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(chunkPtr & ~(nint)ChunkMask);
-            uint* g = (uint*)(h + 1) + ((nuint)(chunkPtr - (nint)h - h->FirstOffset) >> h->Shift);
-            h->Live++;
-            *g |= BorrowBit;
+            *ChunkGenSlot(chunkPtr) |= BorrowBit;
             payloadPtr = chunkPtr;
         }
         else
@@ -660,10 +659,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
         if (chunkPtr != 0)
         {
-            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(chunkPtr & ~(nint)ChunkMask);
-            uint* g = (uint*)(h + 1) + ((nuint)(chunkPtr - (nint)h - h->FirstOffset) >> h->Shift);
-            *g &= ~BorrowBit;
-            h->Live--;
+            *ChunkGenSlot(chunkPtr) &= ~BorrowBit;
             ref nint head = ref Head(ec);
             *(nint*)chunkPtr = head;
             head = chunkPtr;
@@ -677,26 +673,24 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void Return(nint pointer, uint gen, int length)
     {
-        if (_fastGate != 0 || (gen & StandaloneBit) != 0)
+        if (((uint)_fastGate | (gen & StandaloneBit)) != 0)
         {
             ReturnSlow(pointer, gen, length);
             return;
         }
 
-        NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask);
-        uint* g = (uint*)(h + 1) + ((nuint)(pointer - (nint)h - h->FirstOffset) >> h->Shift);
+        uint* g = ChunkGenSlot(pointer);
         uint cur = *g;
         if (((cur ^ gen) != 0) | (cur >= RetireGen - 1))
         {
-            ReturnChunkRare(pointer, gen, length, h, g);
+            ReturnChunkRare(pointer, gen, length, (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask), g);
             return;
         }
 
         *g = cur + 1;
-        h->Live--;
         _liveLeaseCount--;
         _requestedBytes -= (long)(uint)length * Unsafe.SizeOf<T>();
-        ref nint head = ref Head(h->Class);
+        ref nint head = ref Head(ElementClass(length));
         *(nint*)pointer = head;
         head = pointer;
     }
@@ -716,7 +710,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
 
         *g = cur + 1;
-        h->Live--;
         _liveLeaseCount--;
         _requestedBytes -= (long)(uint)length * Unsafe.SizeOf<T>();
         if (cur >= RetireGen - 1)
@@ -786,15 +779,10 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ValidateLease(nint pointer, uint gen, string operation)
     {
-        if (_fastGate == 0 && (gen & StandaloneBit) == 0)
+        if (((uint)_fastGate | (gen & StandaloneBit)) == 0 && (*ChunkGenSlot(pointer) & ~BorrowBit) == gen)
         {
-            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask);
-            uint* g = (uint*)(h + 1) + ((nuint)(pointer - (nint)h - h->FirstOffset) >> h->Shift);
-            if ((*g & ~BorrowBit) == gen)
-            {
-                GC.KeepAlive(this);
-                return;
-            }
+            GC.KeepAlive(this);
+            return;
         }
 
         ValidateLeaseSlow(pointer, gen, operation);
@@ -866,7 +854,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             }
             else
             {
-                g = (uint*)(h + 1) + ((nuint)(pointer - (nint)h - h->FirstOffset) >> h->Shift);
+                g = ChunkGenSlot(pointer);
             }
 
             uint cur = *g;
@@ -926,9 +914,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
                 return;
             }
 
-            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask);
-            uint* g = (uint*)(h + 1) + ((nuint)(pointer - (nint)h - h->FirstOffset) >> h->Shift);
-            *g &= ~BorrowBit;
+            *ChunkGenSlot(pointer) &= ~BorrowBit;
             GC.KeepAlive(this);
             return;
         }
@@ -971,7 +957,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             }
             else
             {
-                g = (uint*)(h + 1) + ((nuint)(pointer - (nint)h - h->FirstOffset) >> h->Shift);
+                g = ChunkGenSlot(pointer);
             }
 
             uint cur = *g;
@@ -1101,18 +1087,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
         int shift = ByteShiftForClass(ec);
         int stride = 1 << shift;
-        int n = (ChunkBytes - HeaderBytes) / stride;
-        int first;
-        while (true)
-        {
-            first = HeaderBytes + ((n * 4 + 63) & ~63);
-            if (first + n * stride <= ChunkBytes)
-            {
-                break;
-            }
-
-            n--;
-        }
+        int n = (ChunkBytes - FirstBlockOffset) >> shift;
 
         void* mem = null;
         long metricsEpoch = 0;
@@ -1140,7 +1115,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)mem;
             h->Class = ec;
             h->Shift = shift;
-            h->FirstOffset = first;
+            h->FirstOffset = FirstBlockOffset;
             h->Live = 0;
             h->BlockCount = n;
             h->Retired = 0;
@@ -1157,14 +1132,13 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             h->Ordinal = ordinal;
 
             uint initialGen = _genFloor & ~LeasedBit;
-            if (initialGen == 0)
+            NativeMemory.Clear((byte*)mem + GenRegionOffset, FirstBlockOffset - GenRegionOffset);
+            if (initialGen != 0)
             {
-                NativeMemory.Clear(h + 1, (nuint)(first - HeaderBytes));
-            }
-            else
-            {
-                NativeMemory.Clear(h + 1, (nuint)(first - HeaderBytes));
-                new Span<uint>(h + 1, n).Fill(initialGen);
+                for (int i = 0; i < n; i++)
+                {
+                    *ChunkGenSlot((nint)mem + FirstBlockOffset + (i << shift)) = initialGen;
+                }
             }
 
             _chunks = (nint)h;
@@ -1174,7 +1148,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             _budget?.Commit(ChunkBytes, Id, allocationOrdinal: ordinal);
             acquired = true;
 
-            byte* blocks = (byte*)mem + first;
+            byte* blocks = (byte*)mem + FirstBlockOffset;
             if (n > 1)
             {
                 for (int i = 1; i < n - 1; i++)
@@ -1508,7 +1482,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return false;
         }
 
-        nint rel = pointer - (nint)h - h->FirstOffset;
+        nint rel = pointer - (nint)h - FirstBlockOffset;
         if (rel < 0)
         {
             return false;
@@ -1526,17 +1500,17 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return false;
         }
 
-        genSlot = (uint*)(h + 1) + slot;
+        genSlot = ChunkGenSlot(pointer);
         return true;
     }
 
     private void FreeChunk(NativeBlockChunkHeader* h)
     {
         uint maxGen = 0;
-        uint* gens = (uint*)(h + 1);
+        int shift = h->Shift;
         for (int i = 0; i < h->BlockCount; i++)
         {
-            uint g = gens[i] & GenMask;
+            uint g = *ChunkGenSlot((nint)h + FirstBlockOffset + (i << shift)) & GenMask;
             if (g > maxGen)
             {
                 maxGen = g;
@@ -1730,13 +1704,14 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return false;
         }
 
-        uint* g = (uint*)(h + 1) + slot;
+        nint candidate = (nint)h + FirstBlockOffset + ((nint)slot << h->Shift);
+        uint* g = ChunkGenSlot(candidate);
         if ((*g & ~BorrowBit) != gen || (gen & LeasedBit) == 0)
         {
             return false;
         }
 
-        pointer = (nint)h + h->FirstOffset + ((nint)slot << h->Shift);
+        pointer = candidate;
         return true;
     }
 
@@ -1793,6 +1768,21 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         return snapshot;
     }
 
+    private static bool IsChunkIdle(NativeBlockChunkHeader* h)
+    {
+        int shift = h->Shift;
+        int count = h->BlockCount;
+        for (int i = 0; i < count; i++)
+        {
+            if ((*ChunkGenSlot((nint)h + FirstBlockOffset + (i << shift)) & (LeasedBit | BorrowBit)) != 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private (int Retained, int Available, long UsableBytes) GetStorageCounts()
     {
         int retained = 0;
@@ -1804,7 +1794,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         {
             NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)c;
             retained++;
-            if (h->Live == 0)
+            if (IsChunkIdle(h))
             {
                 available++;
             }
@@ -1894,7 +1884,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         {
             NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)c;
             nint next = h->Next;
-            if (h->Live == 0)
+            if (IsChunkIdle(h))
             {
                 UnlinkFreeBlocksOfChunk(h);
                 FreeChunk(h);
@@ -1930,7 +1920,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     private void ForgetShared()
     {
-        if (_isShared)
+        if (_isShared && ReferenceEquals(t_shared, this))
         {
             t_shared = null;
         }
@@ -2058,7 +2048,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return false;
         }
 
-        ReusablePools reuse = thread.GetTyped<ReusablePools>(s_reuseSlot) ?? CreateReusablePools(thread);
+        ReusablePools reuse = thread.GetTyped<ReusablePools>(ReuseSlot.Index) ?? CreateReusablePools(thread);
         if (reuse.Slot is null)
         {
             _retainEpoch = thread.ReuseEpoch;
@@ -2089,7 +2079,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             FreeStorageOverReuseLimit();
         }
 
-        ReusablePools reuse = thread.GetTyped<ReusablePools>(s_reuseSlot) ?? CreateReusablePools(thread);
+        ReusablePools reuse = thread.GetTyped<ReusablePools>(ReuseSlot.Index) ?? CreateReusablePools(thread);
         _retainEpoch = thread.ReuseEpoch;
         NativeKeptStorage.Keep(ref reuse.Budgeted, this);
         return true;
@@ -2137,13 +2127,13 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     private static ReusablePools CreateReusablePools(NativeThreadState thread)
     {
         ReusablePools reuse = new();
-        thread.SetTyped(s_reuseSlot, reuse);
+        thread.SetTyped(ReuseSlot.Index, reuse);
         return reuse;
     }
 
     private bool TryAdoptRetainedStorage(NativeThreadState thread)
     {
-        ReusablePools? reuse = thread.GetTyped<ReusablePools>(s_reuseSlot);
+        ReusablePools? reuse = thread.GetTyped<ReusablePools>(ReuseSlot.Index);
         if (reuse is null)
         {
             return false;
@@ -2176,7 +2166,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     private bool TryAdoptKeptBudgetedStorage(NativeThreadState thread, NativeMemoryBudget budget)
     {
-        ReusablePools? reuse = thread.GetTyped<ReusablePools>(s_reuseSlot);
+        ReusablePools? reuse = thread.GetTyped<ReusablePools>(ReuseSlot.Index);
         NativePool<T>? donor = reuse is null ? null : NativeKeptStorage.Take(ref reuse.Budgeted, budget);
         if (donor is null)
         {

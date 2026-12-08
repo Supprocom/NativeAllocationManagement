@@ -34,7 +34,9 @@ internal static class PoolRedesignBenchmark
         "RentShared",
         "Shared.Rent",
         "HeldInstance",
-        "ArrayPool.Shared"
+        "ArrayPool.Shared",
+        "RentShared(using)",
+        "ArrayPool(try)"
     ];
 
     internal static int Run(string[] args)
@@ -62,13 +64,27 @@ internal static class PoolRedesignBenchmark
 
         NativePool<int> held = NativePool<int>.Shared;
 
-        // Tier-1 JIT warmup across all 4 rows x 8 code layouts.
-        int warmIters = Math.Min(iterations, 200_000);
+        // Cross both CoreCLR's Tier-0 -> Tier-1-Instrumented (~30 calls) and Dynamic-PGO back-edge
+        // (~300K back-edges) -> Final-Tier-1 thresholds across all rows x 8 layouts before sampling.
+        int warmIters = Math.Min(iterations, 10_000);
+        for (int pass = 0; pass < 70; pass++)
+        {
+            for (int layout = 0; layout < LayoutCount; layout++)
+            {
+                for (int row = 0; row < RowNames.Length; row++)
+                {
+                    _ = MeasureRowLayout(row, layout, warmIters, held);
+                }
+            }
+        }
+
+        Thread.Sleep(500);
+        int settleIters = Math.Min(iterations, 50_000);
         for (int layout = 0; layout < LayoutCount; layout++)
         {
             for (int row = 0; row < RowNames.Length; row++)
             {
-                _ = MeasureRowLayout(row, layout, warmIters, held);
+                _ = MeasureRowLayout(row, layout, settleIters, held);
             }
         }
 
@@ -90,7 +106,7 @@ internal static class PoolRedesignBenchmark
                     int idx = ((row * samples + s) * LayoutCount) + layout;
                     wallNs[idx] = wNs;
                     cpuNs[idx] = cNs;
-                    if (row != 3)
+                    if (row != 3 && row != 5)
                     {
                         totalAllocDelta += alloc;
                     }
@@ -102,16 +118,20 @@ internal static class PoolRedesignBenchmark
             double srCpu = MeanAcrossLayouts(cpuNs, samples, 1, s);
             double hiCpu = MeanAcrossLayouts(cpuNs, samples, 2, s);
             double apCpu = MeanAcrossLayouts(cpuNs, samples, 3, s);
+            double rsuCpu = MeanAcrossLayouts(cpuNs, samples, 4, s);
+            double aptCpu = MeanAcrossLayouts(cpuNs, samples, 5, s);
             double rsWall = MeanAcrossLayouts(wallNs, samples, 0, s);
             double srWall = MeanAcrossLayouts(wallNs, samples, 1, s);
             double hiWall = MeanAcrossLayouts(wallNs, samples, 2, s);
             double apWall = MeanAcrossLayouts(wallNs, samples, 3, s);
+            double rsuWall = MeanAcrossLayouts(wallNs, samples, 4, s);
+            double aptWall = MeanAcrossLayouts(wallNs, samples, 5, s);
 
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"sample={s + 1} cpu_ns[RentShared={rsCpu:F3} Shared.Rent={srCpu:F3} Held={hiCpu:F3} ArrayPool={apCpu:F3}] "
-                + $"cpu_ratio[RS/AP={rsCpu / apCpu:F4} SR/AP={srCpu / apCpu:F4} Held/AP={hiCpu / apCpu:F4}] "
-                + $"wall_ns[RentShared={rsWall:F3} Shared.Rent={srWall:F3} Held={hiWall:F3} ArrayPool={apWall:F3}] "
+                $"sample={s + 1} cpu_ns[RentShared={rsCpu:F3} Shared.Rent={srCpu:F3} Held={hiCpu:F3} ArrayPool={apCpu:F3} RS_using={rsuCpu:F3} AP_try={aptCpu:F3}] "
+                + $"cpu_ratio[RS/AP={rsCpu / apCpu:F4} SR/AP={srCpu / apCpu:F4} Held/AP={hiCpu / apCpu:F4} RS_using/AP_try={rsuCpu / aptCpu:F4}] "
+                + $"wall_ns[RentShared={rsWall:F3} Shared.Rent={srWall:F3} Held={hiWall:F3} ArrayPool={apWall:F3} RS_using={rsuWall:F3} AP_try={aptWall:F3}] "
                 + $"load=\"{loadBefore} -> {loadAfter}\""));
         }
 
@@ -141,9 +161,28 @@ internal static class PoolRedesignBenchmark
         }
 
         Console.WriteLine();
-        Console.WriteLine("# Gate Verification Across Samples (8-layout mean CPU ns/op per sample vs ArrayPool.Shared)");
+        Console.WriteLine("# Gate Verification Across Samples (8-layout mean Process CPU ns/op per sample vs matched ArrayPool.Shared baseline)");
+        bool cpuAllPassed = PrintGateTable(cpuNs, samples, "gate_cpu");
+        Console.WriteLine();
+        Console.WriteLine("# Gate Verification Across Samples (8-layout mean Wall ns/op per sample vs matched ArrayPool.Shared baseline)");
+        bool wallAllPassed = PrintGateTable(wallNs, samples, "gate_wall");
+
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"nam_managed_alloc_bytes={totalAllocDelta}"));
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"# UTC End: {DateTimeOffset.UtcNow:O} cpu_gate_pass={cpuAllPassed} wall_gate_pass={wallAllPassed}"));
+        return 0;
+    }
+
+    private static bool PrintGateTable(double[] table, int samples, string tag)
+    {
         bool allPassed = true;
-        for (int row = 0; row < 3; row++)
+        ReadOnlySpan<(int Row, int BaselineRow)> comparisons =
+        [
+            (0, 3),
+            (1, 3),
+            (2, 3),
+            (4, 5)
+        ];
+        foreach ((int row, int baseRow) in comparisons)
         {
             double[] rowMeans = new double[samples];
             double[] apMeans = new double[samples];
@@ -151,8 +190,8 @@ internal static class PoolRedesignBenchmark
             double[] ratios = new double[samples];
             for (int s = 0; s < samples; s++)
             {
-                rowMeans[s] = MeanAcrossLayouts(cpuNs, samples, row, s);
-                apMeans[s] = MeanAcrossLayouts(cpuNs, samples, 3, s);
+                rowMeans[s] = MeanAcrossLayouts(table, samples, row, s);
+                apMeans[s] = MeanAcrossLayouts(table, samples, baseRow, s);
                 margins[s] = apMeans[s] - rowMeans[s];
                 ratios[s] = rowMeans[s] / apMeans[s];
             }
@@ -164,22 +203,20 @@ internal static class PoolRedesignBenchmark
             bool fasterEverySample = minMargin > 0;
             bool beatsTwiceIqr = minMargin > 2.0 * iqrSpread;
             bool beatsTwiceRange = minMargin > 2.0 * fullRange;
-            if (row == 0 && !beatsTwiceIqr)
+            if (row == 0 && (!fasterEverySample || !beatsTwiceIqr))
             {
                 allPassed = false;
             }
 
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"gate row={RowNames[row],-16} median_ns={Median(rowMeans):F3} min_ns={rowMeans.Min():F3} "
+                $"{tag} row={RowNames[row],-18} vs={RowNames[baseRow],-16} median_ns={Median(rowMeans):F3} min_ns={rowMeans.Min():F3} "
                 + $"ap_median_ns={Median(apMeans):F3} median_ratio={medianRatio:F4} min_margin_ns={minMargin:F3} "
                 + $"sample_iqr={iqrSpread:F3} sample_range={fullRange:F3} faster_every_sample={fasterEverySample} "
                 + $"margin_gt_2x_iqr={beatsTwiceIqr} margin_gt_2x_range={beatsTwiceRange}"));
         }
 
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"nam_managed_alloc_bytes={totalAllocDelta}"));
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"# UTC End: {DateTimeOffset.UtcNow:O} gate_pass={allPassed}"));
-        return 0;
+        return allPassed;
     }
 
     private static (double WallNs, double CpuNs, long AllocBytes) MeasureRowLayout(int row, int layout, int iterations, NativePool<int> held)
@@ -193,7 +230,9 @@ internal static class PoolRedesignBenchmark
             0 => DispatchRentShared(layout, iterations),
             1 => DispatchSharedRent(layout, iterations),
             2 => DispatchHeldInstance(layout, iterations, held),
-            _ => DispatchArrayPool(layout, iterations)
+            3 => DispatchArrayPool(layout, iterations),
+            4 => DispatchRentSharedUsing(layout, iterations),
+            _ => DispatchArrayPoolTry(layout, iterations)
         };
 
         double wallMs = Stopwatch.GetElapsedTime(wallBefore).TotalMilliseconds;
@@ -251,6 +290,30 @@ internal static class PoolRedesignBenchmark
         _ => RunArrayPool<L7>(iterations)
     };
 
+    private static long DispatchRentSharedUsing(int layout, int iterations) => layout switch
+    {
+        0 => RunRentSharedUsing<L0>(iterations),
+        1 => RunRentSharedUsing<L1>(iterations),
+        2 => RunRentSharedUsing<L2>(iterations),
+        3 => RunRentSharedUsing<L3>(iterations),
+        4 => RunRentSharedUsing<L4>(iterations),
+        5 => RunRentSharedUsing<L5>(iterations),
+        6 => RunRentSharedUsing<L6>(iterations),
+        _ => RunRentSharedUsing<L7>(iterations)
+    };
+
+    private static long DispatchArrayPoolTry(int layout, int iterations) => layout switch
+    {
+        0 => RunArrayPoolTry<L0>(iterations),
+        1 => RunArrayPoolTry<L1>(iterations),
+        2 => RunArrayPoolTry<L2>(iterations),
+        3 => RunArrayPoolTry<L3>(iterations),
+        4 => RunArrayPoolTry<L4>(iterations),
+        5 => RunArrayPoolTry<L5>(iterations),
+        6 => RunArrayPoolTry<L6>(iterations),
+        _ => RunArrayPoolTry<L7>(iterations)
+    };
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long RunRentShared<TPad>(int iterations)
         where TPad : struct, ILayoutPad
@@ -258,8 +321,9 @@ internal static class PoolRedesignBenchmark
         long sum = TPad.Pad(s_padSeed);
         for (int i = 0; i < iterations; i++)
         {
-            using Pooled<int> lease = NativePool<int>.RentShared(ElementLength, 1);
+            Pooled<int> lease = NativePool<int>.RentShared(ElementLength, 1);
             sum += lease.AsSpan()[0];
+            lease.Dispose();
         }
 
         return sum;
@@ -272,8 +336,9 @@ internal static class PoolRedesignBenchmark
         long sum = TPad.Pad(s_padSeed);
         for (int i = 0; i < iterations; i++)
         {
-            using Pooled<int> lease = NativePool<int>.Shared.Rent(ElementLength, 1);
+            Pooled<int> lease = NativePool<int>.Shared.Rent(ElementLength, 1);
             sum += lease.AsSpan()[0];
+            lease.Dispose();
         }
 
         return sum;
@@ -286,8 +351,9 @@ internal static class PoolRedesignBenchmark
         long sum = TPad.Pad(s_padSeed);
         for (int i = 0; i < iterations; i++)
         {
-            using Pooled<int> lease = pool.Rent(ElementLength, 1);
+            Pooled<int> lease = pool.Rent(ElementLength, 1);
             sum += lease.AsSpan()[0];
+            lease.Dispose();
         }
 
         return sum;
@@ -305,6 +371,43 @@ internal static class PoolRedesignBenchmark
             span.Fill(1);
             sum += span[0];
             ArrayPool<int>.Shared.Return(array);
+        }
+
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long RunRentSharedUsing<TPad>(int iterations)
+        where TPad : struct, ILayoutPad
+    {
+        long sum = TPad.Pad(s_padSeed);
+        for (int i = 0; i < iterations; i++)
+        {
+            using Pooled<int> lease = NativePool<int>.RentShared(ElementLength, 1);
+            sum += lease.AsSpan()[0];
+        }
+
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long RunArrayPoolTry<TPad>(int iterations)
+        where TPad : struct, ILayoutPad
+    {
+        long sum = TPad.Pad(s_padSeed);
+        for (int i = 0; i < iterations; i++)
+        {
+            int[] array = ArrayPool<int>.Shared.Rent(ElementLength);
+            try
+            {
+                Span<int> span = array.AsSpan(0, ElementLength);
+                span.Fill(1);
+                sum += span[0];
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(array);
+            }
         }
 
         return sum;

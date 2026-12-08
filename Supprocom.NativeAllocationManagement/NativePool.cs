@@ -11,9 +11,8 @@ namespace Supprocom.NativeAllocationManagement;
 public sealed partial class NativePool<T> : IDisposable
     where T : unmanaged
 {
-    // Its own thread-static: one load chain shorter than a thread-state slot,
-    // which this hot getter would otherwise pay on every rent. Non-null means active:
-    // Dispose and Retire clear it (ForgetShared), so the getter compares no lifecycle.
+    // Its own thread-static: CoreCLR 10 expands it inline when NativePool<T> has no .cctor.
+    // Non-null means active: Dispose and Retire clear it (ForgetShared).
     [ThreadStatic]
     private static NativePool<T>? t_shared;
 
@@ -26,7 +25,11 @@ public sealed partial class NativePool<T> : IDisposable
     /// native memory when the thread ends.
     /// </remarks>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "Like ArrayPool<T>.Shared, the per-thread instance is selected by the element type.")]
-    public static NativePool<T> Shared => t_shared ?? CreateShared();
+    public static NativePool<T> Shared
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => t_shared ?? CreateShared();
+    }
 
     /// <summary>[wording: RentShared]</summary>
     /// <param name="length">[wording: length]</param>
