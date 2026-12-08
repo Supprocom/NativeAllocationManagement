@@ -43,6 +43,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             : 0;
 
     private readonly NativeMemoryReturn _returnMemoryOnDispose;
+    private readonly uint _expectedRefHigh32;
     private NativeMemoryBudget? _budget;
     private NativeOwnerThread _owner;
     private bool _isShared;
@@ -172,6 +173,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         NativeMemoryReturnValidation.Validate(returnMemoryOnDispose, nameof(returnMemoryOnDispose));
         NativeThreadState thread = NativeThreadState.Current;
         Id = NativeOwnerIdentity.Next(thread);
+        _expectedRefHigh32 = NativeHandleBits.OwnerId30(Id);
         ArgumentOutOfRangeException.ThrowIfNegative(preLease);
         _returnMemoryOnDispose = returnMemoryOnDispose;
         if (budget is not null)
@@ -775,6 +777,11 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             FreeStandaloneSlot(ref slot);
         }
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryValidateObjectViewFast(nint pointer, uint gen) =>
+        (((uint)_fastGate | (gen & StandaloneBit)) == 0)
+        && ((*ChunkGenSlot(pointer) & ~BorrowBit) == gen);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ValidateLease(nint pointer, uint gen, string operation)
@@ -2515,4 +2522,197 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     private void IncrementHistory(ref long counter) =>
         NativeOwnerHistory.Increment(ref counter, ref _historyOverflowed);
+
+    internal void ValidateOwnerForObject(string operation) => ValidateOwner(operation);
+
+    /// <summary>[wording: AllocateObject]</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public NativeRef<TObject> AllocateObject<TObject>()
+        where TObject : class
+    {
+        ValidateOwner("New");
+        if (ChunkClassCount() > 0)
+        {
+            ref nint head = ref Head(0);
+            nint p = head;
+            if (p != 0)
+            {
+                head = *(nint*)p;
+                uint* g = ChunkGenSlot(p);
+                uint gen = *g | LeasedBit;
+                *g = gen;
+                _liveLeaseCount++;
+                _requestedBytes += Unsafe.SizeOf<T>();
+                NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(p & ~(nint)ChunkMask);
+                uint chunkId = h->ChunkId;
+                uint tableEpoch;
+                if (chunkId == NoEntry)
+                {
+                    GetOrAssignChunkEntry(h, out chunkId, out tableEpoch);
+                }
+                else
+                {
+                    tableEpoch = h->TableEpoch;
+                }
+
+                int shift = ByteShiftForClass(0);
+                uint slot = (uint)((p - (nint)h - FirstBlockOffset) >> shift);
+                Unsafe.AsRef<T>((void*)p) = default;
+                (ulong ca, ulong cb) = NativeHandleBits.PackPoolChunked(Id, chunkId, tableEpoch, slot, gen);
+                return new NativeRef<TObject>(ca, cb);
+            }
+        }
+
+        byte* ptr = AllocateRawBytesTrusted(1, out ulong a, out ulong b);
+        Unsafe.AsRef<T>(ptr) = default;
+        return new NativeRef<TObject>(a, b);
+    }
+
+    /// <summary>[wording: ResolveObjectRef]</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ref T ResolveObjectRef<TObject>(NativeRef<TObject> handle)
+        where TObject : class
+    {
+        ulong a = handle._a;
+        ulong b = handle._b;
+        uint gen = (uint)b;
+        if (ChunkClassCount() > 0
+            && _lifecycle == NativeOwnerLifecycle.Active
+            && (uint)(a >> 32) == _expectedRefHigh32
+            && (gen & (StandaloneBit | LeasedBit)) == LeasedBit
+            && _owner.IsCurrent())
+        {
+            NativeHandleBits.UnpackPoolChunked(a, b, out uint chunkId, out uint chunkEpoch, out uint slot, out _);
+            int shift = ByteShiftForClass(0);
+            uint blockCount = (uint)((ChunkBytes - FirstBlockOffset) >> shift);
+            if (chunkId < _entryCount && slot < blockCount)
+            {
+                NativeBlockChunkEntry* e = Entry(chunkId);
+                if (e->Epoch == chunkEpoch && (chunkEpoch & 1u) != 0)
+                {
+                    nint candidate = e->Chunk + FirstBlockOffset + ((nint)slot << shift);
+                    if ((*ChunkGenSlot(candidate) & ~BorrowBit) == gen)
+                    {
+                        return ref Unsafe.AsRef<T>((void*)candidate);
+                    }
+                }
+            }
+        }
+
+        return ref ResolveObjectRefSlow(a, b);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ref T ResolveObjectRefSlow(ulong a, ulong b)
+    {
+        if ((a | b) == 0)
+        {
+            ThrowUninitializedHandle("Get");
+        }
+
+        byte* ptr = ResolveRawBytes(a, b, 1, "Get");
+        return ref Unsafe.AsRef<T>(ptr);
+    }
+
+    [DoesNotReturn]
+    private static void ThrowUninitializedHandle(string operation) =>
+        throw new NativeAllocationUninitializedException("NativeRef", operation);
+
+    /// <summary>[wording: FreeObject]</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public void FreeObject<TObject>(NativeRef<TObject> handle)
+        where TObject : class
+    {
+        if (handle.IsNull)
+        {
+            ThrowUninitializedHandle("Free");
+        }
+
+        FreeRawBytes(handle._a, handle._b, 1, "Free");
+    }
+
+    internal byte* AllocateRawBytes(int length, out ulong a, out ulong b)
+    {
+        ValidateOwner("Allocate");
+        return AllocateRawBytesTrusted(length, out a, out b);
+    }
+
+    private byte* AllocateRawBytesTrusted(int length, out ulong a, out ulong b)
+    {
+        Pooled<T> lease = RentUninitializedTrusted(length);
+        nint ptr = lease._pointer;
+        uint gen = lease._gen;
+        if ((gen & StandaloneBit) == 0)
+        {
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(ptr & ~(nint)ChunkMask);
+            GetOrAssignChunkEntry(h, out uint chunkId, out uint tableEpoch);
+            uint slot = (uint)((ptr - (nint)h - FirstBlockOffset) >> h->Shift);
+            (a, b) = NativeHandleBits.PackPoolChunked(Id, chunkId, tableEpoch, slot, gen);
+            return (byte*)ptr;
+        }
+
+        int standaloneIndex = FindStandaloneSlotByPointer(ptr);
+        (a, b) = NativeHandleBits.PackPoolStandalone(Id, (uint)standaloneIndex, gen);
+        return (byte*)ptr;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal byte* ResolveRawBytes(ulong a, ulong b, int length, string operation)
+    {
+        ValidateOwner(operation);
+        if (NativeHandleBits.Kind(a) != NativeHandleBits.KindPool
+            || NativeHandleBits.UnpackOwnerId30(a) != NativeHandleBits.OwnerId30(Id))
+        {
+            ThrowCrossOwnerHandle(operation);
+        }
+
+        uint gen = (uint)b;
+        if ((gen & StandaloneBit) == 0)
+        {
+            NativeHandleBits.UnpackPoolChunked(a, b, out uint chunkId, out uint chunkEpoch, out uint slot, out _);
+            if (!TryResolveChunkSlot(chunkId, chunkEpoch, slot, gen, out nint ptr))
+            {
+                ThrowStaleGen(gen, 0, operation);
+            }
+
+            return (byte*)ptr;
+        }
+
+        uint idx = (uint)a;
+        if (_standalone is null || idx >= (uint)_standaloneCount)
+        {
+            ThrowStaleGen(gen, 0, operation);
+        }
+
+        ref StandaloneSlot standalone = ref _standalone[idx];
+        if ((standalone.Pointer == 0 && length > 0)
+            || (standalone.Gen & ~BorrowBit) != gen
+            || length > standalone.ElementCapacity)
+        {
+            ThrowStaleGen(gen, standalone.Gen, operation);
+        }
+
+        return (byte*)standalone.Pointer;
+    }
+
+    internal void FreeRawBytes(ulong a, ulong b, int length, string operation)
+    {
+        byte* ptr = ResolveRawBytes(a, b, length, operation);
+        uint gen = (uint)b;
+        Return((nint)ptr, gen, length);
+    }
+
+    [DoesNotReturn]
+    private void ThrowCrossOwnerHandle(string operation) =>
+        throw new NativeAllocationStateException(
+            $"NativePool.{operation} rejected a handle belonging to another allocator.",
+            OwnerKind,
+            generation: 0,
+            currentGeneration: 0,
+            operation,
+            activeOperationCount: _activeBorrowCount,
+            allocationId: 0,
+            _lifecycle);
 }

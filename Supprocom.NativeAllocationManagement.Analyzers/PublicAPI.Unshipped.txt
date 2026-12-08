@@ -1,1 +1,5 @@
 #nullable enable
+Supprocom.NativeAllocationManagement.Analyzers.NativeObjectUsageAnalyzer
+Supprocom.NativeAllocationManagement.Analyzers.NativeObjectUsageAnalyzer.NativeObjectUsageAnalyzer() -> void
+override Supprocom.NativeAllocationManagement.Analyzers.NativeObjectUsageAnalyzer.Initialize(Microsoft.CodeAnalysis.Diagnostics.AnalysisContext! context) -> void
+override Supprocom.NativeAllocationManagement.Analyzers.NativeObjectUsageAnalyzer.SupportedDiagnostics.get -> System.Collections.Immutable.ImmutableArray<Microsoft.CodeAnalysis.DiagnosticDescriptor!>

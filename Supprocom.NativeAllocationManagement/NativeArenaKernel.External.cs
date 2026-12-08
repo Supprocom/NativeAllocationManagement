@@ -27,6 +27,7 @@ internal sealed unsafe partial class NativeArenaKernel
         NativeThreadState thread = NativeThreadState.Current;
         _owner = new NativeOwnerThread(thread);
         _lifecycle = NativeOwnerLifecycle.Active;
+        RefreshObjectStamps();
         _guard = NativeFinalizationGuard.Rent(thread, this);
         _prepared = true;
         _preparation = preparation;
@@ -88,6 +89,7 @@ internal sealed unsafe partial class NativeArenaKernel
             {
                 InitializeExternalLane(ref _ordinary, nextHeader, data,
                     preparation.OrdinaryBytes, metricsEpoch);
+                RefreshObjectStamps();
                 nextHeader = (ArenaSegmentHeader*)((byte*)nextHeader + HeaderBytes);
             }
             if (preparation.ScopedBytes != 0)

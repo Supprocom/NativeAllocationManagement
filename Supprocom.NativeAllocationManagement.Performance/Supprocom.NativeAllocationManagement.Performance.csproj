@@ -20,6 +20,7 @@
     <Compile Remove="NativeCompilerCostWorker.cs" />
     <ProjectReference Include="..\Supprocom.NativeAllocationManagement\Supprocom.NativeAllocationManagement.csproj" />
     <ProjectReference Include="..\Supprocom.NativeAllocationManagement.Analyzers\Supprocom.NativeAllocationManagement.Analyzers.csproj" />
+    <ProjectReference Include="..\Supprocom.NativeAllocationManagement.Generators\Supprocom.NativeAllocationManagement.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\SharedContract\SharedContract.csproj" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
   </ItemGroup>

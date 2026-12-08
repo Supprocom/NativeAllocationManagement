@@ -23,6 +23,7 @@ internal sealed unsafe partial class NativeArenaKernel
         NativeThreadState thread = NativeThreadState.Current;
         _owner = new NativeOwnerThread(thread);
         _lifecycle = NativeOwnerLifecycle.Active;
+        RefreshObjectStamps();
         _guard = NativeFinalizationGuard.Rent(thread, this);
         _prepared = true;
         _preparation = preparation;

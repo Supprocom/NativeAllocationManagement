@@ -96,3 +96,104 @@ Supprocom.NativeAllocationManagement.NativeShared<T>.AsMemory() -> System.ReadOn
 *REMOVED*static Supprocom.NativeAllocationManagement.NativeLeaseOperations.Access<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TEighth>(scoped Supprocom.NativeAllocationManagement.ArenaLease<TFirst> first, scoped Supprocom.NativeAllocationManagement.ArenaLease<TSecond> second, scoped Supprocom.NativeAllocationManagement.ArenaLease<TThird> third, scoped Supprocom.NativeAllocationManagement.ArenaLease<TFourth> fourth, scoped Supprocom.NativeAllocationManagement.ArenaLease<TFifth> fifth, scoped Supprocom.NativeAllocationManagement.ArenaLease<TSixth> sixth, scoped Supprocom.NativeAllocationManagement.ArenaLease<TSeventh> seventh, scoped Supprocom.NativeAllocationManagement.ArenaLease<TEighth> eighth, Supprocom.NativeAllocationManagement.NativeLeaseOctupleAction<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TEighth>! action) -> void
 static Supprocom.NativeAllocationManagement.NativePool<T>.RentShared(int length, T value) -> Supprocom.NativeAllocationManagement.Pooled<T>
 static Supprocom.NativeAllocationManagement.NativePool<T>.RentSharedUninitialized(int length) -> Supprocom.NativeAllocationManagement.Pooled<T>
+Supprocom.NativeAllocationManagement.INativeObject<TSelf>
+Supprocom.NativeAllocationManagement.INativeObject<TSelf>.AllocateIn(Supprocom.NativeAllocationManagement.NativeArena! arena) -> Supprocom.NativeAllocationManagement.NativeRef<TSelf!>
+Supprocom.NativeAllocationManagement.INativeObject<TSelf>.AllocateIn(scoped in Supprocom.NativeAllocationManagement.NativeRegion region) -> Supprocom.NativeAllocationManagement.NativeRef<TSelf!>
+Supprocom.NativeAllocationManagement.NativeArena.AllocateObject<TObject, TData>() -> Supprocom.NativeAllocationManagement.NativeRef<TObject!>
+Supprocom.NativeAllocationManagement.NativeArena.New<T>() -> Supprocom.NativeAllocationManagement.NativeRef<T!>
+Supprocom.NativeAllocationManagement.NativeArena.ObjectViewOwner() -> object!
+Supprocom.NativeAllocationManagement.NativeArena.ResolveObjectRef<TObject, TData>(Supprocom.NativeAllocationManagement.NativeRef<TObject!> handle) -> TData
+Supprocom.NativeAllocationManagement.NativeList<T>
+Supprocom.NativeAllocationManagement.NativeList<T>.NativeList() -> void
+Supprocom.NativeAllocationManagement.NativeList<T>.Add(Supprocom.NativeAllocationManagement.NativeArena! arena, T item) -> void
+Supprocom.NativeAllocationManagement.NativeList<T>.Add(Supprocom.NativeAllocationManagement.NativePool<byte>! pool, T item) -> void
+Supprocom.NativeAllocationManagement.NativeList<T>.Add(scoped in Supprocom.NativeAllocationManagement.NativeRegion region, T item) -> void
+Supprocom.NativeAllocationManagement.NativeList<T>.AsSpan(Supprocom.NativeAllocationManagement.NativeArena! arena) -> System.Span<T>
+Supprocom.NativeAllocationManagement.NativeList<T>.AsSpan(Supprocom.NativeAllocationManagement.NativePool<byte>! pool) -> System.Span<T>
+Supprocom.NativeAllocationManagement.NativeList<T>.AsSpan(scoped in Supprocom.NativeAllocationManagement.NativeRegion region) -> System.Span<T>
+Supprocom.NativeAllocationManagement.NativeList<T>.Clear(Supprocom.NativeAllocationManagement.NativeArena! arena) -> void
+Supprocom.NativeAllocationManagement.NativeList<T>.Clear(Supprocom.NativeAllocationManagement.NativePool<byte>! pool) -> void
+Supprocom.NativeAllocationManagement.NativeList<T>.Clear(scoped in Supprocom.NativeAllocationManagement.NativeRegion region) -> void
+Supprocom.NativeAllocationManagement.NativeList<T>.Equals(Supprocom.NativeAllocationManagement.NativeList<T> other) -> bool
+Supprocom.NativeAllocationManagement.NativeList<T>.Free(Supprocom.NativeAllocationManagement.NativePool<byte>! pool) -> void
+Supprocom.NativeAllocationManagement.NativeList<T>.Get(Supprocom.NativeAllocationManagement.NativeArena! arena, int index) -> T
+Supprocom.NativeAllocationManagement.NativeList<T>.Get(Supprocom.NativeAllocationManagement.NativePool<byte>! pool, int index) -> T
+Supprocom.NativeAllocationManagement.NativeList<T>.Get(scoped in Supprocom.NativeAllocationManagement.NativeRegion region, int index) -> T
+Supprocom.NativeAllocationManagement.NativeList<T>.GetCapacity(Supprocom.NativeAllocationManagement.NativeArena! arena) -> int
+Supprocom.NativeAllocationManagement.NativeList<T>.GetCapacity(Supprocom.NativeAllocationManagement.NativePool<byte>! pool) -> int
+Supprocom.NativeAllocationManagement.NativeList<T>.GetCapacity(scoped in Supprocom.NativeAllocationManagement.NativeRegion region) -> int
+Supprocom.NativeAllocationManagement.NativeList<T>.GetCount(Supprocom.NativeAllocationManagement.NativeArena! arena) -> int
+Supprocom.NativeAllocationManagement.NativeList<T>.GetCount(Supprocom.NativeAllocationManagement.NativePool<byte>! pool) -> int
+Supprocom.NativeAllocationManagement.NativeList<T>.GetCount(scoped in Supprocom.NativeAllocationManagement.NativeRegion region) -> int
+Supprocom.NativeAllocationManagement.NativeList<T>.IsNull.get -> bool
+Supprocom.NativeAllocationManagement.NativeList<T>.RemoveAt(Supprocom.NativeAllocationManagement.NativeArena! arena, int index) -> void
+Supprocom.NativeAllocationManagement.NativeList<T>.RemoveAt(Supprocom.NativeAllocationManagement.NativePool<byte>! pool, int index) -> void
+Supprocom.NativeAllocationManagement.NativeList<T>.RemoveAt(scoped in Supprocom.NativeAllocationManagement.NativeRegion region, int index) -> void
+Supprocom.NativeAllocationManagement.NativeList<T>.Set(Supprocom.NativeAllocationManagement.NativeArena! arena, int index, T value) -> void
+Supprocom.NativeAllocationManagement.NativeList<T>.Set(Supprocom.NativeAllocationManagement.NativePool<byte>! pool, int index, T value) -> void
+Supprocom.NativeAllocationManagement.NativeList<T>.Set(scoped in Supprocom.NativeAllocationManagement.NativeRegion region, int index, T value) -> void
+override Supprocom.NativeAllocationManagement.NativeList<T>.Equals(object? obj) -> bool
+override Supprocom.NativeAllocationManagement.NativeList<T>.GetHashCode() -> int
+override Supprocom.NativeAllocationManagement.NativeList<T>.ToString() -> string!
+static Supprocom.NativeAllocationManagement.NativeList<T>.Create(Supprocom.NativeAllocationManagement.NativeArena! arena) -> Supprocom.NativeAllocationManagement.NativeList<T>
+static Supprocom.NativeAllocationManagement.NativeList<T>.Create(Supprocom.NativeAllocationManagement.NativeArena! arena, int initialCapacity) -> Supprocom.NativeAllocationManagement.NativeList<T>
+static Supprocom.NativeAllocationManagement.NativeList<T>.Create(Supprocom.NativeAllocationManagement.NativePool<byte>! pool) -> Supprocom.NativeAllocationManagement.NativeList<T>
+static Supprocom.NativeAllocationManagement.NativeList<T>.Create(Supprocom.NativeAllocationManagement.NativePool<byte>! pool, int initialCapacity) -> Supprocom.NativeAllocationManagement.NativeList<T>
+static Supprocom.NativeAllocationManagement.NativeList<T>.Create(scoped in Supprocom.NativeAllocationManagement.NativeRegion region) -> Supprocom.NativeAllocationManagement.NativeList<T>
+static Supprocom.NativeAllocationManagement.NativeList<T>.Create(scoped in Supprocom.NativeAllocationManagement.NativeRegion region, int initialCapacity) -> Supprocom.NativeAllocationManagement.NativeList<T>
+static Supprocom.NativeAllocationManagement.NativeList<T>.Null.get -> Supprocom.NativeAllocationManagement.NativeList<T>
+static Supprocom.NativeAllocationManagement.NativeList<T>.operator !=(Supprocom.NativeAllocationManagement.NativeList<T> left, Supprocom.NativeAllocationManagement.NativeList<T> right) -> bool
+static Supprocom.NativeAllocationManagement.NativeList<T>.operator ==(Supprocom.NativeAllocationManagement.NativeList<T> left, Supprocom.NativeAllocationManagement.NativeList<T> right) -> bool
+Supprocom.NativeAllocationManagement.NativeObjectRuntime
+static Supprocom.NativeAllocationManagement.NativeObjectRuntime.Access<TData, TState>(object? owner, ref TData data, ulong stamp, byte kind, TState state, Supprocom.NativeAllocationManagement.NativeObjectAction<TData, TState>! action) -> void
+static Supprocom.NativeAllocationManagement.NativeObjectRuntime.ArenaStamp(object! owner) -> ulong
+static Supprocom.NativeAllocationManagement.NativeObjectRuntime.PoolStamp<T>(Supprocom.NativeAllocationManagement.NativeRef<T!> handle) -> uint
+static Supprocom.NativeAllocationManagement.NativeObjectRuntime.RegionStamp(object! owner) -> uint
+static Supprocom.NativeAllocationManagement.NativeObjectRuntime.Validate<TData>(object? owner, ref TData data, ulong stamp, byte kind) -> void
+Supprocom.NativeAllocationManagement.NativeObjectViewAttribute
+Supprocom.NativeAllocationManagement.NativeObjectViewAttribute.NativeObjectViewAttribute(System.Type! objectType) -> void
+Supprocom.NativeAllocationManagement.NativeObjectViewAttribute.ObjectType.get -> System.Type!
+Supprocom.NativeAllocationManagement.NativePool<T>.AllocateObject<TObject>() -> Supprocom.NativeAllocationManagement.NativeRef<TObject!>
+Supprocom.NativeAllocationManagement.NativePool<T>.FreeObject<TObject>(Supprocom.NativeAllocationManagement.NativeRef<TObject!> handle) -> void
+Supprocom.NativeAllocationManagement.NativePool<T>.ResolveObjectRef<TObject>(Supprocom.NativeAllocationManagement.NativeRef<TObject!> handle) -> T
+Supprocom.NativeAllocationManagement.NativeRef<T>
+Supprocom.NativeAllocationManagement.NativeRef<T>.NativeRef() -> void
+Supprocom.NativeAllocationManagement.NativeRef<T>.Equals(Supprocom.NativeAllocationManagement.NativeRef<T!> other) -> bool
+Supprocom.NativeAllocationManagement.NativeRef<T>.IsNull.get -> bool
+override Supprocom.NativeAllocationManagement.NativeRef<T>.Equals(object? obj) -> bool
+override Supprocom.NativeAllocationManagement.NativeRef<T>.GetHashCode() -> int
+override Supprocom.NativeAllocationManagement.NativeRef<T>.ToString() -> string!
+static Supprocom.NativeAllocationManagement.NativeRef<T>.Null.get -> Supprocom.NativeAllocationManagement.NativeRef<T!>
+static Supprocom.NativeAllocationManagement.NativeRef<T>.operator !=(Supprocom.NativeAllocationManagement.NativeRef<T!> left, Supprocom.NativeAllocationManagement.NativeRef<T!> right) -> bool
+static Supprocom.NativeAllocationManagement.NativeRef<T>.operator ==(Supprocom.NativeAllocationManagement.NativeRef<T!> left, Supprocom.NativeAllocationManagement.NativeRef<T!> right) -> bool
+Supprocom.NativeAllocationManagement.NativeRegion.AllocateObject<TObject, TData>() -> Supprocom.NativeAllocationManagement.NativeRef<TObject!>
+Supprocom.NativeAllocationManagement.NativeRegion.New<T>() -> Supprocom.NativeAllocationManagement.NativeRef<T!>
+Supprocom.NativeAllocationManagement.NativeRegion.ObjectViewOwner() -> object!
+Supprocom.NativeAllocationManagement.NativeRegion.ResolveObjectRef<TObject, TData>(Supprocom.NativeAllocationManagement.NativeRef<TObject!> handle) -> TData
+Supprocom.NativeAllocationManagement.NativeText
+Supprocom.NativeAllocationManagement.NativeText.NativeText() -> void
+Supprocom.NativeAllocationManagement.NativeText.AsSpan(Supprocom.NativeAllocationManagement.NativeArena! arena) -> System.ReadOnlySpan<byte>
+Supprocom.NativeAllocationManagement.NativeText.AsSpan(Supprocom.NativeAllocationManagement.NativePool<byte>! pool) -> System.ReadOnlySpan<byte>
+Supprocom.NativeAllocationManagement.NativeText.AsSpan(scoped in Supprocom.NativeAllocationManagement.NativeRegion region) -> System.ReadOnlySpan<byte>
+Supprocom.NativeAllocationManagement.NativeText.Equals(Supprocom.NativeAllocationManagement.NativeText other) -> bool
+Supprocom.NativeAllocationManagement.NativeText.Free(Supprocom.NativeAllocationManagement.NativePool<byte>! pool) -> void
+Supprocom.NativeAllocationManagement.NativeText.GetString(Supprocom.NativeAllocationManagement.NativeArena! arena) -> string!
+Supprocom.NativeAllocationManagement.NativeText.GetString(Supprocom.NativeAllocationManagement.NativePool<byte>! pool) -> string!
+Supprocom.NativeAllocationManagement.NativeText.GetString(scoped in Supprocom.NativeAllocationManagement.NativeRegion region) -> string!
+Supprocom.NativeAllocationManagement.NativeText.IsEmpty.get -> bool
+Supprocom.NativeAllocationManagement.NativeText.Length.get -> int
+override Supprocom.NativeAllocationManagement.NativeText.Equals(object? obj) -> bool
+override Supprocom.NativeAllocationManagement.NativeText.GetHashCode() -> int
+override Supprocom.NativeAllocationManagement.NativeText.ToString() -> string!
+static Supprocom.NativeAllocationManagement.NativeText.Create(Supprocom.NativeAllocationManagement.NativeArena! arena, scoped System.ReadOnlySpan<byte> utf8) -> Supprocom.NativeAllocationManagement.NativeText
+static Supprocom.NativeAllocationManagement.NativeText.Create(Supprocom.NativeAllocationManagement.NativeArena! arena, scoped System.ReadOnlySpan<char> text) -> Supprocom.NativeAllocationManagement.NativeText
+static Supprocom.NativeAllocationManagement.NativeText.Create(Supprocom.NativeAllocationManagement.NativePool<byte>! pool, scoped System.ReadOnlySpan<byte> utf8) -> Supprocom.NativeAllocationManagement.NativeText
+static Supprocom.NativeAllocationManagement.NativeText.Create(Supprocom.NativeAllocationManagement.NativePool<byte>! pool, scoped System.ReadOnlySpan<char> text) -> Supprocom.NativeAllocationManagement.NativeText
+static Supprocom.NativeAllocationManagement.NativeText.Create(scoped in Supprocom.NativeAllocationManagement.NativeRegion region, scoped System.ReadOnlySpan<byte> utf8) -> Supprocom.NativeAllocationManagement.NativeText
+static Supprocom.NativeAllocationManagement.NativeText.Create(scoped in Supprocom.NativeAllocationManagement.NativeRegion region, scoped System.ReadOnlySpan<char> text) -> Supprocom.NativeAllocationManagement.NativeText
+static Supprocom.NativeAllocationManagement.NativeText.Empty.get -> Supprocom.NativeAllocationManagement.NativeText
+static Supprocom.NativeAllocationManagement.NativeText.operator !=(Supprocom.NativeAllocationManagement.NativeText left, Supprocom.NativeAllocationManagement.NativeText right) -> bool
+static Supprocom.NativeAllocationManagement.NativeText.operator ==(Supprocom.NativeAllocationManagement.NativeText left, Supprocom.NativeAllocationManagement.NativeText right) -> bool
+Supprocom.NativeAllocationManagement.NativeTextAttribute
+Supprocom.NativeAllocationManagement.NativeTextAttribute.MaxUtf8Bytes.get -> int
+Supprocom.NativeAllocationManagement.NativeTextAttribute.NativeTextAttribute(int maxUtf8Bytes) -> void

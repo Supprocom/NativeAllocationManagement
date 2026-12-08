@@ -50,6 +50,16 @@ internal static class Program
             return PoolRedesignBenchmark.Run(args);
         }
 
+        if (args.Length != 0 && string.Equals(args[0], "--native-objects-bench", StringComparison.Ordinal))
+        {
+            return NativeObjectsBenchmark.Run(args);
+        }
+
+        if (args.Length != 0 && string.Equals(args[0], "--native-objects-worker", StringComparison.Ordinal))
+        {
+            return NativeObjectsBenchmark.RunWorker(args);
+        }
+
         if (args is ["--stress-pool", string poolThreads, string poolSeconds, string poolScenario])
         {
             return PoolStress.Run(int.Parse(poolThreads, CultureInfo.InvariantCulture), int.Parse(poolSeconds, CultureInfo.InvariantCulture), poolScenario);

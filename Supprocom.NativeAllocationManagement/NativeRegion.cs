@@ -58,6 +58,36 @@ public readonly ref struct NativeRegion
                 ? NativeOwnerLifecycle.Disposed
                 : _kernel.Lifecycle;
 
+    internal NativeRegionKernel KernelForObject(string operation) => GetKernel(operation);
+
+    /// <summary>[wording: New]</summary>
+    /// <typeparam name="T">[wording: T]</typeparam>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public NativeRef<T> New<T>()
+        where T : class, INativeObject<T> =>
+        T.AllocateIn(in this);
+
+    /// <summary>[wording: AllocateObject]</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public NativeRef<TObject> AllocateObject<TObject, TData>()
+        where TObject : class
+        where TData : unmanaged =>
+        GetKernel("New").AllocateObject<TObject, TData>();
+
+    /// <summary>[wording: ObjectViewOwner]</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public object ObjectViewOwner() => GetKernel("Get");
+
+    /// <summary>[wording: ResolveObjectRef]</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public ref TData ResolveObjectRef<TObject, TData>(NativeRef<TObject> handle)
+        where TObject : class
+        where TData : unmanaged =>
+        ref GetKernel("Get").ResolveObjectRef<TObject, TData>(handle);
+
     /// <summary>Gets the current Region storage statistics.</summary>
     public NativeOwnerStatistics GetStatistics() =>
         GetKernel(nameof(GetStatistics)).GetStatistics();
