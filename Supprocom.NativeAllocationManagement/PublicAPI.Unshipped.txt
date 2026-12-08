@@ -227,3 +227,55 @@ Supprocom.NativeAllocationManagement.NativeUtf8Table.TotalUtf8Bytes.get -> long
 Supprocom.NativeAllocationManagement.NativeUtf8Table.TryGetId(scoped System.ReadOnlySpan<byte> utf8, out Supprocom.NativeAllocationManagement.NativeUtf8Id id) -> bool
 Supprocom.NativeAllocationManagement.NativeUtf8Table.TryGetId(scoped System.ReadOnlySpan<char> text, out Supprocom.NativeAllocationManagement.NativeUtf8Id id) -> bool
 Supprocom.NativeAllocationManagement.NativeUtf8Table.this[Supprocom.NativeAllocationManagement.NativeUtf8Id id].get -> System.ReadOnlySpan<byte>
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap() -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativeArena! arena) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativeArena! arena, int capacity) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, int capacity) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativePool<byte>! pool) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativePool<byte>! pool, int capacity) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativeUtf8Table! utf8Keys) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativeUtf8Table! utf8Keys, Supprocom.NativeAllocationManagement.NativeArena! arena) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativeUtf8Table! utf8Keys, Supprocom.NativeAllocationManagement.NativeArena! arena, int capacity) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativeUtf8Table! utf8Keys, Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativeUtf8Table! utf8Keys, Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, int capacity) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativeUtf8Table! utf8Keys, Supprocom.NativeAllocationManagement.NativePool<byte>! pool) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativeUtf8Table! utf8Keys, Supprocom.NativeAllocationManagement.NativePool<byte>! pool, int capacity) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(Supprocom.NativeAllocationManagement.NativeUtf8Table! utf8Keys, int capacity) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.NativeMap(int capacity) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.AccessValue<TState>(TKey key, TState state, Supprocom.NativeAllocationManagement.NativeObjectAction<TValue, TState>! action) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.Add(TKey key, TValue value) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.Capacity.get -> int
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.Clear() -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.ContainsKey(TKey key) -> bool
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.Count.get -> int
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.Dispose() -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.EnsureCapacity(int capacity) -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.GetEnumerator() -> Supprocom.NativeAllocationManagement.NativeMapEnumerator<TKey, TValue>
+Supprocom.NativeAllocationManagement.NativeMapEnumerator<TKey, TValue>
+Supprocom.NativeAllocationManagement.NativeMapEnumerator<TKey, TValue>.Current.get -> System.Collections.Generic.KeyValuePair<TKey, TValue>
+Supprocom.NativeAllocationManagement.NativeMapEnumerator<TKey, TValue>.MoveNext() -> bool
+Supprocom.NativeAllocationManagement.NativeMapEnumerator<TKey, TValue>.NativeMapEnumerator() -> void
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.GetValueRef(TKey key, out bool found) -> TValue
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.GetValueRefOrAddDefault(TKey key, out bool exists) -> TValue
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.Id.get -> long
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.IsDisposed.get -> bool
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.Remove(TKey key) -> bool
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.Remove(TKey key, out TValue value) -> bool
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.TryAdd(TKey key, TValue value) -> bool
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.TryGetValue(TKey key, out TValue value) -> bool
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.Utf8Keys.get -> Supprocom.NativeAllocationManagement.NativeUtf8Table?
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.this[TKey key].get -> TValue
+Supprocom.NativeAllocationManagement.NativeMap<TKey, TValue>.this[TKey key].set -> void
+Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions
+static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.ContainsKey<TValue>(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, TValue>! map, scoped System.ReadOnlySpan<byte> utf8) -> bool
+static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.GetValueRef<TValue>(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, TValue>! map, scoped System.ReadOnlySpan<byte> utf8, out bool found) -> TValue
+static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.GetValueRefOrAddDefault<TValue>(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, TValue>! map, scoped System.ReadOnlySpan<byte> utf8, out bool exists) -> TValue
+static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.Increment(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, int>! map, scoped System.ReadOnlySpan<byte> utf8) -> int
+static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.Increment(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, int>! map, scoped System.ReadOnlySpan<byte> utf8, int delta) -> int
+static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.Increment(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, long>! map, scoped System.ReadOnlySpan<byte> utf8) -> long
+static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.Increment(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, long>! map, scoped System.ReadOnlySpan<byte> utf8, long delta) -> long
+static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.Remove<TValue>(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, TValue>! map, scoped System.ReadOnlySpan<byte> utf8) -> bool
+static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.Set<TValue>(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, TValue>! map, scoped System.ReadOnlySpan<byte> utf8, TValue value) -> void
+static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.TryGetValue<TValue>(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, TValue>! map, scoped System.ReadOnlySpan<byte> utf8, out TValue value) -> bool

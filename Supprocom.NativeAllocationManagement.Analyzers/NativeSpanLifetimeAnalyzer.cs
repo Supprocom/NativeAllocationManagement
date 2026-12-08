@@ -202,6 +202,19 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                     }
                 }
             }
+            else if (operation is ISimpleAssignmentOperation { Target: ILocalReferenceOperation mapTarget } mapAssignment
+                && symbols.IsNativeMap(mapTarget.Local.Type)
+                && Unwrap(mapAssignment.Value) is IObjectCreationOperation mapCreation)
+            {
+                foreach (IArgumentOperation arg in mapCreation.Arguments)
+                {
+                    if (symbols.IsAnyAllocator(arg.Parameter?.Type) && SymbolOf(arg.Value) is ISymbol allocatorSym)
+                    {
+                        origins[mapTarget.Local] = new LeaseOrigin(allocatorSym, scoped: false);
+                        break;
+                    }
+                }
+            }
         }
 
         return origins;
@@ -269,9 +282,39 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                     when Symbols.IsSpan(target.Local.Type)
                         || Symbols.IsMemory(target.Local.Type)
                         || _symbols.IsNativeObjectView(target.Local.Type)
-                        || target.Local.IsRef:
+                        || (target.Local.IsRef && assignment.IsRef):
                     Visit(assignment.Value);
                     Assign(target.Local, assignment.Value);
+                    return;
+                case IAssignmentOperation { Target: var assignTarget } mapAssign
+                    when Unwrap(assignTarget) is IPropertyReferenceOperation { Instance: { } mapInst } mapProp
+                        && _symbols.IsNativeMap(mapInst.Type):
+                    Visit(mapProp.Instance);
+                    foreach (IArgumentOperation arg in mapProp.Arguments)
+                    {
+                        Visit(arg);
+                    }
+
+                    Visit(mapAssign.Value);
+                    if (SymbolOf(mapInst) is ISymbol assignedMap)
+                    {
+                        End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, assignedMap), assignedMap.Name + "[] = ...");
+                    }
+
+                    return;
+                case IIncrementOrDecrementOperation { Target: var incTarget } mapInc
+                    when Unwrap(incTarget) is IPropertyReferenceOperation { Instance: { } mapInst2 }
+                        && _symbols.IsNativeMap(mapInst2.Type):
+                    foreach (IOperation child in mapInc.ChildOperations)
+                    {
+                        Visit(child);
+                    }
+
+                    if (SymbolOf(mapInst2) is ISymbol incrementedMap)
+                    {
+                        End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, incrementedMap), incrementedMap.Name + "[] = ...");
+                    }
+
                     return;
                 case ILocalReferenceOperation reference
                     when _state.Spans.TryGetValue(reference.Local, out SpanFact? fact) && fact.EndedBy is not null:
@@ -368,6 +411,13 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             if (_symbols.IsNativeObjectViewGet(invocation, out IOperation? viewOwnerOp, out IOperation? handleOp))
             {
                 return new SpanFact(SymbolOf(handleOp), SymbolOf(viewOwnerOp), scoped: false, endedBy: null, isMemory: false);
+            }
+
+            if (_symbols.IsNativeMapRefGet(invocation, out IOperation? mapOp))
+            {
+                ISymbol? mapSym = SymbolOf(mapOp);
+                LeaseOrigin? mapOrigin = mapSym is not null && _leases.TryGetValue(mapSym, out LeaseOrigin? knownMapOrigin) ? knownMapOrigin : null;
+                return new SpanFact(mapSym, mapOrigin?.Owner, scoped: false, endedBy: null, isMemory: false);
             }
 
             if (_symbols.IsNativeTextOrListAsSpan(invocation))
@@ -496,6 +546,16 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                 }
             }
 
+            if (invocation.Instance is null
+                && _symbols.IsNativeMapUtf8Ext(invocation.TargetMethod.ContainingType)
+                && name is "Increment" or "Set" or "GetValueRefOrAddDefault" or "Remove"
+                && invocation.Arguments.Length >= 1
+                && SymbolOf(invocation.Arguments[0].Value) is ISymbol extMap)
+            {
+                End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, extMap), extMap.Name + "." + name + "()");
+                return;
+            }
+
             if (receiver is null)
             {
                 return;
@@ -510,15 +570,22 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                     || _symbols.IsMemoryOwner(invocation.TargetMethod.ContainingType)
                     || _symbols.IsPoolOwner(invocation.TargetMethod.ContainingType)
                     || _symbols.IsBumpOwner(invocation.TargetMethod.ContainingType)
+                    || _symbols.IsNativeMap(invocation.TargetMethod.ContainingType)
                     || _symbols.IsLease(receiverType)
                     || _symbols.IsMemoryOwner(receiverType)
                     || _symbols.IsPoolOwner(receiverType)
-                    || _symbols.IsBumpOwner(receiverType)))
+                    || _symbols.IsBumpOwner(receiverType)
+                    || _symbols.IsNativeMap(receiverType)))
             {
                 End(
                     fact => SymbolEqualityComparer.Default.Equals(fact.Lease, receiver)
                         || SymbolEqualityComparer.Default.Equals(fact.Owner, receiver),
                     receiver.Name + ".Dispose()");
+            }
+            else if ((_symbols.IsNativeMap(invocation.TargetMethod.ContainingType) || _symbols.IsNativeMap(receiverType))
+                && name is "Add" or "TryAdd" or "GetValueRefOrAddDefault" or "Remove" or "Clear" or "EnsureCapacity")
+            {
+                End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, receiver), receiver.Name + "." + name + "()");
             }
             else if (_symbols.IsPoolOwner(invocation.TargetMethod.ContainingType)
                 && name is "TrimRetainedMemory" or "TrimRetainedMemoryByBytes" or "TrimRetainedMemoryByLeaseSize")
@@ -669,6 +736,8 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         private readonly INamedTypeSymbol? _nativeText;
         private readonly INamedTypeSymbol? _nativeList;
         private readonly INamedTypeSymbol? _utf8Table;
+        private readonly INamedTypeSymbol? _nativeMap;
+        private readonly INamedTypeSymbol? _nativeMapUtf8Ext;
 
         internal Symbols(Compilation compilation)
         {
@@ -693,6 +762,8 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             _nativeText = runtime.GetTypeByMetadataName(Namespace + "NativeText");
             _nativeList = runtime.GetTypeByMetadataName(Namespace + "NativeList`1");
             _utf8Table = runtime.GetTypeByMetadataName(Namespace + "NativeUtf8Table");
+            _nativeMap = runtime.GetTypeByMetadataName(Namespace + "NativeMap`2");
+            _nativeMapUtf8Ext = runtime.GetTypeByMetadataName(Namespace + "NativeMapUtf8Extensions");
         }
 
         internal bool IsAvailable => _pooled is not null;
@@ -779,9 +850,38 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             && invocation.TargetMethod.Name is "AsSpan" or "AsReadOnlySpan"
             && IsNativeTextOrList(invocation.TargetMethod.ContainingType);
 
+        internal bool IsNativeMap(ITypeSymbol? type) => Is(type, _nativeMap);
+
+        internal bool IsNativeMapUtf8Ext(ITypeSymbol? type) => Is(type, _nativeMapUtf8Ext);
+
+        internal bool IsNativeMapRefGet(IInvocationOperation invocation, out IOperation? mapOp)
+        {
+            mapOp = null;
+            if (invocation.TargetMethod.RefKind == RefKind.None)
+            {
+                return false;
+            }
+
+            if (invocation.Instance is not null && IsNativeMap(invocation.TargetMethod.ContainingType))
+            {
+                mapOp = invocation.Instance;
+                return true;
+            }
+
+            if (invocation.Instance is null
+                && IsNativeMapUtf8Ext(invocation.TargetMethod.ContainingType)
+                && invocation.Arguments.Length >= 1)
+            {
+                mapOp = invocation.Arguments[0].Value;
+                return true;
+            }
+
+            return false;
+        }
+
         internal bool IsNativeObjectTrackable(IOperation operation) =>
             (operation is IInvocationOperation inv
-                && (IsNativeObjectView(inv.Type) || IsNativeTextOrListAsSpan(inv)))
+                && (IsNativeObjectView(inv.Type) || IsNativeTextOrListAsSpan(inv) || IsNativeMapRefGet(inv, out _)))
             || (operation is ISimpleAssignmentOperation { Target: ILocalReferenceOperation local }
                 && IsNativeObjectView(local.Local.Type))
             || (operation is IPropertyReferenceOperation { Instance: { } inst } prop

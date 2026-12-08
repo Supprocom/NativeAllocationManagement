@@ -70,6 +70,16 @@ internal static class Program
             return Utf8TableBenchmark.RunWorker(args);
         }
 
+        if (args.Length != 0 && string.Equals(args[0], "--native-map-bench", StringComparison.Ordinal))
+        {
+            return NativeMapBenchmark.Run(args);
+        }
+
+        if (args.Length != 0 && string.Equals(args[0], "--native-map-worker", StringComparison.Ordinal))
+        {
+            return NativeMapBenchmark.RunWorker(args);
+        }
+
         if (args is ["--stress-pool", string poolThreads, string poolSeconds, string poolScenario])
         {
             return PoolStress.Run(int.Parse(poolThreads, CultureInfo.InvariantCulture), int.Parse(poolSeconds, CultureInfo.InvariantCulture), poolScenario);

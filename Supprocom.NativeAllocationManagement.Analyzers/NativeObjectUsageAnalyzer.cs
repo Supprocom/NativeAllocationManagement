@@ -113,6 +113,19 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
                 AssignOrigin(targetLocal.Local, assignment.Value, symbols, origins);
                 return;
 
+            case IVariableDeclaratorOperation mapDeclarator
+                when symbols.IsNativeMap(mapDeclarator.Symbol.Type)
+                    && mapDeclarator.Initializer?.Value is { } mapInit:
+                Walk(mapInit, symbols, origins, context);
+                AssignMapUtf8Origin(mapDeclarator.Symbol, mapInit, symbols, origins);
+                return;
+
+            case ISimpleAssignmentOperation { Target: ILocalReferenceOperation mapLocalTarget } mapAssign
+                when symbols.IsNativeMap(mapLocalTarget.Local.Type):
+                Walk(mapAssign.Value, symbols, origins, context);
+                AssignMapUtf8Origin(mapLocalTarget.Local, mapAssign.Value, symbols, origins);
+                return;
+
             case IInvocationOperation invocation:
                 CheckCrossAllocatorInvocation(invocation, symbols, origins, context);
                 RecordOutHandleOrigins(invocation, symbols, origins);
@@ -149,6 +162,27 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
         }
 
         origins.Remove(local);
+    }
+
+    private static void AssignMapUtf8Origin(
+        ILocalSymbol mapLocal,
+        IOperation value,
+        Symbols symbols,
+        Dictionary<ILocalSymbol, ISymbol> origins)
+    {
+        if (Unwrap(value) is IObjectCreationOperation creation)
+        {
+            foreach (IArgumentOperation arg in creation.Arguments)
+            {
+                if (symbols.IsUtf8Table(arg.Parameter?.Type) && SymbolOf(arg.Value) is ISymbol tableSym)
+                {
+                    origins[mapLocal] = tableSym;
+                    return;
+                }
+            }
+        }
+
+        origins.Remove(mapLocal);
     }
 
     private static bool TryGetAllocationOwner(IInvocationOperation invocation, Symbols symbols, out ISymbol? owner)
@@ -203,7 +237,27 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        // Case 2: Get / Free / ResolveObject / FreeObject / Equals / ToString taking an allocator and a NativeRef<T> or NativeUtf8Id.
+        // Case 2: NativeMap<NativeUtf8Id, TValue> method called with a NativeUtf8Id from a different NativeUtf8Table.
+        if (invocation.Instance is not null
+            && symbols.IsNativeMap(invocation.Instance.Type)
+            && Unwrap(invocation.Instance) is ILocalReferenceOperation mapLocal
+            && origins.TryGetValue(mapLocal.Local, out ISymbol? expectedTable)
+            && invocation.Arguments.Length >= 1
+            && symbols.IsUtf8Id(invocation.Arguments[0].Parameter?.Type)
+            && Unwrap(invocation.Arguments[0].Value) is ILocalReferenceOperation keyLocal
+            && origins.TryGetValue(keyLocal.Local, out ISymbol? actualTable)
+            && !SymbolEqualityComparer.Default.Equals(actualTable, expectedTable))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                CrossAllocatorHandle,
+                invocation.Arguments[0].Value.Syntax.GetLocation(),
+                keyLocal.Local.Name,
+                actualTable.Name,
+                expectedTable.Name));
+            return;
+        }
+
+        // Case 3: Get / Free / ResolveObject / FreeObject / Equals / ToString taking an allocator and a NativeRef<T> or NativeUtf8Id.
         IMethodSymbol method = invocation.TargetMethod;
         if (method.Name is not ("Get" or "Free" or "ResolveObject" or "ResolveObjectRef" or "FreeObject" or "Equals" or "ToString"))
         {
@@ -282,6 +336,25 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
         Dictionary<ILocalSymbol, ISymbol> origins,
         OperationBlockAnalysisContext context)
     {
+        if (propRef.Instance is not null
+            && symbols.IsNativeMap(propRef.Instance.Type)
+            && Unwrap(propRef.Instance) is ILocalReferenceOperation mapPropLocal
+            && origins.TryGetValue(mapPropLocal.Local, out ISymbol? expectedMapTable)
+            && propRef.Arguments.Length >= 1
+            && symbols.IsUtf8Id(propRef.Arguments[0].Parameter?.Type)
+            && Unwrap(propRef.Arguments[0].Value) is ILocalReferenceOperation mapKeyLocal
+            && origins.TryGetValue(mapKeyLocal.Local, out ISymbol? actualMapTable)
+            && !SymbolEqualityComparer.Default.Equals(actualMapTable, expectedMapTable))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                CrossAllocatorHandle,
+                propRef.Arguments[0].Value.Syntax.GetLocation(),
+                mapKeyLocal.Local.Name,
+                actualMapTable.Name,
+                expectedMapTable.Name));
+            return;
+        }
+
         if (propRef.Instance is null
             || !symbols.IsAllocator(propRef.Instance.Type)
             || propRef.Arguments.Length < 1
@@ -335,6 +408,7 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
         private readonly INamedTypeSymbol? _arena;
         private readonly INamedTypeSymbol? _region;
         private readonly INamedTypeSymbol? _utf8Table;
+        private readonly INamedTypeSymbol? _nativeMap;
 
         internal Symbols(Compilation compilation)
         {
@@ -352,9 +426,16 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
             _arena = runtime.GetTypeByMetadataName(Namespace + "NativeArena");
             _region = runtime.GetTypeByMetadataName(Namespace + "NativeRegion");
             _utf8Table = runtime.GetTypeByMetadataName(Namespace + "NativeUtf8Table");
+            _nativeMap = runtime.GetTypeByMetadataName(Namespace + "NativeMap`2");
         }
 
         internal bool IsAvailable => _nativeRef is not null;
+
+        internal bool IsUtf8Id(ITypeSymbol? type) => Is(type, _utf8Id);
+
+        internal bool IsUtf8Table(ITypeSymbol? type) => Is(type, _utf8Table);
+
+        internal bool IsNativeMap(ITypeSymbol? type) => Is(type, _nativeMap);
 
         internal bool IsDirectAllocatorHandle(ITypeSymbol? type) => Is(type, _nativeRef) || Is(type, _utf8Id);
 
