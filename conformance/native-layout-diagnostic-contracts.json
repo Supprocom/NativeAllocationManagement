@@ -4,25 +4,8 @@
   "packageProof": "PackageSmokeTests.PackageLayoutDiagnosticOracleMatchesEveryField",
   "availability": "Every field is implemented. Genuine empty/non-applicable zero is not an unavailable measurement. Snapshots and descriptor tokens are numeric metadata, never payload authority.",
   "oracleScope": "Public-only linear programs independently model an alignment-one two-field layout, full nested ownership/permission records, preparation, activation, destructive movement, bounded read, explicit charged detach and cleanup. Empty descriptors/fields execute real control lifetimes without fabricated native events. Pointer alignment, provider failures, incomplete/cancelled publication, retry and history exhaustion remain separately linked local proofs.",
-  "unreviewedScope": "These final 24 field definitions complete 251 declared diagnostic properties, not all public API/lifecycle/event-kind combinations, generated safety schedules, benefit/cost evidence, native platforms or release delivery.",
+  "unreviewedScope": "These 17 field definitions cover NativeLayoutStatistics, not all public API/lifecycle/event-kind combinations, generated safety schedules, benefit/cost evidence, native platforms or release delivery.",
   "schemas": [
-    {
-      "schema": "Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics",
-      "expected": "Region",
-      "scope": "One authenticated typed field in an immutable reusable descriptor, independent of any payload owner's lifetime.",
-      "consistency": "Immutable after checked descriptor construction; no live backing is accessed or retained.",
-      "resetPolicy": "Immutable shape facts survive owner return and process measurement reset.",
-      "historyOverflow": "No histories; dimensions and alignment are checked before descriptor mutation.",
-      "fields": [
-        { "name": "LayoutId", "units": "descriptor identity", "definition": "Checked immutable process-local descriptor identity, not owner/allocation identity or lifetime authority.", "implementation": "NativeLayout.cs#return new(Id, field.Index, region.Length, Unsafe.SizeOf<T>(), region.Offset, region.Bytes, region.Alignment);", "overflow": "Positive non-wrapping identity construction.", "proof": "NativeLayoutDiagnosticContractTests.PublicLinearTransitionsMatchAllLayoutAndNestedFields" },
-        { "name": "Index", "units": "region ordinal", "definition": "Zero-based authenticated position in the descriptor, including valid empty fields; not an independent owner.", "implementation": "NativeLayout.cs#field.Index", "overflow": "Fixed bounded descriptor count.", "proof": "NativeLayoutDiagnosticContractTests.PublicLinearTransitionsMatchAllLayoutAndNestedFields" },
-        { "name": "Length", "units": "elements", "definition": "Declared checked nonnegative element count, including zero; no initialization status is implied.", "implementation": "NativeLayout.cs#region.Length", "overflow": "Negative dimensions reject before mutation.", "proof": "NativeLayoutDiagnosticContractTests.EmptyDescriptorsAndFieldsMatchEveryRealControlField" },
-        { "name": "ElementBytes", "units": "bytes per element", "definition": "Actual unmanaged runtime type size, excluding descriptor/control storage.", "implementation": "NativeLayout.cs#Unsafe.SizeOf<T>()", "overflow": "Runtime unmanaged size, not a guessed CLR object size.", "proof": "NativeLayoutTests.PackedAndSimdShapesUseRuntimeAlignmentAndRetainTheirTypedContents" },
-        { "name": "OffsetBytes", "units": "payload-relative bytes", "definition": "Checked field start after inter-field alignment, relative to the aligned common payload, not raw backing base.", "implementation": "NativeLayout.cs#region.Offset", "overflow": "Checked extent/alignment before mutation.", "proof": "NativeLayoutDiagnosticContractTests.ActualAcquiredPointerIndependentlyDeterminesEveryAlignedField" },
-        { "name": "PayloadBytes", "units": "typed payload bytes", "definition": "Checked element count times actual element size; excludes padding, base slack and ownership overhead.", "implementation": "NativeLayout.cs#region.Bytes", "overflow": "Checked multiplication before descriptor mutation.", "proof": "NativeLayoutTests.ShapePreparationChecksCapacityDimensionsAndOverflowBeforeMutation" },
-        { "name": "Alignment", "units": "power-of-two bytes", "definition": "Validated field alignment, at least actual natural alignment and at most 64, not an inferred malloc alignment.", "implementation": "NativeLayout.cs#region.Alignment", "overflow": "Checked validated dimensions.", "proof": "NativeLayoutDiagnosticContractTests.ActualAcquiredPointerIndependentlyDeterminesEveryAlignedField" }
-      ]
-    },
     {
       "schema": "Supprocom.NativeAllocationManagement.NativeLayoutStatistics",
       "expected": "Statistics",

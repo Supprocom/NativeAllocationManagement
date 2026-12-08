@@ -52,7 +52,7 @@ public sealed class NativeLayoutTests
         Assert.Equal(alignment, prepared.PayloadAlignment);
         nuint payload = (nuint)block.Pointer + (nuint)prepared.PayloadOffsetBytes;
         Assert.Equal(0u, payload % (nuint)alignment);
-        Assert.Equal(0u, (payload + (nuint)layout.Describe(integers).OffsetBytes) % (nuint)alignment);
+        Assert.Equal(0u, (payload + (nuint)layout.Region(integers).Offset) % (nuint)alignment);
         Assert.Equal(layout.BackingBytes, budget.CaptureStatistics().CommittedBytes);
         Assert.True(prepared.LayoutIsPrepared);
         Assert.False(prepared.InitializationCompleted);
@@ -131,8 +131,8 @@ public sealed class NativeLayoutTests
         NativeLayoutBuilder foreignBuilder = new(1);
         NativeLayoutField<int> foreign = foreignBuilder.Add<int>(1);
         NativeLayout second = foreignBuilder.Build();
-        Assert.Throws<ArgumentException>(() => second.Describe(field));
-        Assert.Throws<ArgumentException>(() => first.Describe(default(NativeLayoutField<int>)));
+        Assert.Throws<ArgumentException>(() => second.Region(field));
+        Assert.Throws<ArgumentException>(() => first.Region(default(NativeLayoutField<int>)));
         NativeMemoryBudget budget = new(first.BackingBytes);
         Assert.True(first.TryReserve(budget, out NativeLayoutReservation? permission, out _));
         using NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, field, static (writer, token) => writer.Region(token).Write(17));
@@ -388,9 +388,9 @@ public sealed class NativeLayoutTests
         NativeLayoutField<PackedNine> packed = builder.Add<PackedNine>(2);
         NativeLayoutField<System.Runtime.Intrinsics.Vector256<long>> vectors = builder.Add<System.Runtime.Intrinsics.Vector256<long>>(1, 32);
         NativeLayout layout = builder.Build();
-        Assert.Equal(1, layout.Describe(packed).Alignment);
-        Assert.Equal(9, layout.Describe(packed).ElementBytes);
-        Assert.Equal(32, layout.Describe(vectors).Alignment);
+        Assert.Equal(1, layout.Region(packed).Alignment);
+        Assert.Equal(18, layout.Region(packed).Bytes);
+        Assert.Equal(32, layout.Region(vectors).Alignment);
         NativeMemoryBudget budget = new(layout.BackingBytes);
         Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
         using NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, (packed, vectors), static (writer, fields) =>
@@ -419,7 +419,7 @@ public sealed class NativeLayoutTests
         Assert.False(control.IsAlive);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
         Assert.Equal(1, budget.CaptureStatistics().FreeCount);
-        Assert.Equal(1024, layout.Describe(field).Length);
+        Assert.Equal(1024, layout.Region(field).Length);
         GC.KeepAlive(layout);
         GC.KeepAlive(budget);
     }
@@ -443,7 +443,7 @@ public sealed class NativeLayoutTests
         NativeLayoutField<int> field = builder.Add<int>(1);
         NativeLayout layout = builder.Build();
         NativeLayoutField<long> forged = Unsafe.As<NativeLayoutField<int>, NativeLayoutField<long>>(ref field);
-        Assert.Throws<ArgumentException>(() => layout.Describe(forged));
+        Assert.Throws<ArgumentException>(() => layout.Region(forged));
     }
 
     [Fact]
