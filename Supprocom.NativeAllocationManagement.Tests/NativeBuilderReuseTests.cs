@@ -8,7 +8,7 @@ public sealed class NativeBuilderReuseTests
     {
         NativeMemoryTestHooks.Reset();
         NativeTransfer<int> first = Build([1, 2, 3], preLease: 8);
-        object control = first.ControlForTest!;
+        object control = first.ControlForTest()!;
         long firstId = first.Id;
         first.Dispose();
         // The block is parked with its control, still counted.
@@ -17,7 +17,7 @@ public sealed class NativeBuilderReuseTests
         KeptStorage.AssertBalanced<int>(afterFirst);
 
         NativeTransfer<int> second = Build([4, 5], preLease: 8);
-        Assert.Same(control, second.ControlForTest);
+        Assert.Same(control, second.ControlForTest());
         Assert.NotEqual(firstId, second.Id);
         Assert.Equal(new[] { 4, 5 }, second.Read(static view => view.AsSpan().ToArray()));
         Assert.Equal(0, second.CaptureSnapshot().MoveCount);
@@ -52,13 +52,13 @@ public sealed class NativeBuilderReuseTests
     public void BudgetedBuildersNeverReuseAParkedControl()
     {
         NativeTransfer<int> unbudgeted = Build([1], preLease: 4);
-        object parked = unbudgeted.ControlForTest!;
+        object parked = unbudgeted.ControlForTest()!;
         unbudgeted.Dispose();
         NativeMemoryBudget budget = new(1024);
         using NativeBuilder<int> budgeted = new(budget, 4);
         budgeted.Append(2);
         NativeTransfer<int> transfer = budgeted.Complete();
-        Assert.NotSame(parked, transfer.ControlForTest);
+        Assert.NotSame(parked, transfer.ControlForTest());
         transfer.Dispose();
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
@@ -77,15 +77,15 @@ public sealed class NativeBuilderReuseTests
     public void SeveralReturnedTransfersAreAllReused()
     {
         NativeTransfer<int>[] first = [NativeTransfer<int>.Create(4, 1), NativeTransfer<int>.Create(4, 2), NativeTransfer<int>.Create(4, 3)];
-        object[] controls = [.. first.Select(static transfer => transfer.ControlForTest!)];
+        object[] controls = [.. first.Select(static transfer => transfer.ControlForTest()!)];
         foreach (NativeTransfer<int> transfer in first)
         {
             transfer.Dispose();
         }
 
         NativeTransfer<int>[] second = [NativeTransfer<int>.Create(4, 4), NativeTransfer<int>.Create(4, 5), NativeTransfer<int>.Create(4, 6)];
-        Assert.All(second, transfer => Assert.Contains(transfer.ControlForTest, controls));
-        Assert.Equal(3, second.Select(static transfer => transfer.ControlForTest).Distinct().Count());
+        Assert.All(second, transfer => Assert.Contains(transfer.ControlForTest(), controls));
+        Assert.Equal(3, second.Select(static transfer => transfer.ControlForTest()).Distinct().Count());
         foreach (NativeTransfer<int> transfer in second)
         {
             transfer.Dispose();
@@ -95,25 +95,26 @@ public sealed class NativeBuilderReuseTests
     [Fact]
     public void ParkedBlocksStayWithinThePerThreadByteCeiling()
     {
+        if (!NativeBuilderDepotForTest.Disabled)
+        {
+            TestChildProcess.RunWithSwitch(
+                NativeBuilderDepotForTest.Switch,
+                typeof(NativeBuilderReuseTests),
+                nameof(ParkedBlocksStayWithinThePerThreadByteCeiling));
+            return;
+        }
+
         NativeMemoryTestHooks.Reset();
-        NativeBuilderControl<byte>.DepotDisabledForTest = true;
-        try
-        {
-            NativeTransfer<byte> large = NativeTransfer<byte>.Create(1000 * 1024, 1);
-            NativeTransfer<byte> small = NativeTransfer<byte>.Create(64 * 1024, 2);
-            object smallControl = small.ControlForTest!;
-            large.Dispose();
-            small.Dispose();
-            // The large block parked first; the small one would exceed 1 MiB, so it was freed.
-            NativeTransfer<byte> next = NativeTransfer<byte>.Create(64 * 1024, 3);
-            Assert.NotSame(smallControl, next.ControlForTest);
-            next.Dispose();
-            KeptStorage.AssertBalanced<byte>(NativeMemoryTestHooks.Snapshot());
-        }
-        finally
-        {
-            NativeBuilderControl<byte>.DepotDisabledForTest = false;
-        }
+        NativeTransfer<byte> large = NativeTransfer<byte>.Create(1000 * 1024, 1);
+        NativeTransfer<byte> small = NativeTransfer<byte>.Create(64 * 1024, 2);
+        object smallControl = small.ControlForTest()!;
+        large.Dispose();
+        small.Dispose();
+        // The large block parked first; the small one would exceed 1 MiB, so it was freed.
+        NativeTransfer<byte> next = NativeTransfer<byte>.Create(64 * 1024, 3);
+        Assert.NotSame(smallControl, next.ControlForTest());
+        next.Dispose();
+        KeptStorage.AssertBalanced<byte>(NativeMemoryTestHooks.Snapshot());
     }
 
     [Fact]
@@ -127,7 +128,7 @@ public sealed class NativeBuilderReuseTests
             first[index] = NativeTransfer<MagazineProbe>.Create(2, new MagazineProbe(index));
         }
 
-        HashSet<object> controls = [.. first.Select(static transfer => transfer.ControlForTest!)];
+        HashSet<object> controls = [.. first.Select(static transfer => transfer.ControlForTest()!)];
         NativeThreadState worker = TestThread.Run(() =>
         {
             // Eight fill the stack; the ninth sends those eight to the depot.
@@ -143,7 +144,7 @@ public sealed class NativeBuilderReuseTests
             second[index] = NativeTransfer<MagazineProbe>.Create(2, new MagazineProbe(100 + index));
         }
 
-        Assert.Equal(8, second.Count(transfer => controls.Contains(transfer.ControlForTest!)));
+        Assert.Equal(8, second.Count(transfer => controls.Contains(transfer.ControlForTest()!)));
         for (int index = 0; index < second.Length; index++)
         {
             Assert.Equal(100 + index, second[index].Read(static view => view[1].Value));
@@ -212,6 +213,15 @@ public sealed class NativeBuilderReuseTests
     [Fact]
     public void HighMemoryLoadFreesEverySharedBlock()
     {
+        if (!NativeBuilderDepotForTest.Disabled)
+        {
+            TestChildProcess.RunWithSwitch(
+                NativeBuilderDepotForTest.Switch,
+                typeof(NativeBuilderReuseTests),
+                nameof(HighMemoryLoadFreesEverySharedBlock));
+            return;
+        }
+
         NativeMemoryTestHooks.Reset();
         NativeTransfer<LoadProbe>[] transfers = new NativeTransfer<LoadProbe>[16];
         for (int index = 0; index < transfers.Length; index++)
@@ -223,7 +233,6 @@ public sealed class NativeBuilderReuseTests
         {
             // Without the depot, what the stack cannot hold goes to the shared
             // partitions.
-            NativeBuilderControl<LoadProbe>.DepotDisabledForTest = true;
             foreach (NativeTransfer<LoadProbe> transfer in transfers)
             {
                 transfer.Dispose();
@@ -274,18 +283,18 @@ public sealed class NativeBuilderReuseTests
         NativeThreadState worker = TestThread.Run(static () =>
         {
             NativeTransfer<CycleProbe> small = NativeTransfer<CycleProbe>.Create(16, new CycleProbe(1));
-            object smallControl = small.ControlForTest!;
+            object smallControl = small.ControlForTest()!;
             small.Dispose();
             // The parked small block cannot hold this one, so it stays parked
             // and a new control serves the large transfer.
             NativeTransfer<CycleProbe> large = NativeTransfer<CycleProbe>.Create(4096, new CycleProbe(2));
-            object largeControl = large.ControlForTest!;
+            object largeControl = large.ControlForTest()!;
             Assert.NotSame(smallControl, largeControl);
             large.Dispose();
             NativeTransfer<CycleProbe> smallAgain = NativeTransfer<CycleProbe>.Create(16, new CycleProbe(3));
-            Assert.Same(smallControl, smallAgain.ControlForTest);
+            Assert.Same(smallControl, smallAgain.ControlForTest());
             NativeTransfer<CycleProbe> largeAgain = NativeTransfer<CycleProbe>.Create(4096, new CycleProbe(4));
-            Assert.Same(largeControl, largeAgain.ControlForTest);
+            Assert.Same(largeControl, largeAgain.ControlForTest());
             Assert.Equal(new CycleProbe(4), largeAgain.Read(static view => view[4095]));
             smallAgain.Dispose();
             largeAgain.Dispose();
@@ -310,7 +319,7 @@ public sealed class NativeBuilderReuseTests
             first[index] = NativeTransfer<int>.Create(4, index);
         }
 
-        HashSet<object> controls = [.. first.Select(static transfer => transfer.ControlForTest!)];
+        HashSet<object> controls = [.. first.Select(static transfer => transfer.ControlForTest()!)];
         NativeThreadState worker = TestThread.Run(() =>
         {
             foreach (NativeTransfer<int> transfer in first)
@@ -327,7 +336,7 @@ public sealed class NativeBuilderReuseTests
             second[index] = NativeTransfer<int>.Create(4, index);
         }
 
-        Assert.True(second.Count(transfer => controls.Contains(transfer.ControlForTest!)) >= 16);
+        Assert.True(second.Count(transfer => controls.Contains(transfer.ControlForTest()!)) >= 16);
         Assert.All(second, static (transfer, index) => Assert.Equal(index, transfer.Read(static view => view[3])));
         foreach (NativeTransfer<int> transfer in second)
         {
@@ -346,7 +355,15 @@ public sealed class NativeBuilderReuseTests
     public void DisposeLeavesAControlAloneOnceAnotherThreadReusedIt()
     {
         // Without the depot, a full stack sends the next return to a shared partition.
-        NativeBuilderControl<int>.DepotDisabledForTest = true;
+        if (!NativeBuilderDepotForTest.Disabled)
+        {
+            TestChildProcess.RunWithSwitch(
+                NativeBuilderDepotForTest.Switch,
+                typeof(NativeBuilderReuseTests),
+                nameof(DisposeLeavesAControlAloneOnceAnotherThreadReusedIt));
+            return;
+        }
+
         // Fill this thread's stack so the next return overflows into a shared partition.
         NativeTransfer<int>[] fillers = new NativeTransfer<int>[8];
         for (int index = 0; index < fillers.Length; index++)
@@ -355,7 +372,7 @@ public sealed class NativeBuilderReuseTests
         }
 
         NativeTransfer<int> overflow = NativeTransfer<int>.Create(4, 99);
-        object control = overflow.ControlForTest!;
+        object control = overflow.ControlForTest()!;
         foreach (NativeTransfer<int> filler in fillers)
         {
             filler.Dispose();
@@ -364,7 +381,6 @@ public sealed class NativeBuilderReuseTests
         NativeTransfer<int>? reused = null;
         NativeBuilderControl<int>.AfterSharedHandOffForTest = () => RunOnNewThread(() =>
         {
-            NativeBuilderControl<int>.DepotDisabledForTest = true;
             reused = NativeTransfer<int>.Create(4, 7);
         });
         try
@@ -374,11 +390,10 @@ public sealed class NativeBuilderReuseTests
         finally
         {
             NativeBuilderControl<int>.AfterSharedHandOffForTest = null;
-            NativeBuilderControl<int>.DepotDisabledForTest = false;
         }
 
         NativeTransfer<int> current = reused!.Value;
-        Assert.Same(control, current.ControlForTest);
+        Assert.Same(control, current.ControlForTest());
         Assert.Equal(7, current.Read(static view => view[0]));
         Assert.ThrowsAny<InvalidOperationException>(() => overflow.Read(static view => view[0]));
         current.Dispose();
@@ -452,7 +467,7 @@ public sealed class NativeBuilderReuseTests
         // Takes the control parked by the previous builder, then is abandoned.
         NativeBuilder<int> builder = new(preLease: 4);
         builder.Append(5);
-        return new WeakReference(builder.ControlForTest);
+        return new WeakReference(builder.ControlForTest());
     }
 
     private static NativeTransfer<int> Build(int[] values, int preLease)

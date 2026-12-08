@@ -247,7 +247,7 @@ public sealed class NativeEventDiagnosticContractTests
         long before = Stopwatch.GetTimestamp();
         Assert.True(budget.TryReserve<int>(2, out NativeMemoryReservation<int>? permission, out _));
         long owner = permission.Value.Id;
-        var control = (NativeMemoryReservationControl<int>)permission.Value.ControlForTest!;
+        var control = (NativeMemoryReservationControl<int>)permission.Value.ControlForTest()!;
         typeof(NativeTransferControl<int>).GetField("_authorityVersion", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
         permission = new NativeMemoryReservation<int>(control, long.MaxValue);
         Assert.Throws<OverflowException>(() => NativeMemoryReservation<int>.Move(ref permission));
@@ -289,6 +289,6 @@ public sealed class NativeEventDiagnosticContractTests
     {
         Assert.True(budget.TryReserve<int>(2, out NativeMemoryReservation<int>? permission, out _));
         if (prepared) permission.Value.PrepareBacking();
-        return (new WeakReference(permission.Value.ControlForTest!), permission.Value.Id);
+        return (new WeakReference(permission.Value.ControlForTest()!), permission.Value.Id);
     }
 }

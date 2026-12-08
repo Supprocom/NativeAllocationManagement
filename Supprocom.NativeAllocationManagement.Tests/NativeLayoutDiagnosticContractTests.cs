@@ -42,11 +42,11 @@ public sealed class NativeLayoutDiagnosticContractTests
         {
             NativeLayoutDiagnosticOracle.Verify(permission.Value.CaptureSnapshot(), expected, "aligned-pending");
             permission.Value.PrepareBacking();
-            int offset = ActualPayloadOffset(permission.Value.ControlForTest!, alignment);
+            int offset = ActualPayloadOffset(permission.Value.ControlForTest()!, alignment);
             expected = NativeLayoutDiagnosticOracle.Prepared(expected, offset);
             NativeLayoutDiagnosticOracle.Verify(permission.Value.CaptureSnapshot(), expected, "aligned-prepared");
-            NativeAdmissionDiagnosticOracle.Verify(layout.Describe(first), new NativeLayoutDiagnosticOracle.Region(layout.Id, 0, 3, 1, 0, 3, 1), "aligned-first");
-            NativeAdmissionDiagnosticOracle.Verify(layout.Describe(second), new NativeLayoutDiagnosticOracle.Region(layout.Id, 1, 2, 4, alignment, 8, alignment), "aligned-second");
+            Assert.Equal((3, 0, 3, 1), (layout.Region(first).Length, layout.Region(first).Offset, layout.Region(first).Bytes, layout.Region(first).Alignment));
+            Assert.Equal((2, alignment, 8, alignment), (layout.Region(second).Length, layout.Region(second).Offset, layout.Region(second).Bytes, layout.Region(second).Alignment));
             NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, (first, second), static (writer, fields) =>
             { writer.Region(fields.first).Fill(3); writer.Region(fields.second).Fill(17); });
             expected = NativeLayoutDiagnosticOracle.Activated(expected, 11);
@@ -129,7 +129,7 @@ public sealed class NativeLayoutDiagnosticContractTests
             expected = expected with { Reservation = expected.Reservation with { BackingPreparationFailureCount = 1 } };
             NativeLayoutDiagnosticOracle.Verify(permission.Value.CaptureSnapshot(), expected, "backing-observation-failed");
             permission.Value.PrepareBacking();
-            expected = expected with { LayoutIsPrepared = true, PayloadOffsetBytes = ActualPayloadOffset(permission.Value.ControlForTest!, 64) };
+            expected = expected with { LayoutIsPrepared = true, PayloadOffsetBytes = ActualPayloadOffset(permission.Value.ControlForTest()!, 64) };
             NativeLayoutDiagnosticOracle.Verify(permission.Value.CaptureSnapshot(), expected, "alignment-retry");
             Assert.Equal(1, budget.CaptureStatistics().AllocationCount);
         }
@@ -166,7 +166,7 @@ public sealed class NativeLayoutDiagnosticContractTests
     {
         using NativeLayoutOwner owner = CreateByteOwner(out NativeLayoutField<byte> field, out NativeMemoryBudget budget,
             out NativeLayoutDiagnosticOracle.Statistics expected);
-        object control = owner.ControlForTest!;
+        object control = owner.ControlForTest()!;
         typeof(NativeLayoutControl).GetField("_copiedBytes", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
         typeof(NativeLayoutControl).GetField("_detachedOwners", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
         using NativeTransfer<byte> copy = owner.DetachField(field, budget);
@@ -262,7 +262,7 @@ public sealed class NativeLayoutDiagnosticContractTests
                 VerifyTestReference(field.GetProperty("proof").GetString()!);
             }
         }
-        Assert.Equal(24, total);
+        Assert.Equal(17, total);
     }
 
     private static int ActualPayloadOffset(object control, int alignment)

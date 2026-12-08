@@ -54,39 +54,7 @@ public sealed partial class NativePool<T> : IDisposable
         }
     }
 
-    internal (int Slabs, int AvailableSlabs, int Bumps, int OwnerSegments)
-        CurrentBankCapacitiesForTest => (_slabs.Length, _slabs.Length, 0, 0);
-
-    internal Slab SlabForTest(int index) => _slabs[index];
-
-    // These structures genuinely do not exist in the unmanaged, thread-confined
-    // pool model. There is no reference-root bank or generational retirement.
-#pragma warning disable CA1822
-    internal int CurrentReferenceRootCountForTest => 0;
-
-    internal int QuarantinedSegmentCountForTest => 0;
-
-    internal int QuarantinedGenerationCountForTest => 0;
-
-    internal int RetiredGenerationCountForTest => 0;
-
-    internal int QuarantineCapacityForTest => 0;
-
-    internal long CurrentScopeEpochForTest => 0;
-
-    internal long GenerationCounterForTest => 0;
-
-#pragma warning restore CA1822
-
     internal long[] CurrentSegmentOrdinalsForTest => GetSegmentOrdinals();
-
-    internal void SetScopeEpochForTest(long value) =>
-        throw new NotSupportedException(
-            "NativePool does not have scoped generations.");
-
-    internal void SetGenerationCounterForTest(long value) =>
-        throw new NotSupportedException(
-            "NativePool does not have generation counters.");
 
     /// <summary>Creates one active typed slab pool.</summary>
     /// <param name="preLease">The typed element capacity to reserve.</param>

@@ -57,3 +57,36 @@ Supprocom.NativeAllocationManagement.NativeShared<T>.AsMemory() -> System.ReadOn
 *REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Write(scoped System.ReadOnlySpan<T> source) -> void
 *REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.Write(T value) -> void
 *REMOVED*Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>.WrittenCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeArenaPreparation.OrdinaryBytes.get -> nuint
+*REMOVED*Supprocom.NativeAllocationManagement.NativeArenaRetentionPolicy.IdleRetentionBytes.get -> nuint
+*REMOVED*Supprocom.NativeAllocationManagement.NativeArenaRetentionPolicy.OrdinarySegmentCeilingBytes.get -> nuint
+*REMOVED*Supprocom.NativeAllocationManagement.NativePoolPreparation.SlotCapacity.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayout.Describe<T>(Supprocom.NativeAllocationManagement.NativeLayoutField<T> field) -> Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.Alignment.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.Alignment.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.Deconstruct(out long LayoutId, out int Index, out int Length, out int ElementBytes, out int OffsetBytes, out int PayloadBytes, out int Alignment) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.ElementBytes.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.ElementBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.Equals(Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics other) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.Index.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.Index.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.LayoutId.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.LayoutId.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.Length.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.Length.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.NativeLayoutRegionStatistics() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.NativeLayoutRegionStatistics(long LayoutId, int Index, int Length, int ElementBytes, int OffsetBytes, int PayloadBytes, int Alignment) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.OffsetBytes.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.OffsetBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.PayloadBytes.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.PayloadBytes.init -> void
+*REMOVED*override Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.GetHashCode() -> int
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.operator !=(Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics left, Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics right) -> bool
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.operator ==(Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics left, Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics right) -> bool
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.Equals(object obj) -> bool
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeLayoutRegionStatistics.ToString() -> string
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeLeaseOperations.Access<TFirst, TSecond, TThird>(scoped Supprocom.NativeAllocationManagement.Pooled<TFirst> first, scoped Supprocom.NativeAllocationManagement.Pooled<TSecond> second, scoped Supprocom.NativeAllocationManagement.Pooled<TThird> third, Supprocom.NativeAllocationManagement.NativeLeaseTripleAction<TFirst, TSecond, TThird>! action) -> void
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeLeaseOperations.Access<TFirst, TSecond, TThird, TFourth>(scoped Supprocom.NativeAllocationManagement.ArenaLease<TFirst> first, scoped Supprocom.NativeAllocationManagement.ArenaLease<TSecond> second, scoped Supprocom.NativeAllocationManagement.ArenaLease<TThird> third, scoped Supprocom.NativeAllocationManagement.ArenaLease<TFourth> fourth, Supprocom.NativeAllocationManagement.NativeLeaseQuadrupleAction<TFirst, TSecond, TThird, TFourth>! action) -> void
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeLeaseOperations.Access<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh>(scoped Supprocom.NativeAllocationManagement.ArenaLease<TFirst> first, scoped Supprocom.NativeAllocationManagement.ArenaLease<TSecond> second, scoped Supprocom.NativeAllocationManagement.ArenaLease<TThird> third, scoped Supprocom.NativeAllocationManagement.ArenaLease<TFourth> fourth, scoped Supprocom.NativeAllocationManagement.ArenaLease<TFifth> fifth, scoped Supprocom.NativeAllocationManagement.ArenaLease<TSixth> sixth, scoped Supprocom.NativeAllocationManagement.ArenaLease<TSeventh> seventh, Supprocom.NativeAllocationManagement.NativeLeaseSeptupleAction<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh>! action) -> void
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeLeaseOperations.Access<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TEighth>(scoped Supprocom.NativeAllocationManagement.ArenaLease<TFirst> first, scoped Supprocom.NativeAllocationManagement.ArenaLease<TSecond> second, scoped Supprocom.NativeAllocationManagement.ArenaLease<TThird> third, scoped Supprocom.NativeAllocationManagement.ArenaLease<TFourth> fourth, scoped Supprocom.NativeAllocationManagement.ArenaLease<TFifth> fifth, scoped Supprocom.NativeAllocationManagement.ArenaLease<TSixth> sixth, scoped Supprocom.NativeAllocationManagement.ArenaLease<TSeventh> seventh, scoped Supprocom.NativeAllocationManagement.ArenaLease<TEighth> eighth, Supprocom.NativeAllocationManagement.NativeLeaseOctupleAction<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TEighth>! action) -> void

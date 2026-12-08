@@ -40,9 +40,6 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
     public NativePreparedPoolStatistics CapturePreparedSnapshot() => GetPreparedStatistics();
 
     internal NativeOwnerLifecycle CurrentLifecycle => _lifecycle;
-    internal int CurrentAllocationRecordCountForTest => _liveLeaseCount;
-    internal (int Slabs, int AvailableSlabs, int Bumps, int OwnerSegments)
-        CurrentBankCapacitiesForTest => (_slabs.Length, _slabs.Length, 0, _pages.Length);
     internal long[] CurrentSegmentOrdinalsForTest => GetSegmentOrdinals();
 
     internal int CurrentGenerationActiveOperationsForTest
@@ -169,7 +166,11 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         slot.Token = token;
         slot.Next = NativePreparedPoolStorage.Leased;
         _liveLeaseCount++;
-        _peakOccupiedSlots = Math.Max(_peakOccupiedSlots, _liveLeaseCount);
+        if (NativeMemoryAccounting.DetailedCounters)
+        {
+            _peakOccupiedSlots = Math.Max(_peakOccupiedSlots, _liveLeaseCount);
+        }
+
         _requestedBytes += checked((long)CalculateByteLength(length, Unsafe.SizeOf<T>()));
         IncrementHistory(ref _successfulPreparedRents);
         return new PreparedPooled<T>(this, index, token, length, _preparation.SlotCapacity);
@@ -199,7 +200,11 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         slot.Next = NativePreparedPoolStorage.Initializing;
         slot.Token = token;
         _liveLeaseCount++;
-        _peakOccupiedSlots = Math.Max(_peakOccupiedSlots, _liveLeaseCount);
+        if (NativeMemoryAccounting.DetailedCounters)
+        {
+            _peakOccupiedSlots = Math.Max(_peakOccupiedSlots, _liveLeaseCount);
+        }
+
         int initializedLength = 0;
         try
         {

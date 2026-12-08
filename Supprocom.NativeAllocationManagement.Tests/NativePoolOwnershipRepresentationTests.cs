@@ -43,9 +43,9 @@ public sealed class NativePoolOwnershipRepresentationTests
         Assert.DoesNotContain(owner.GetConstructors(), static constructor =>
             constructor.GetParameters().Any(static parameter => parameter.ParameterType == typeof(NativePoolPreparation)));
         using NativePool<int> ordinary = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        Assert.Equal((4, 4, 0, 0), ordinary.CurrentBankCapacitiesForTest);
+        Assert.Equal((4, 4, 0, 0), ordinary.CurrentBankCapacitiesForTest());
         using NativePreparedPool<int> prepared = new(new NativePoolPreparation(3, 2, 2), budget: null);
-        Assert.Equal((3, 3, 0, 2), prepared.CurrentBankCapacitiesForTest);
+        Assert.Equal((3, 3, 0, 2), prepared.CurrentBankCapacitiesForTest());
         Assert.Equal(2, prepared.GetStatistics().SegmentCount);
     }
 

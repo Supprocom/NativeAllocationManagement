@@ -99,13 +99,6 @@ public sealed class NativeLayout
     public long MetadataFieldBytes => IntPtr.Size + sizeof(long) * 2L + sizeof(int) * 2L
         + (long)_regions.Length * Unsafe.SizeOf<NativeLayoutRegion>();
 
-    /// <summary>Describes a checked typed region without accessing or retaining any native payload.</summary>
-    public NativeLayoutRegionStatistics Describe<T>(NativeLayoutField<T> field) where T : unmanaged
-    {
-        NativeLayoutRegion region = Region(field);
-        return new(Id, field.Index, region.Length, Unsafe.SizeOf<T>(), region.Offset, region.Bytes, region.Alignment);
-    }
-
     /// <summary>Admits complete backing and one ownership control before any region producer runs.</summary>
     public bool TryReserve(NativeMemoryBudget budget,
         [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out NativeLayoutReservation? reservation,
@@ -117,7 +110,7 @@ public sealed class NativeLayout
             reservation = null;
             return false;
         }
-        reservation = new((NativeLayoutControl)permission.Value.ControlForTest!, authorityVersion: 1);
+        reservation = new((NativeLayoutControl)permission.Value.Control!, authorityVersion: 1);
         return true;
     }
 
@@ -136,18 +129,6 @@ public sealed class NativeLayout
 
 [StructLayout(LayoutKind.Sequential)]
 internal readonly record struct NativeLayoutRegion(RuntimeTypeHandle Type, int Length, int Offset, int Bytes, int Alignment);
-
-/// <summary>Immutable descriptor facts for one checked typed field, not native-use authority.</summary>
-/// <param name="LayoutId">Stable process-local identity of the descriptor that authenticates this field; not a payload owner or budget charge.</param>
-/// <param name="Index">Zero-based field index in that descriptor; no independent storage lifetime is created.</param>
-/// <param name="Length">Declared element count, including valid zero-length fields.</param>
-/// <param name="ElementBytes">Unmanaged element size in bytes, without descriptor padding.</param>
-/// <param name="OffsetBytes">Checked byte offset from the common payload start after field-alignment padding.</param>
-/// <param name="PayloadBytes">Checked element count times element size in bytes; excludes inter-field padding and owner/control overhead.</param>
-/// <param name="Alignment">Power-of-two byte alignment required by this field; offsets are aligned within the descriptor's common backing.</param>
-[StructLayout(LayoutKind.Sequential)]
-public readonly record struct NativeLayoutRegionStatistics(
-    long LayoutId, int Index, int Length, int ElementBytes, int OffsetBytes, int PayloadBytes, int Alignment);
 
 /// <summary>Initializes all typed regions before unique ownership is published.</summary>
 public delegate void NativeLayoutInitializer<TState>(scoped NativeLayoutWriter writer, scoped TState state)

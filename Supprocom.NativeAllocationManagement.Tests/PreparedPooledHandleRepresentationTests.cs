@@ -30,7 +30,7 @@ public sealed class PreparedPooledHandleRepresentationTests
         Assert.Equal(2, current.Capacity);
         Assert.True(IsReturned(stale, dispose: false));
         Assert.True(IsReturned(stale, dispose: true));
-        Assert.Equal(1, pool.CurrentAllocationRecordCountForTest);
+        Assert.Equal(1, pool.CurrentAllocationRecordCountForTest());
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
         current.Access(view =>
         {
@@ -43,7 +43,7 @@ public sealed class PreparedPooledHandleRepresentationTests
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Equal(32, current.Process(1, 19, static (values, extra) => values[0] + extra));
         Assert.Equal(31, current.Read(static view => view[1]));
-        Assert.Equal(1, pool.CurrentAllocationRecordCountForTest);
+        Assert.Equal(1, pool.CurrentAllocationRecordCountForTest());
         Assert.Equal(1, pool.GetStatistics().FreshSegmentAllocationCount);
     }
 

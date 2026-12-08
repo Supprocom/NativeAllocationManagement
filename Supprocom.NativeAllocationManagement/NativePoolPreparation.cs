@@ -22,8 +22,7 @@ public readonly record struct NativePoolPreparation
 
     /// <summary>Gets the declared simultaneous slot bound.</summary>
     public int SlotCount { get; }
-    /// <summary>Gets the exact element capacity of each slot.</summary>
-    public int SlotCapacity { get; }
+    internal int SlotCapacity { get; }
     /// <summary>Gets the maximum slots per allocation, with a shorter final page.</summary>
     public int SlotsPerPage { get; }
 }

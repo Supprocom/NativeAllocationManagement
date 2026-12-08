@@ -16,7 +16,7 @@ public sealed class NativePreparedPoolTests
         Assert.Equal(64 * 4096, prepared.RetainedBytes);
         Assert.Equal(4, budget.CaptureStatistics().AllocationCount);
         Assert.True(prepared.ManagedBankBytes > 0);
-        var banks = pool.CurrentBankCapacitiesForTest;
+        var banks = pool.CurrentBankCapacitiesForTest();
         Assert.Equal(64, banks.Slabs);
         Assert.Equal(4, banks.OwnerSegments);
         WithSlots(pool, 64, 4096);
@@ -27,7 +27,7 @@ public sealed class NativePreparedPoolTests
         Assert.Equal(64, returned.SuccessfulRentCount);
         Assert.Equal(64 * 4096, returned.UnusedSlotBytes);
         Assert.Equal(prepared.ManagedBankBytes, returned.ManagedBankBytes);
-        Assert.Equal(banks, pool.CurrentBankCapacitiesForTest);
+        Assert.Equal(banks, pool.CurrentBankCapacitiesForTest());
         Assert.Equal(4, pool.GetStatistics().FreshSegmentAllocationCount);
         Assert.Equal([1L, 2L, 3L, 4L], pool.CurrentSegmentOrdinalsForTest);
     }

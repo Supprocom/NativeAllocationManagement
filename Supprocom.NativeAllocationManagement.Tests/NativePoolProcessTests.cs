@@ -45,7 +45,7 @@ public sealed class NativePoolProcessTests
                 using Pooled<int> second = pool.Rent(2, 13);
                 using Pooled<int> third = pool.Rent(2, 17);
                 using Pooled<int> fourth = pool.Rent(2, 19);
-                Assert.True(pool.CurrentBankCapacitiesForTest.Slabs > 4);
+                Assert.True(pool.CurrentBankCapacitiesForTest().Slabs > 4);
                 Assert.Equal(5, pool.CurrentAllocationRecordCountForTest);
                 Assert.Equal(40, pool.GetStatistics().RequestedBytes);
                 Assert.Equal(-1, values.IndexOfAnyExcept(7));

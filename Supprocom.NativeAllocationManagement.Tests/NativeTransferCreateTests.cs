@@ -38,10 +38,10 @@ public sealed class NativeTransferCreateTests
     public void ReturnedTransferStorageServesTheNextCreate()
     {
         NativeTransfer<long> first = NativeTransfer<long>.Create(8, 1);
-        object control = first.ControlForTest!;
+        object control = first.ControlForTest()!;
         first.Dispose();
         NativeTransfer<long> second = NativeTransfer<long>.Create(8, 2);
-        Assert.Same(control, second.ControlForTest);
+        Assert.Same(control, second.ControlForTest());
         Assert.Equal(16, second.Read(static view => view[0] + view[7] + 12));
         second.Dispose();
     }

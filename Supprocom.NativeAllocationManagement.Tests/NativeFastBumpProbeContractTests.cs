@@ -204,19 +204,17 @@ public sealed class NativeFastBumpProbeContractTests
                 }
             }
         }
-        Assert.Equal(4, observations);
+        Assert.Equal(2, observations);
         Assert.Equal(1, authorities);
     }
 
     private static void Verify(scoped NativeRegion region, NativeOwnerLifecycle expected)
     {
         Assert.Equal(expected, region.CurrentLifecycle);
-        Assert.Equal(0, region.CurrentAllocationRecordCountForTest);
     }
 
     private static void Verify(NativeArena arena, NativeOwnerLifecycle expected)
     {
         Assert.Equal(expected, arena.CurrentLifecycle);
-        Assert.Equal(0, arena.CurrentAllocationRecordCountForTest);
     }
 }

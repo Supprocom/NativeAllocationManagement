@@ -1063,8 +1063,7 @@ public sealed class PackageSmokeTests
                                 || layoutObserved.InitializedRegionCount != 2 || layoutObserved.LogicalInitializedBytes != 11
                                 || layoutObserved.CopiedBytes != 8 || layoutObserved.DetachedOwnerCount != 1
                                 || !layoutObserved.LayoutIsPrepared || !layoutObserved.InitializationCompleted
-                                || layoutObserved.Ownership.OwnedBackingBytes != layout.BackingBytes
-                                || layout.Describe(layoutIntegers).OffsetBytes != 16) return 40;
+                                || layoutObserved.Ownership.OwnedBackingBytes != layout.BackingBytes) return 40;
                         }
                         finally { layoutPermission?.Dispose(); }
                         if (layoutBudget.CaptureStatistics().CommittedBytes != 0 || layoutBudget.CaptureStatistics().ReservedBytes != 0

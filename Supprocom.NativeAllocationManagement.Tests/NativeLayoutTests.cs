@@ -41,7 +41,7 @@ public sealed class NativeLayoutTests
         NativeMemoryBudget budget = new(layout.BackingBytes);
         Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
         permission.Value.PrepareBacking();
-        object control = permission.Value.ControlForTest!;
+        object control = permission.Value.ControlForTest()!;
         NativeBlock block = ((NativeBlockSlot)typeof(NativeTransferControl<byte>).GetField("_block", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(control)!).Value;
         NativeLayoutStatistics prepared = permission.Value.CaptureSnapshot();
         // Three bytes followed by an aligned pair of ints: these expectations
@@ -52,7 +52,7 @@ public sealed class NativeLayoutTests
         Assert.Equal(alignment, prepared.PayloadAlignment);
         nuint payload = (nuint)block.Pointer + (nuint)prepared.PayloadOffsetBytes;
         Assert.Equal(0u, payload % (nuint)alignment);
-        Assert.Equal(0u, (payload + (nuint)layout.Describe(integers).OffsetBytes) % (nuint)alignment);
+        Assert.Equal(0u, (payload + (nuint)layout.Region(integers).Offset) % (nuint)alignment);
         Assert.Equal(layout.BackingBytes, budget.CaptureStatistics().CommittedBytes);
         Assert.True(prepared.LayoutIsPrepared);
         Assert.False(prepared.InitializationCompleted);
@@ -64,7 +64,7 @@ public sealed class NativeLayoutTests
         });
         try
         {
-            Assert.Same(control, owner.ControlForTest);
+            Assert.Same(control, owner.ControlForTest());
             Assert.Equal(37, owner.Read((bytes, integers), static (view, fields) => view.Region(fields.bytes)[0] + view.Region(fields.integers)[0] + view.Region(fields.integers)[1]));
             NativeLayoutStatistics actual = owner.CaptureSnapshot();
             Assert.Equal(11, actual.LogicalInitializedBytes);
@@ -131,8 +131,8 @@ public sealed class NativeLayoutTests
         NativeLayoutBuilder foreignBuilder = new(1);
         NativeLayoutField<int> foreign = foreignBuilder.Add<int>(1);
         NativeLayout second = foreignBuilder.Build();
-        Assert.Throws<ArgumentException>(() => second.Describe(field));
-        Assert.Throws<ArgumentException>(() => first.Describe(default(NativeLayoutField<int>)));
+        Assert.Throws<ArgumentException>(() => second.Region(field));
+        Assert.Throws<ArgumentException>(() => first.Region(default(NativeLayoutField<int>)));
         NativeMemoryBudget budget = new(first.BackingBytes);
         Assert.True(first.TryReserve(budget, out NativeLayoutReservation? permission, out _));
         using NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, field, static (writer, token) => writer.Region(token).Write(17));
@@ -316,7 +316,7 @@ public sealed class NativeLayoutTests
         using NativeTransfer<int> detached = owner.DetachField(field, budget);
         NativeLayoutStatistics actual = owner.CaptureSnapshot();
         long controlFields = 0;
-        for (Type? type = owner.ControlForTest!.GetType(); type is not null && type != typeof(object); type = type.BaseType)
+        for (Type? type = owner.ControlForTest()!.GetType(); type is not null && type != typeof(object); type = type.BaseType)
             controlFields += type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly).Sum(static member => FieldBytes(member.FieldType));
         Assert.Equal(controlFields, actual.Ownership.ControlFieldBytes);
         Assert.Equal(layout.MetadataFieldBytes, actual.DescriptorFieldBytes);
@@ -388,9 +388,9 @@ public sealed class NativeLayoutTests
         NativeLayoutField<PackedNine> packed = builder.Add<PackedNine>(2);
         NativeLayoutField<System.Runtime.Intrinsics.Vector256<long>> vectors = builder.Add<System.Runtime.Intrinsics.Vector256<long>>(1, 32);
         NativeLayout layout = builder.Build();
-        Assert.Equal(1, layout.Describe(packed).Alignment);
-        Assert.Equal(9, layout.Describe(packed).ElementBytes);
-        Assert.Equal(32, layout.Describe(vectors).Alignment);
+        Assert.Equal(1, layout.Region(packed).Alignment);
+        Assert.Equal(18, layout.Region(packed).Bytes);
+        Assert.Equal(32, layout.Region(vectors).Alignment);
         NativeMemoryBudget budget = new(layout.BackingBytes);
         Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
         using NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, (packed, vectors), static (writer, fields) =>
@@ -419,7 +419,7 @@ public sealed class NativeLayoutTests
         Assert.False(control.IsAlive);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
         Assert.Equal(1, budget.CaptureStatistics().FreeCount);
-        Assert.Equal(1024, layout.Describe(field).Length);
+        Assert.Equal(1024, layout.Region(field).Length);
         GC.KeepAlive(layout);
         GC.KeepAlive(budget);
     }
@@ -443,7 +443,7 @@ public sealed class NativeLayoutTests
         NativeLayoutField<int> field = builder.Add<int>(1);
         NativeLayout layout = builder.Build();
         NativeLayoutField<long> forged = Unsafe.As<NativeLayoutField<int>, NativeLayoutField<long>>(ref field);
-        Assert.Throws<ArgumentException>(() => layout.Describe(forged));
+        Assert.Throws<ArgumentException>(() => layout.Region(forged));
     }
 
     [Fact]
@@ -477,7 +477,7 @@ public sealed class NativeLayoutTests
         NativeLayout layout = builder.Build();
         NativeMemoryBudget budget = new(layout.BackingBytes + 4L);
         using NativeLayoutOwner owner = Create(layout, field, budget);
-        object control = owner.ControlForTest!;
+        object control = owner.ControlForTest()!;
         typeof(NativeLayoutControl).GetField("_copiedBytes", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
         typeof(NativeLayoutControl).GetField("_detachedOwners", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
         using NativeTransfer<int> copy = owner.DetachField(field, budget);
@@ -498,7 +498,7 @@ public sealed class NativeLayoutTests
     private static WeakReference Abandon(NativeLayout layout, NativeLayoutField<int> field, NativeMemoryBudget budget)
     {
         NativeLayoutOwner owner = Create(layout, field, budget);
-        return new WeakReference(owner.ControlForTest!);
+        return new WeakReference(owner.ControlForTest()!);
     }
 
     private static long FieldBytes(Type type) => !type.IsValueType ? IntPtr.Size

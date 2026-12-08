@@ -40,7 +40,6 @@ public readonly struct NativeLayoutReservation : IDisposable
     public NativeLayoutStatistics CaptureSnapshot() => Control(nameof(CaptureSnapshot)).CaptureLayout(_authorityVersion);
     /// <summary>Retries a consumed terminal return without restoring producer authority.</summary>
     public bool TryCompletePayloadReturn() => Control(nameof(TryCompletePayloadReturn)).TryCompletePayloadReturn();
-    internal object? ControlForTest => _control;
     private NativeLayoutControl Control(string operation) => _control ?? throw new NativeAllocationUninitializedException(nameof(NativeLayoutReservation), operation);
 }
 
@@ -80,7 +79,6 @@ public readonly struct NativeLayoutOwner : IDisposable
     public NativeLayoutStatistics CaptureSnapshot() => Control(nameof(CaptureSnapshot)).CaptureLayout(_authorityVersion);
     /// <summary>Retries consumed terminal cleanup without reopening unique authority.</summary>
     public bool TryCompletePayloadReturn() => Control(nameof(TryCompletePayloadReturn)).TryCompletePayloadReturn();
-    internal object? ControlForTest => _control;
     private NativeLayoutControl Control(string operation) => _control ?? throw new NativeAllocationUninitializedException(nameof(NativeLayoutOwner), operation);
 }
 
