@@ -9,8 +9,8 @@ public readonly ref struct Pooled<T>
     where T : unmanaged
 {
     private readonly NativePool<T>? _kernel;
-    private readonly nint _pointer;
-    private readonly uint _gen;
+    internal readonly nint _pointer;
+    internal readonly uint _gen;
     private readonly int _length;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

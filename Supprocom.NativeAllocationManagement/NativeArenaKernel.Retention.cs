@@ -27,6 +27,7 @@ internal sealed unsafe partial class NativeArenaKernel
         NativeThreadState thread = NativeThreadState.Current;
         _owner = new NativeOwnerThread(thread);
         _lifecycle = NativeOwnerLifecycle.Active;
+        RefreshObjectStamps();
         _guard = NativeFinalizationGuard.Rent(thread, this);
         _retentionEnabled = true;
         _retentionPolicy = retentionPolicy;
@@ -104,6 +105,12 @@ internal sealed unsafe partial class NativeArenaKernel
         TrimPolicyLane(ref _scoped, oversizedOnly: true, ref idleBytes, ref availableRetention);
         TrimPolicyLane(ref _ordinary, oversizedOnly: false, ref idleBytes, ref availableRetention);
         TrimPolicyLane(ref _scoped, oversizedOnly: false, ref idleBytes, ref availableRetention);
+        if (_ordinary.First == null)
+        {
+            _ordinaryFirstDataStart = null;
+            _fastObjectUsedBytes = 0;
+        }
+
         long released = before - idleBytes;
         NativeOwnerHistory.Add(ref _trimmedBytes, released, ref _historyOverflowed);
         NativeOwnerHistory.Add(ref _retentionReleasedBytes, released, ref _historyOverflowed);

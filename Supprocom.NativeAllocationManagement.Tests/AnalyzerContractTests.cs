@@ -2541,7 +2541,8 @@ public sealed class AnalyzerContractTests
                 new NativeAllocationAnalyzer(),
                 new NativeBuilderWriteAnalyzer(),
                 new NativeLeaseStateAnalyzer(),
-                new NativeSpanLifetimeAnalyzer()));
+                new NativeSpanLifetimeAnalyzer(),
+                new NativeObjectUsageAnalyzer()));
         return treatWarningsAsErrors
             ? await analyzed.GetAllDiagnosticsAsync().ConfigureAwait(true)
             : await analyzed.GetAnalyzerDiagnosticsAsync().ConfigureAwait(true);
@@ -2569,7 +2570,7 @@ public sealed class AnalyzerContractTests
         return compilation.GetDiagnostics();
     }
 
-    private static IEnumerable<MetadataReference> GetTrustedPlatformReferences()
+    internal static IEnumerable<MetadataReference> GetTrustedPlatformReferences()
     {
         string trustedAssemblies =
             AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string

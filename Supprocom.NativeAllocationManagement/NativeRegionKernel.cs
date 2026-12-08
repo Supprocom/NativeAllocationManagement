@@ -43,6 +43,9 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     // kernel starts the next lifetime, so earlier handles stay disposed.
     private int _generation;
     private int _retainEpoch;
+    private nint* _objectSlots;
+    private int _objectSlotCount;
+    private int _objectSlotCapacity;
 
     internal NativeRegionKernel(
         nuint preAllocateBytes,
@@ -234,6 +237,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         _requestedBytes = 0;
         _peakRetainedBytes = _retainedBytes;
         _activationSegmentCount = _segmentCount;
+        ClearObjectSlots();
     }
 
     private bool TryRetainForReuse()
@@ -507,6 +511,10 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         ValidateLeaseActive(operation);
         ThrowActiveOperation(operation);
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryValidateObjectViewFast(int generation) =>
+        _generation == generation && _state.Lifecycle == NativeOwnerLifecycle.Active;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ValidateLease(string operation, int generation)
@@ -951,6 +959,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
             _currentEnd = null;
             _segmentCount = 0;
             _retainedBytes = 0;
+            FreeObjectSlotTable();
             return;
         }
 
@@ -959,6 +968,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         // traces them never keeps a kernel).
         keep->Next = null;
         keep->AllocationOrdinal = 1;
+        keep->ObjectSlot1Based = 0;
+        _objectSlotCount = 0;
         _firstSegment = keep;
         _currentSegment = keep;
         _segmentCount = 1;
@@ -967,6 +978,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
 
     private void FreeSegments()
     {
+        FreeObjectSlotTable();
         RegionSegmentHeader* segment = _firstSegment;
         _firstSegment = null;
         _currentSegment = null;
@@ -1129,6 +1141,189 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         internal nuint AllocationBytes;
         internal long MetricsEpoch;
         internal int AllocationOrdinal;
+        internal uint ObjectSlot1Based;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal NativeRef<TObject> AllocateObject<TObject, TData>()
+        where TObject : class
+        where TData : unmanaged
+    {
+        byte* ptr = AllocateRawBytes((nuint)Unsafe.SizeOf<TData>(), CalculateObjectAlignment<TData>(), out ulong a, out ulong b);
+        Unsafe.AsRef<TData>(ptr) = default;
+        return new NativeRef<TObject>(a, b);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref TData ResolveObjectRef<TObject, TData>(NativeRef<TObject> handle)
+        where TObject : class
+        where TData : unmanaged
+    {
+        if (handle.IsNull)
+        {
+            throw new NativeAllocationUninitializedException("NativeRef", "Get");
+        }
+
+        byte* ptr = ResolveRawBytes(handle._a, handle._b, (nuint)Unsafe.SizeOf<TData>(), "Get");
+        return ref Unsafe.AsRef<TData>(ptr);
+    }
+
+    internal byte* AllocateRawBytes(nuint byteLength, nuint alignment, out ulong a, out ulong b)
+    {
+        if ((Unsafe.As<RegionState, ulong>(ref _state) & RegionState.LeaseRefusedMask) != 0)
+        {
+            ThrowLeaseRefused("Allocate");
+        }
+
+        RegionReservation reservation = Reserve(byteLength, alignment);
+        _requestedBytes = checked(_requestedBytes + (long)byteLength);
+        RegionSegmentHeader* seg = _currentSegment;
+        uint slot = GetOrAssignObjectSlot(seg);
+        byte* dataStart = seg == null ? null : (byte*)seg + HeaderBytes;
+        nuint offset = seg == null ? 0 : (nuint)((byte*)reservation.Pointer - dataStart);
+        (a, b) = NativeHandleBits.PackBump(NativeHandleBits.KindRegion, Id, (uint)_generation, slot, offset);
+        return (byte*)reservation.Pointer;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal byte* ResolveRawBytes(ulong a, ulong b, nuint byteLength, string operation)
+    {
+        ValidateActive(operation);
+        if (NativeHandleBits.Kind(a) != NativeHandleBits.KindRegion
+            || NativeHandleBits.UnpackOwnerId30(a) != NativeHandleBits.OwnerId30(Id))
+        {
+            throw CreateState(operation, $"NativeRegion.{operation} rejected a handle belonging to another allocator.");
+        }
+
+        NativeHandleBits.UnpackBump(a, b, out uint gen, out uint slot, out nuint offset);
+        if (gen != (uint)_generation)
+        {
+            throw CreateDisposed(operation);
+        }
+
+        RegionSegmentHeader* seg = GetSegmentByObjectSlot(slot);
+        if (seg == null)
+        {
+            throw CreateDisposed(operation);
+        }
+
+        byte* dataStart = (byte*)seg + HeaderBytes;
+        nuint validEnd = seg == _currentSegment
+            ? (nuint)(_currentCursor - dataStart)
+            : seg->Capacity;
+        if (offset > validEnd || byteLength > validEnd - offset)
+        {
+            throw CreateDisposed(operation);
+        }
+
+        return dataStart + offset;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static nuint CalculateObjectAlignment<TData>()
+        where TData : unmanaged
+    {
+        int size = Unsafe.SizeOf<TData>();
+        return size >= IntPtr.Size ? (nuint)IntPtr.Size : size >= 4 ? 4u : size >= 2 ? 2u : 1u;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint GetOrAssignObjectSlot(RegionSegmentHeader* seg)
+    {
+        if (seg == null)
+        {
+            return 0;
+        }
+
+        if (seg == _firstSegment && _objectSlotCount == 0)
+        {
+            return 0;
+        }
+
+        if (seg->ObjectSlot1Based != 0)
+        {
+            return seg->ObjectSlot1Based - 1;
+        }
+
+        return AssignObjectSlotSlow(seg);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint AssignObjectSlotSlow(RegionSegmentHeader* seg)
+    {
+        if (_objectSlotCount == 0 && _firstSegment != null && _firstSegment != seg)
+        {
+            EnsureObjectSlotCapacity(2);
+            _objectSlots[0] = (nint)_firstSegment;
+            _firstSegment->ObjectSlot1Based = 1;
+            _objectSlotCount = 1;
+        }
+
+        int slot = _objectSlotCount;
+        EnsureObjectSlotCapacity(slot + 1);
+        _objectSlots[slot] = (nint)seg;
+        seg->ObjectSlot1Based = (uint)(slot + 1);
+        _objectSlotCount = slot + 1;
+        return (uint)slot;
+    }
+
+    private void EnsureObjectSlotCapacity(int needed)
+    {
+        if (needed <= _objectSlotCapacity)
+        {
+            return;
+        }
+
+        int newCap = _objectSlotCapacity == 0 ? 8 : _objectSlotCapacity * 2;
+        while (newCap < needed)
+        {
+            newCap *= 2;
+        }
+
+        _objectSlots = (nint*)NativeMemory.Realloc(_objectSlots, (nuint)newCap * (nuint)sizeof(nint));
+        _objectSlotCapacity = newCap;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private RegionSegmentHeader* GetSegmentByObjectSlot(uint slot)
+    {
+        if (_objectSlotCount == 0)
+        {
+            return slot == 0 ? _firstSegment : null;
+        }
+
+        return slot < (uint)_objectSlotCount ? (RegionSegmentHeader*)_objectSlots[slot] : null;
+    }
+
+    private void ClearObjectSlots()
+    {
+        if (_objectSlotCount == 0)
+        {
+            return;
+        }
+
+        for (int i = 0; i < _objectSlotCount; i++)
+        {
+            RegionSegmentHeader* seg = (RegionSegmentHeader*)_objectSlots[i];
+            if (seg != null)
+            {
+                seg->ObjectSlot1Based = 0;
+            }
+        }
+
+        _objectSlotCount = 0;
+    }
+
+    private void FreeObjectSlotTable()
+    {
+        if (_objectSlots != null)
+        {
+            NativeMemory.Free(_objectSlots);
+            _objectSlots = null;
+            _objectSlotCapacity = 0;
+        }
+
+        _objectSlotCount = 0;
     }
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]

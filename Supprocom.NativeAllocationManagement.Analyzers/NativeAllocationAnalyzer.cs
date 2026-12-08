@@ -3188,6 +3188,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     if (operation.Parent is IInvocationOperation invocation
                         && (IsTransferFactoryInvocation(invocation)
                             || IsBuilderFactoryOperation(invocation)
+                            || IsNativeObjectOwnerBorrowInvocation(invocation)
                             || operation.Parameter?.Ordinal == 0 && HasMarker(invocation.TargetMethod, _symbols.ReceiverBorrow)
                             || GetLifecycleEffect(invocation.TargetMethod, operation.Parameter)
                                 is not LifecycleEffect.None
@@ -7647,7 +7648,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             IInvocationOperation invocation)
         {
             if (IsTransferFactoryInvocation(invocation)
-                || IsBuilderFactoryOperation(invocation))
+                || IsBuilderFactoryOperation(invocation)
+                || IsNativeObjectOwnerBorrowInvocation(invocation))
             {
                 return true;
             }
@@ -7672,6 +7674,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             IInvocationOperation invocation,
             IArgumentOperation argument)
         {
+            if (IsNativeObjectOwnerBorrowInvocation(invocation))
+            {
+                return true;
+            }
+
             if (argument.Parameter?.RefKind != RefKind.None)
             {
                 return false;
@@ -7681,6 +7688,48 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     || IsNativeArena(argument.Parameter.Type))
                 && (IsTransferFactoryInvocation(invocation)
                     || IsBuilderFactoryOperation(invocation));
+        }
+
+        private static bool IsNativeObjectOwnerBorrowInvocation(IInvocationOperation invocation)
+        {
+            IMethodSymbol method = invocation.TargetMethod.ReducedFrom ?? invocation.TargetMethod;
+            INamedTypeSymbol? containing = method.ContainingType;
+            if (containing is null)
+            {
+                return false;
+            }
+
+            if (string.Equals(containing.ContainingNamespace?.ToDisplayString(), "Supprocom.NativeAllocationManagement", StringComparison.Ordinal))
+            {
+                if (containing.MetadataName is "NativeText" or "NativeList`1" or "INativeObject`1")
+                {
+                    return true;
+                }
+
+                if (containing.MetadataName is "NativePool`1" or "NativeArena" or "NativeRegion"
+                    && method.Name is "New" or "AllocateObject" or "ResolveObject" or "ResolveObjectRef" or "ObjectViewOwner" or "FreeObject")
+                {
+                    return true;
+                }
+            }
+
+            foreach (AttributeData attr in containing.GetAttributes())
+            {
+                string? attrName = attr.AttributeClass?.ToDisplayString();
+                if (string.Equals(attrName, "Supprocom.NativeAllocationManagement.NativeObjectViewAttribute", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                if (string.Equals(attrName, "System.CodeDom.Compiler.GeneratedCodeAttribute", StringComparison.Ordinal)
+                    && attr.ConstructorArguments.Length >= 1
+                    && string.Equals(attr.ConstructorArguments[0].Value as string, "Supprocom.NativeAllocationManagement.Generators", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private LifecycleEffect AnalyzeLifecycleSummary(IMethodSymbol method, IParameterSymbol parameter)

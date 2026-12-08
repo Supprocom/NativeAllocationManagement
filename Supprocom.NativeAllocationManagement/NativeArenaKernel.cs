@@ -32,6 +32,13 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     private bool _historyOverflowed;
     private int _segmentCount;
     private int _retainEpoch;
+    private nint* _ordinarySlots;
+    private int _ordinarySlotCount;
+    private int _ordinarySlotCapacity;
+    internal ulong _viewStamp;
+    internal ulong _expectedArenaRefA = ulong.MaxValue;
+    private byte* _ordinaryFirstDataStart;
+    private nuint _fastObjectUsedBytes;
 
     // A disposed default-policy arena kernel waits in its thread's reuse slot
     // (and nested scopes' kernels behind it) for the next NativeArena the
@@ -66,6 +73,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         _budget = budget;
         _owner = new NativeOwnerThread(thread);
         _lifecycle = NativeOwnerLifecycle.Active;
+        RefreshObjectStamps();
 
         // Before any native storage: the guard is this arena's finalizer.
         _guard = NativeFinalizationGuard.Rent(thread, this);
@@ -186,6 +194,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         _scopeEpochBase = _scopeEpoch;
         _scopeEpoch++;
         _lifecycle = NativeOwnerLifecycle.Active;
+        RefreshObjectStamps();
         ResetLane(ref _ordinary);
         _peakRetainedBytes = _retainedBytes;
         _trimmedBytes = 0;
@@ -424,9 +433,11 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             _scopeEpoch,
             nameof(NativeArena.Reset));
         ResetLane(ref _ordinary);
+        ClearOrdinarySlots();
         ResetLane(ref _scoped);
         _generation = nextGeneration;
         _scopeEpoch = nextScopeEpoch;
+        RefreshObjectStamps();
         if (_retentionEnabled)
         {
             ApplyRetentionPolicy();
@@ -536,6 +547,12 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         if (_prepared)
         {
             nuint preparedReleased = TrimPrepared(byteBudget);
+            if (_ordinary.First == null)
+            {
+                _ordinaryFirstDataStart = null;
+                _fastObjectUsedBytes = 0;
+            }
+
             NativeOwnerHistory.Add(ref _trimmedBytes, checked((long)preparedReleased), ref _historyOverflowed);
             return preparedReleased;
         }
@@ -544,6 +561,12 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             released + TrimLaneTail(
                 ref _ordinary,
                 byteBudget - Math.Min(byteBudget, released)));
+        if (_ordinary.First == null)
+        {
+            _ordinaryFirstDataStart = null;
+            _fastObjectUsedBytes = 0;
+        }
+
         if (released < byteBudget)
         {
             released = checked(
@@ -585,6 +608,9 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     private void Close(NativeThreadState thread)
     {
         _lifecycle = NativeOwnerLifecycle.Disposed;
+        _viewStamp = 0;
+        _expectedArenaRefA = ulong.MaxValue;
+        _fastObjectUsedBytes = 0;
         if (_returnMemoryOnDispose
             == NativeMemoryReturn.Free)
         {
@@ -775,12 +801,22 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         }
 
         _ordinary = default;
+        _ordinaryFirstDataStart = null;
         _scoped = default;
+        _ordinarySlotCount = 0;
         if (keep != null)
         {
             keep->Next = null;
+            keep->ObjectSlot1Based = 0;
             _ordinary.First = keep;
             _ordinary.Tail = keep;
+            _ordinaryFirstDataStart = keep->DataStart;
+        }
+        else if (_ordinarySlots != null)
+        {
+            NativeMemory.Free(_ordinarySlots);
+            _ordinarySlots = null;
+            _ordinarySlotCapacity = 0;
         }
     }
 
@@ -954,6 +990,10 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         {
             segment->Next = lane.First;
             lane.First = segment;
+            if (Unsafe.AreSame(ref lane, ref _ordinary))
+            {
+                _ordinaryFirstDataStart = segment->DataStart;
+            }
             if (lane.Tail == null)
             {
                 lane.Tail = segment;
@@ -990,6 +1030,10 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         if (lane.Tail == null)
         {
             lane.First = segment;
+            if (Unsafe.AreSame(ref lane, ref _ordinary))
+            {
+                _ordinaryFirstDataStart = segment->DataStart;
+            }
         }
         else
         {
@@ -1251,7 +1295,15 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     private void FreeAllSegments()
     {
         FreeLane(ref _ordinary);
+        _ordinaryFirstDataStart = null;
         FreeLane(ref _scoped);
+        if (_ordinarySlots != null)
+        {
+            NativeMemory.Free(_ordinarySlots);
+            _ordinarySlots = null;
+            _ordinarySlotCapacity = 0;
+        }
+        _ordinarySlotCount = 0;
         _retainedBytes = 0;
         _segmentCount = 0;
         _budget = null;
@@ -1271,6 +1323,11 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
 
     private void FreeSegment(ArenaSegmentHeader* segment, NativeMemoryTraceKind traceKind = NativeMemoryTraceKind.Released)
     {
+        if (segment->ObjectSlot1Based != 0 && _ordinarySlots != null)
+        {
+            _ordinarySlots[segment->ObjectSlot1Based - 1] = 0;
+            segment->ObjectSlot1Based = 0;
+        }
         if (segment->External != 0)
         {
             FreeExternalSegment(segment, traceKind);
@@ -1485,8 +1542,293 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         internal long MetricsEpoch;
         internal long AllocationOrdinal;
         internal int External;
+        internal uint ObjectSlot1Based;
         internal byte* DataStart;
     }
+
+    internal void ValidateActiveForObject(string operation) => ValidateActive(operation);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void ValidateObjectGeneration(ulong rawGeneration, string operation)
+    {
+        ValidateThread(operation);
+        ValidateHandle(rawGeneration, scopeEpoch: 0, scoped: false, operation);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void EnterObjectBorrow(ulong rawGeneration, string operation)
+    {
+        ValidateThread(operation);
+        _ = EnterBorrow(IntPtr.Zero, 0, rawGeneration, scopeEpoch: 0, scoped: false, operation);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal NativeRef<TObject> AllocateObject<TObject, TData>()
+        where TObject : class
+        where TData : unmanaged
+    {
+        nuint size = (nuint)Unsafe.SizeOf<TData>();
+        nuint alignment = CalculateAlignment<TData>();
+        if (_lifecycle == NativeOwnerLifecycle.Active
+            && _owner.IsCurrent()
+            && !_prepared
+            && _initializerActive == 0
+            && _ordinarySlotCount == 0
+            && _ordinary.Current != null
+            && _ordinary.Current == _ordinary.First)
+        {
+            byte* cursor = _ordinary.Cursor;
+            nuint aligned = AlignUp((nuint)cursor, alignment);
+            nuint endAddr = (nuint)_ordinary.End;
+            ulong relGen = _generation - _generationBase;
+            if (cursor != null && aligned <= endAddr && size <= endAddr - aligned && relGen <= uint.MaxValue)
+            {
+                byte* nextCursor = (byte*)(aligned + size);
+                _ordinary.Cursor = nextCursor;
+                _ordinary.UsedBytes += (nuint)(nextCursor - cursor);
+                _fastObjectUsedBytes = (nuint)(nextCursor - _ordinary.First->DataStart);
+                Unsafe.AsRef<TData>((void*)aligned) = default;
+                nuint offset = aligned - (nuint)_ordinary.First->DataStart;
+                (ulong fa, ulong fb) = NativeHandleBits.PackBump(NativeHandleBits.KindArena, Id, (uint)relGen, 0u, offset);
+                return new NativeRef<TObject>(fa, fb);
+            }
+        }
+
+        byte* ptr = AllocateRawBytes(size, alignment, out ulong a, out ulong b);
+        Unsafe.AsRef<TData>(ptr) = default;
+        return new NativeRef<TObject>(a, b);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void RefreshObjectStamps()
+    {
+        _viewStamp = (1UL << 62) | (_generation & ~(3UL << 62));
+        ulong relGen = _generation - _generationBase;
+        _expectedArenaRefA = relGen <= uint.MaxValue
+            ? NativeHandleBits.KindArena | ((ulong)NativeHandleBits.OwnerId30(Id) << 32) | (uint)relGen
+            : ulong.MaxValue;
+        _ordinaryFirstDataStart = _ordinary.First == null ? null : _ordinary.First->DataStart;
+        _fastObjectUsedBytes = _ordinary.First != null && _ordinary.First == _ordinary.Current
+            ? (nuint)(_ordinary.Cursor - _ordinary.First->DataStart)
+            : 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref TData ResolveObjectRef<TObject, TData>(NativeRef<TObject> handle)
+        where TObject : class
+        where TData : unmanaged
+    {
+        nuint limit = _fastObjectUsedBytes;
+        nuint size = (nuint)Unsafe.SizeOf<TData>();
+        if (handle._a == _expectedArenaRefA
+            && limit >= size
+            && handle._b <= limit - size
+            && _owner.IsCurrent())
+        {
+            return ref Unsafe.AsRef<TData>(_ordinaryFirstDataStart + (nuint)handle._b);
+        }
+
+        return ref ResolveObjectRefSlow<TObject, TData>(handle);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ref TData ResolveObjectRefSlow<TObject, TData>(NativeRef<TObject> handle)
+        where TObject : class
+        where TData : unmanaged
+    {
+        if (handle.IsNull)
+        {
+            throw new NativeAllocationUninitializedException("NativeRef", "Get");
+        }
+
+        byte* ptr = ResolveRawBytes(handle._a, handle._b, (nuint)Unsafe.SizeOf<TData>(), "Get");
+        return ref Unsafe.AsRef<TData>(ptr);
+    }
+
+    internal byte* AllocateRawBytes(nuint byteLength, nuint alignment, out ulong a, out ulong b)
+    {
+        ValidateActive("Allocate");
+        if (_initializerActive != 0)
+        {
+            ThrowNestedInitializer();
+        }
+
+        ulong relGen = _generation - _generationBase;
+        if (relGen > uint.MaxValue)
+        {
+            ThrowEpochExhausted("Allocate");
+        }
+
+        ArenaReservation reservation;
+        if (_prepared)
+        {
+            if (!TryReservePrepared(ref _ordinary, byteLength, alignment, scoped: false, out reservation))
+            {
+                IncrementPreparedHistory(ref _preparedRefusalCount);
+                throw new InvalidOperationException("The prepared arena byte capacity is exhausted. Use TryScratch or TryScratchScoped for non-allocating refusal.");
+            }
+
+            if (NativeMemoryAccounting.DetailedCounters)
+            {
+                _preparedPeakOrdinaryUsedBytes = Math.Max(_preparedPeakOrdinaryUsedBytes, checked((long)_ordinary.UsedBytes));
+            }
+
+            IncrementPreparedHistory(ref _preparedSuccessCount);
+        }
+        else
+        {
+            reservation = Reserve(ref _ordinary, byteLength, alignment, scoped: false);
+        }
+
+        ArenaSegmentHeader* seg = _ordinary.Current;
+        uint slot = GetOrAssignOrdinarySlot(seg);
+        if (slot == 0 && seg != null)
+        {
+            _ordinaryFirstDataStart = seg->DataStart;
+            _fastObjectUsedBytes = (nuint)(_ordinary.Cursor - seg->DataStart);
+        }
+
+        nuint offset = seg == null ? 0 : (nuint)((byte*)reservation.Pointer - seg->DataStart);
+        (a, b) = NativeHandleBits.PackBump(NativeHandleBits.KindArena, Id, (uint)relGen, slot, offset);
+        return (byte*)reservation.Pointer;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal byte* ResolveRawBytes(ulong a, ulong b, nuint byteLength, string operation)
+    {
+        ValidateActive(operation);
+        if (NativeHandleBits.Kind(a) != NativeHandleBits.KindArena
+            || NativeHandleBits.UnpackOwnerId30(a) != NativeHandleBits.OwnerId30(Id))
+        {
+            ThrowCrossOwnerHandle(operation);
+        }
+
+        NativeHandleBits.UnpackBump(a, b, out uint gen, out uint slot, out nuint offset);
+        uint curGen = (uint)(_generation - _generationBase);
+        if (gen != curGen)
+        {
+            ThrowStale(
+                _generationBase + gen,
+                scopeEpoch: 0,
+                scoped: false,
+                operation);
+        }
+
+        ArenaSegmentHeader* seg = GetOrdinarySegmentBySlot(slot);
+        if (seg == null)
+        {
+            ThrowStale(_generationBase + gen, scopeEpoch: 0, scoped: false, operation);
+        }
+
+        nuint validEnd = seg == _ordinary.Current
+            ? (nuint)(_ordinary.Cursor - seg->DataStart)
+            : seg->Capacity;
+        if (offset > validEnd || byteLength > validEnd - offset)
+        {
+            ThrowStale(_generationBase + gen, scopeEpoch: 0, scoped: false, operation);
+        }
+
+        return seg->DataStart + offset;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint GetOrAssignOrdinarySlot(ArenaSegmentHeader* seg)
+    {
+        if (seg == null)
+        {
+            return 0;
+        }
+
+        if (seg == _ordinary.First && _ordinarySlotCount == 0)
+        {
+            return 0;
+        }
+
+        if (seg->ObjectSlot1Based != 0)
+        {
+            return seg->ObjectSlot1Based - 1;
+        }
+
+        return AssignOrdinarySlotSlow(seg);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint AssignOrdinarySlotSlow(ArenaSegmentHeader* seg)
+    {
+        if (_ordinarySlotCount == 0 && _ordinary.First != null && _ordinary.First != seg)
+        {
+            EnsureOrdinarySlotCapacity(2);
+            _ordinarySlots[0] = (nint)_ordinary.First;
+            _ordinary.First->ObjectSlot1Based = 1;
+            _ordinarySlotCount = 1;
+        }
+
+        int slot = _ordinarySlotCount;
+        EnsureOrdinarySlotCapacity(slot + 1);
+        _ordinarySlots[slot] = (nint)seg;
+        seg->ObjectSlot1Based = (uint)(slot + 1);
+        _ordinarySlotCount = slot + 1;
+        return (uint)slot;
+    }
+
+    private void EnsureOrdinarySlotCapacity(int needed)
+    {
+        if (needed <= _ordinarySlotCapacity)
+        {
+            return;
+        }
+
+        int newCap = _ordinarySlotCapacity == 0 ? 8 : _ordinarySlotCapacity * 2;
+        while (newCap < needed)
+        {
+            newCap *= 2;
+        }
+
+        _ordinarySlots = (nint*)NativeMemory.Realloc(_ordinarySlots, (nuint)newCap * (nuint)sizeof(nint));
+        _ordinarySlotCapacity = newCap;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ArenaSegmentHeader* GetOrdinarySegmentBySlot(uint slot)
+    {
+        if (_ordinarySlotCount == 0)
+        {
+            return slot == 0 ? _ordinary.First : null;
+        }
+
+        return slot < (uint)_ordinarySlotCount ? (ArenaSegmentHeader*)_ordinarySlots[slot] : null;
+    }
+
+    private void ClearOrdinarySlots()
+    {
+        if (_ordinarySlotCount == 0)
+        {
+            return;
+        }
+
+        for (int i = 0; i < _ordinarySlotCount; i++)
+        {
+            ArenaSegmentHeader* seg = (ArenaSegmentHeader*)_ordinarySlots[i];
+            if (seg != null)
+            {
+                seg->ObjectSlot1Based = 0;
+            }
+        }
+
+        _ordinarySlotCount = 0;
+    }
+
+    [DoesNotReturn]
+    private void ThrowCrossOwnerHandle(string operation) =>
+        throw new NativeAllocationStateException(
+            $"NativeArena.{operation} rejected a handle belonging to another allocator.",
+            OwnerKind,
+            ReportedGeneration,
+            ReportedGeneration,
+            operation,
+            activeOperationCount: _activeBorrowCount,
+            allocationId: 0,
+            _lifecycle);
 
     private readonly struct ArenaReservation
     {

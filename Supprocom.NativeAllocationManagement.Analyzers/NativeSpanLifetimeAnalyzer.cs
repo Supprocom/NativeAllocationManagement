@@ -68,7 +68,10 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
     {
         foreach (IOperation block in context.OperationBlocks)
         {
-            if (!block.DescendantsAndSelf().Any(operation => symbols.IsLeaseAsSpan(operation) || symbols.IsOwnerAsMemory(operation)))
+            if (!block.DescendantsAndSelf().Any(operation =>
+                symbols.IsLeaseAsSpan(operation)
+                || symbols.IsOwnerAsMemory(operation)
+                || symbols.IsNativeObjectTrackable(operation)))
             {
                 continue;
             }
@@ -263,7 +266,10 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             switch (operation)
             {
                 case ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } assignment
-                    when Symbols.IsSpan(target.Local.Type) || Symbols.IsMemory(target.Local.Type):
+                    when Symbols.IsSpan(target.Local.Type)
+                        || Symbols.IsMemory(target.Local.Type)
+                        || _symbols.IsNativeObjectView(target.Local.Type)
+                        || target.Local.IsRef:
                     Visit(assignment.Value);
                     Assign(target.Local, assignment.Value);
                     return;
@@ -321,18 +327,58 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                 return copied;
             }
 
-            // A range of a tracked memory (memory[2..]) is the compiler's Slice.
+            // A range of a tracked memory or span (memory[2..], span[1..]) is the compiler's Slice.
             if (value is IImplicitIndexerReferenceOperation { Instance: { } indexed }
-                && Symbols.IsMemory(value.Type)
-                && Unwrap(indexed) is ILocalReferenceOperation indexedLocal
-                && _state.Spans.TryGetValue(indexedLocal.Local, out SpanFact? ranged))
+                && Derive(indexed) is SpanFact ranged)
             {
                 return ranged;
+            }
+
+            if (value is IPropertyReferenceOperation { Instance: { } propInstance } propRef
+                && (Symbols.IsSpan(propRef.Type) || propRef.Property.RefKind != RefKind.None)
+                && Derive(propInstance) is SpanFact propFact)
+            {
+                return propFact;
+            }
+
+            if (value is IArrayElementReferenceOperation or IFieldReferenceOperation)
+            {
+                foreach (ILocalReferenceOperation nestedLocal in value.DescendantsAndSelf().OfType<ILocalReferenceOperation>())
+                {
+                    if (_state.Spans.TryGetValue(nestedLocal.Local, out SpanFact? nestedFact))
+                    {
+                        return nestedFact;
+                    }
+                }
             }
 
             if (value is not IInvocationOperation invocation)
             {
                 return null;
+            }
+
+            if (_symbols.IsNativeObjectViewGet(invocation, out IOperation? viewOwnerOp, out IOperation? handleOp))
+            {
+                return new SpanFact(SymbolOf(handleOp), SymbolOf(viewOwnerOp), scoped: false, endedBy: null, isMemory: false);
+            }
+
+            if (_symbols.IsNativeTextOrListAsSpan(invocation))
+            {
+                ISymbol? handleSym = SymbolOf(invocation.Instance);
+                ISymbol? ownerSym = invocation.Arguments.Length >= 1 ? SymbolOf(invocation.Arguments[0].Value) : null;
+                return new SpanFact(handleSym, ownerSym, scoped: false, endedBy: null, isMemory: false);
+            }
+
+            if (invocation.Instance is not null
+                && (Symbols.IsSpan(invocation.Type) || invocation.TargetMethod.RefKind != RefKind.None)
+                && Derive(invocation.Instance) is SpanFact receiverFact)
+            {
+                ISymbol? explicitOwner = invocation.Arguments.FirstOrDefault(a => _symbols.IsAnyAllocator(a.Parameter?.Type)) is { } ownerArg
+                    ? SymbolOf(ownerArg.Value)
+                    : null;
+                return explicitOwner is null
+                    ? receiverFact
+                    : new SpanFact(receiverFact.Lease, explicitOwner, receiverFact.Scoped, receiverFact.EndedBy, isMemory: false);
             }
 
             if (_symbols.IsOwnerAsMemory(invocation))
@@ -413,6 +459,35 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            if (name is "Free" or "FreeObject")
+            {
+                if (invocation.Instance is null
+                    && Symbols.IsGeneratedNativeObjectExtension(invocation.TargetMethod)
+                    && invocation.Arguments.Length >= 2
+                    && SymbolOf(invocation.Arguments[1].Value) is ISymbol extFreed)
+                {
+                    End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, extFreed), extFreed.Name + " was freed");
+                    return;
+                }
+
+                if (invocation.Instance is not null)
+                {
+                    if (_symbols.IsPoolOwner(invocation.TargetMethod.ContainingType)
+                        && invocation.Arguments.Length >= 1
+                        && SymbolOf(invocation.Arguments[0].Value) is ISymbol poolFreed)
+                    {
+                        End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, poolFreed), poolFreed.Name + " was freed");
+                        return;
+                    }
+
+                    if (_symbols.IsNativeTextOrList(invocation.TargetMethod.ContainingType) && receiver is not null)
+                    {
+                        End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, receiver), receiver.Name + ".Free()");
+                        return;
+                    }
+                }
+            }
+
             if (receiver is null)
             {
                 return;
@@ -421,9 +496,20 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             // A using over a variable disposes through IDisposable on the captured resource.
             bool disposesCapture = invocation.Instance is IFlowCaptureReferenceOperation;
             if (string.Equals(name, "Dispose", StringComparison.Ordinal)
-                && (disposesCapture || _symbols.IsLease(invocation.TargetMethod.ContainingType) || _symbols.IsMemoryOwner(invocation.TargetMethod.ContainingType)))
+                && (disposesCapture
+                    || _symbols.IsLease(invocation.TargetMethod.ContainingType)
+                    || _symbols.IsMemoryOwner(invocation.TargetMethod.ContainingType)
+                    || _symbols.IsPoolOwner(invocation.TargetMethod.ContainingType)))
             {
-                End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, receiver), receiver.Name + ".Dispose()");
+                End(
+                    fact => SymbolEqualityComparer.Default.Equals(fact.Lease, receiver)
+                        || SymbolEqualityComparer.Default.Equals(fact.Owner, receiver),
+                    receiver.Name + ".Dispose()");
+            }
+            else if (_symbols.IsPoolOwner(invocation.TargetMethod.ContainingType)
+                && name is "TrimRetainedMemory" or "TrimRetainedMemoryByBytes" or "TrimRetainedMemoryByLeaseSize")
+            {
+                // Pool trim only frees idle chunks; live NativeRef views remain valid.
             }
             else if (_symbols.IsBumpOwner(invocation.TargetMethod.ContainingType))
             {
@@ -564,6 +650,10 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         private readonly INamedTypeSymbol? _mappedFile;
         private readonly INamedTypeSymbol? _transfer;
         private readonly INamedTypeSymbol? _shared;
+        private readonly INamedTypeSymbol? _pool;
+        private readonly INamedTypeSymbol? _nativeObjectViewAttr;
+        private readonly INamedTypeSymbol? _nativeText;
+        private readonly INamedTypeSymbol? _nativeList;
 
         internal Symbols(Compilation compilation)
         {
@@ -583,9 +673,101 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             _mappedFile = runtime.GetTypeByMetadataName(Namespace + "NativeMappedFile");
             _transfer = runtime.GetTypeByMetadataName(Namespace + "NativeTransfer`1");
             _shared = runtime.GetTypeByMetadataName(Namespace + "NativeShared`1");
+            _pool = runtime.GetTypeByMetadataName(Namespace + "NativePool`1");
+            _nativeObjectViewAttr = runtime.GetTypeByMetadataName(Namespace + "NativeObjectViewAttribute");
+            _nativeText = runtime.GetTypeByMetadataName(Namespace + "NativeText");
+            _nativeList = runtime.GetTypeByMetadataName(Namespace + "NativeList`1");
         }
 
         internal bool IsAvailable => _pooled is not null;
+
+        internal bool IsPoolOwner(ITypeSymbol? type) => Is(type, _pool);
+
+        internal bool IsAnyAllocator(ITypeSymbol? type) => Is(type, _pool) || Is(type, _arena) || Is(type, _region);
+
+        internal bool IsNativeTextOrList(ITypeSymbol? type) => Is(type, _nativeText) || Is(type, _nativeList);
+
+        internal bool IsNativeObjectView(ITypeSymbol? type)
+        {
+            if (_nativeObjectViewAttr is null || type is not INamedTypeSymbol named)
+            {
+                return false;
+            }
+
+            foreach (AttributeData attr in named.GetAttributes())
+            {
+                if (SymbolEqualityComparer.Default.Equals(attr.AttributeClass, _nativeObjectViewAttr))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal static bool IsGeneratedNativeObjectExtension(IMethodSymbol method)
+        {
+            IMethodSymbol target = method.ReducedFrom ?? method;
+            if (target.ContainingType is not INamedTypeSymbol containing)
+            {
+                return false;
+            }
+
+            foreach (AttributeData attr in containing.GetAttributes())
+            {
+                if (string.Equals(attr.AttributeClass?.ToDisplayString(), "System.CodeDom.Compiler.GeneratedCodeAttribute", StringComparison.Ordinal)
+                    && attr.ConstructorArguments.Length >= 1
+                    && string.Equals(attr.ConstructorArguments[0].Value as string, "Supprocom.NativeAllocationManagement.Generators", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal bool IsNativeObjectViewGet(IInvocationOperation invocation, out IOperation? ownerOp, out IOperation? handleOp)
+        {
+            ownerOp = null;
+            handleOp = null;
+            if (!IsNativeObjectView(invocation.Type))
+            {
+                return false;
+            }
+
+            IMethodSymbol method = invocation.TargetMethod;
+            if (method.Name is not ("Get" or "ResolveObject" or "ResolveObjectRef"))
+            {
+                return false;
+            }
+
+            if (invocation.Instance is not null)
+            {
+                ownerOp = invocation.Instance;
+                handleOp = invocation.Arguments.Length >= 1 ? invocation.Arguments[0].Value : null;
+                return true;
+            }
+
+            if (invocation.Arguments.Length >= 2)
+            {
+                ownerOp = invocation.Arguments[0].Value;
+                handleOp = invocation.Arguments[1].Value;
+                return true;
+            }
+
+            return false;
+        }
+
+        internal bool IsNativeTextOrListAsSpan(IOperation operation) =>
+            operation is IInvocationOperation invocation
+            && invocation.TargetMethod.Name is "AsSpan" or "AsReadOnlySpan"
+            && IsNativeTextOrList(invocation.TargetMethod.ContainingType);
+
+        internal bool IsNativeObjectTrackable(IOperation operation) =>
+            (operation is IInvocationOperation inv
+                && (IsNativeObjectView(inv.Type) || IsNativeTextOrListAsSpan(inv)))
+            || (operation is ISimpleAssignmentOperation { Target: ILocalReferenceOperation local }
+                && IsNativeObjectView(local.Local.Type));
 
         internal bool IsLease(ITypeSymbol? type) =>
             Is(type, _pooled) || Is(type, _preparedPooled) || Is(type, _arenaLease) || Is(type, _local) || Is(type, _mappedView);

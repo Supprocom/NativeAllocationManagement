@@ -27,6 +27,7 @@ Security support until December 2031</PackageReleaseNotes>
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
     <ProjectReference Include="..\Supprocom.NativeAllocationManagement.Analyzers\Supprocom.NativeAllocationManagement.Analyzers.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\Supprocom.NativeAllocationManagement.Generators\Supprocom.NativeAllocationManagement.Generators.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\Supprocom.NativeAllocationManagement.CodeFixes\Supprocom.NativeAllocationManagement.CodeFixes.csproj" ReferenceOutputAssembly="false" />
     <None Include="..\README.md" Pack="true" PackagePath="README.md" />
     <None Include="..\LICENSE" Pack="true" PackagePath="" />
@@ -35,18 +36,23 @@ Security support until December 2031</PackageReleaseNotes>
 
   <Target Name="BuildBundledAnalyzer" BeforeTargets="Build;_IntermediatePack">
     <MSBuild Projects="$(MSBuildProjectDirectory)\..\Supprocom.NativeAllocationManagement.Analyzers\Supprocom.NativeAllocationManagement.Analyzers.csproj" Targets="Build" Properties="Configuration=$(Configuration)" />
+    <MSBuild Projects="$(MSBuildProjectDirectory)\..\Supprocom.NativeAllocationManagement.Generators\Supprocom.NativeAllocationManagement.Generators.csproj" Targets="Build" Properties="Configuration=$(Configuration)" />
   </Target>
 
   <Target Name="IncludeBundledAnalyzer" BeforeTargets="_IntermediatePack" DependsOnTargets="BuildBundledAnalyzer">
     <MSBuild Projects="$(MSBuildProjectDirectory)\..\Supprocom.NativeAllocationManagement.Analyzers\Supprocom.NativeAllocationManagement.Analyzers.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration)">
       <Output TaskParameter="TargetOutputs" ItemName="_BundledAnalyzerTargetPath" />
     </MSBuild>
+    <MSBuild Projects="$(MSBuildProjectDirectory)\..\Supprocom.NativeAllocationManagement.Generators\Supprocom.NativeAllocationManagement.Generators.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration)">
+      <Output TaskParameter="TargetOutputs" ItemName="_BundledGeneratorTargetPath" />
+    </MSBuild>
     <MSBuild Projects="$(MSBuildProjectDirectory)\..\Supprocom.NativeAllocationManagement.CodeFixes\Supprocom.NativeAllocationManagement.CodeFixes.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration)">
       <Output TaskParameter="TargetOutputs" ItemName="_BundledCodeFixTargetPath" />
     </MSBuild>
     <ItemGroup>
-      <_BundledAnalyzerSymbols Include="@(_BundledAnalyzerTargetPath->'%(RootDir)%(Directory)%(Filename).pdb');@(_BundledCodeFixTargetPath->'%(RootDir)%(Directory)%(Filename).pdb')" />
+      <_BundledAnalyzerSymbols Include="@(_BundledAnalyzerTargetPath->'%(RootDir)%(Directory)%(Filename).pdb');@(_BundledCodeFixTargetPath->'%(RootDir)%(Directory)%(Filename).pdb');@(_BundledGeneratorTargetPath->'%(RootDir)%(Directory)%(Filename).pdb')" />
       <None Include="@(_BundledAnalyzerTargetPath)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+      <None Include="@(_BundledGeneratorTargetPath)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
       <None Include="@(_BundledCodeFixTargetPath)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
       <None Include="@(_BundledAnalyzerSymbols)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
       <None Include="$(MSBuildProjectDirectory)\buildTransitive\Supprocom.NativeAllocationManagement.targets" Pack="true" PackagePath="buildTransitive/Supprocom.NativeAllocationManagement.targets" Visible="false" />

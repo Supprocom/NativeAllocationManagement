@@ -1296,6 +1296,35 @@ public sealed class PackageSmokeTests
             _output.WriteLine(sharingAlias.Output);
             Assert.NotEqual(0, sharingAlias.ExitCode);
             Assert.Contains("error NAM1021", sharingAlias.Output, StringComparison.OrdinalIgnoreCase);
+            await File.WriteAllTextAsync(program,
+                """
+                using Supprocom.NativeAllocationManagement;
+
+                [NativeObject]
+                public partial class PackagedOrder
+                {
+                    public long Id;
+                    [NativeText(12)]
+                    public string Symbol = "";
+                }
+
+                public static class Consumer
+                {
+                    public static int Main()
+                    {
+                        using NativeArena arena = new(4096, NativeMemoryReturn.Free);
+                        NativeRef<PackagedOrder> r = arena.New<PackagedOrder>();
+                        PackagedOrderView v = arena.Get(r);
+                        v.Id = 77;
+                        v.SetSymbol("MSFT");
+                        PackagedOrder copy = v.ToObject();
+                        return copy.Id == 77 && copy.Symbol == "MSFT" ? 0 : 1;
+                    }
+                }
+                """);
+            CommandResult validNativeObj = await RunDotnetAsync($"run --project \"{project}\" --no-restore", consumerRoot);
+            _output.WriteLine(validNativeObj.Output);
+            Assert.Equal(0, validNativeObj.ExitCode);
         }
         finally
         {
@@ -2924,7 +2953,8 @@ public sealed class PackageSmokeTests
         List<object> symbolEvidence = [];
         foreach (string assemblyPath in new[] { "lib/net10.0/Supprocom.NativeAllocationManagement.dll",
             "analyzers/dotnet/cs/Supprocom.NativeAllocationManagement.Analyzers.dll",
-            "analyzers/dotnet/cs/Supprocom.NativeAllocationManagement.CodeFixes.dll" })
+            "analyzers/dotnet/cs/Supprocom.NativeAllocationManagement.CodeFixes.dll",
+            "analyzers/dotnet/cs/Supprocom.NativeAllocationManagement.Generators.dll" })
         {
             string pdbPath = Path.ChangeExtension(assemblyPath, ".pdb");
             byte[] assemblyBytes = ReadEntry(archive, assemblyPath);
@@ -2943,7 +2973,7 @@ public sealed class PackageSmokeTests
                 Source = sourceEvidence
             });
         }
-        Assert.Equal(3, symbols.Entries.Count(static entry => entry.FullName.EndsWith(".pdb", StringComparison.Ordinal)));
+        Assert.Equal(4, symbols.Entries.Count(static entry => entry.FullName.EndsWith(".pdb", StringComparison.Ordinal)));
         Assert.DoesNotContain(symbols.Entries, static entry => entry.FullName.EndsWith(".dll", StringComparison.Ordinal));
         File.WriteAllText(Path.Combine(sourceDirectory, "symbols-verification.json"),
             System.Text.Json.JsonSerializer.Serialize(symbolEvidence, SymbolJsonOptions));

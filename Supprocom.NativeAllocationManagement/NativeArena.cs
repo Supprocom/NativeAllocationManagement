@@ -112,6 +112,56 @@ public sealed class NativeArena : IDisposable
     // The kernel serving this arena's lifetime, for lease operations.
     internal NativeArenaKernel KernelFor(string operation) => Kernel(operation);
 
+    /// <summary>[wording: New]</summary>
+    /// <typeparam name="T">[wording: T]</typeparam>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public NativeRef<T> New<T>()
+        where T : class, INativeObject<T> =>
+        T.AllocateIn(this);
+
+    /// <summary>[wording: AllocateObject]</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public NativeRef<TObject> AllocateObject<TObject, TData>()
+        where TObject : class
+        where TData : unmanaged
+    {
+        NativeArenaKernel kernel = _kernel;
+        if (kernel.Lifetime == _lifetime)
+        {
+            return kernel.AllocateObject<TObject, TData>();
+        }
+
+        return Kernel("New").AllocateObject<TObject, TData>();
+    }
+
+    /// <summary>[wording: ObjectViewOwner]</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public object ObjectViewOwner() => _kernel;
+
+    /// <summary>[wording: ResolveObjectRef]</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ref TData ResolveObjectRef<TObject, TData>(NativeRef<TObject> handle)
+        where TObject : class
+        where TData : unmanaged
+    {
+        NativeArenaKernel kernel = _kernel;
+        if (kernel.Lifetime == _lifetime)
+        {
+            return ref kernel.ResolveObjectRef<TObject, TData>(handle);
+        }
+
+        return ref ResolveObjectRefDisposed<TObject, TData>(handle);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ref TData ResolveObjectRefDisposed<TObject, TData>(NativeRef<TObject> handle)
+        where TObject : class
+        where TData : unmanaged =>
+        ref Kernel("Get").ResolveObjectRef<TObject, TData>(handle);
+
     /// <summary>Initializes one generation-bound bump range.</summary>
     public ArenaLease<T> Scratch<T>(
         int length,
