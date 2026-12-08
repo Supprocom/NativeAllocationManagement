@@ -708,7 +708,11 @@ internal partial class NativeTransferControl<T>
         {
             if (Volatile.Read(ref _state) == Active && Volatile.Read(ref _authorityVersion) == authorityVersion)
             {
-                _borrowed = true;
+                if (NativeMemoryAccounting.DetailedCounters)
+                {
+                    _borrowed = true;
+                }
+
                 return true;
             }
 
@@ -745,7 +749,11 @@ internal partial class NativeTransferControl<T>
         int state = Volatile.Read(ref _state);
         if (state == Active && Volatile.Read(ref _authorityVersion) == authorityVersion)
         {
-            RecordPeakBorrows(enteredCount + 1);
+            if (NativeMemoryAccounting.DetailedCounters)
+            {
+                RecordPeakBorrows(enteredCount + 1);
+            }
+
             return;
         }
 

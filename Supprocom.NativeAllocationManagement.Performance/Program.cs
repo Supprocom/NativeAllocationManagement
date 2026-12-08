@@ -113,6 +113,13 @@ internal static class Program
             return DetailedCountersProbe.Run();
         }
 
+        if (args is ["--transfer-borrow-bench", var opsText]
+            && int.TryParse(opsText, System.Globalization.CultureInfo.InvariantCulture, out int borrowOps)
+            && borrowOps > 0)
+        {
+            return DetailedCountersProbe.RunTransferBorrowBench(borrowOps);
+        }
+
         if (args.Length != 0 && string.Equals(args[0], "--ownership-allocation-probe", StringComparison.Ordinal))
         {
             return NativeOwnershipAllocationProbe.RunCommand(args);
