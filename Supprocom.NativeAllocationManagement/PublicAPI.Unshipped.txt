@@ -279,3 +279,5 @@ static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.Increment(th
 static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.Remove<TValue>(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, TValue>! map, scoped System.ReadOnlySpan<byte> utf8) -> bool
 static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.Set<TValue>(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, TValue>! map, scoped System.ReadOnlySpan<byte> utf8, TValue value) -> void
 static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.TryGetValue<TValue>(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, TValue>! map, scoped System.ReadOnlySpan<byte> utf8, out TValue value) -> bool
+static Supprocom.NativeAllocationManagement.NativeMemoryBudget.FromContainerLimit(double fraction = 0.75, int traceCapacity = 0) -> Supprocom.NativeAllocationManagement.NativeMemoryBudget!
+static Supprocom.NativeAllocationManagement.NativeMemoryBudget.TryGetContainerLimitBytes(out long limitBytes) -> bool
