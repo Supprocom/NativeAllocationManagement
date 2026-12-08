@@ -336,10 +336,30 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
 
                     foreach (IArgumentOperation argument in invocation.Arguments)
                     {
+                        if (argument.Parameter?.RefKind == RefKind.Out && Symbols.IsSpan(argument.Parameter.Type))
+                        {
+                            continue;
+                        }
+
                         Visit(argument);
                     }
 
                     ApplyEnd(invocation);
+                    if (_symbols.IsSharedRingTryRead(invocation)
+                        && invocation.Instance is not null
+                        && SymbolOf(invocation.Instance) is ISymbol ringSym)
+                    {
+                        foreach (IArgumentOperation argument in invocation.Arguments)
+                        {
+                            if (argument.Parameter?.RefKind == RefKind.Out
+                                && ExtractOutLocal(argument.Value) is ILocalSymbol outSpanLocal
+                                && Symbols.IsSpan(outSpanLocal.Type))
+                            {
+                                _state.Spans[outSpanLocal] = new SpanFact(ringSym, ringSym, scoped: false, endedBy: null, isMemory: false);
+                            }
+                        }
+                    }
+
                     return;
             }
 
@@ -571,16 +591,23 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                     || _symbols.IsPoolOwner(invocation.TargetMethod.ContainingType)
                     || _symbols.IsBumpOwner(invocation.TargetMethod.ContainingType)
                     || _symbols.IsNativeMap(invocation.TargetMethod.ContainingType)
+                    || _symbols.IsSharedRing(invocation.TargetMethod.ContainingType)
                     || _symbols.IsLease(receiverType)
                     || _symbols.IsMemoryOwner(receiverType)
                     || _symbols.IsPoolOwner(receiverType)
                     || _symbols.IsBumpOwner(receiverType)
-                    || _symbols.IsNativeMap(receiverType)))
+                    || _symbols.IsNativeMap(receiverType)
+                    || _symbols.IsSharedRing(receiverType)))
             {
                 End(
                     fact => SymbolEqualityComparer.Default.Equals(fact.Lease, receiver)
                         || SymbolEqualityComparer.Default.Equals(fact.Owner, receiver),
                     receiver.Name + ".Dispose()");
+            }
+            else if ((_symbols.IsSharedRing(invocation.TargetMethod.ContainingType) || _symbols.IsSharedRing(receiverType))
+                && name is "TryRead" or "ResetAfterPeerCrash")
+            {
+                End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, receiver), receiver.Name + "." + name + "()");
             }
             else if ((_symbols.IsNativeMap(invocation.TargetMethod.ContainingType) || _symbols.IsNativeMap(receiverType))
                 && name is "Add" or "TryAdd" or "GetValueRefOrAddDefault" or "Remove" or "Clear" or "EnsureCapacity")
@@ -604,6 +631,13 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                 }
             }
         }
+
+        private static ILocalSymbol? ExtractOutLocal(IOperation operation) => Unwrap(operation) switch
+        {
+            ILocalReferenceOperation localRef => localRef.Local,
+            IDeclarationExpressionOperation { Expression: ILocalReferenceOperation declLocalRef } => declLocalRef.Local,
+            _ => null,
+        };
 
         private void End(Func<SpanFact, bool> affected, string reason)
         {
@@ -738,6 +772,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         private readonly INamedTypeSymbol? _utf8Table;
         private readonly INamedTypeSymbol? _nativeMap;
         private readonly INamedTypeSymbol? _nativeMapUtf8Ext;
+        private readonly INamedTypeSymbol? _sharedRing;
 
         internal Symbols(Compilation compilation)
         {
@@ -764,6 +799,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             _utf8Table = runtime.GetTypeByMetadataName(Namespace + "NativeUtf8Table");
             _nativeMap = runtime.GetTypeByMetadataName(Namespace + "NativeMap`2");
             _nativeMapUtf8Ext = runtime.GetTypeByMetadataName(Namespace + "NativeMapUtf8Extensions");
+            _sharedRing = runtime.GetTypeByMetadataName(Namespace + "NativeSharedRing");
         }
 
         internal bool IsAvailable => _pooled is not null;
@@ -854,6 +890,13 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
 
         internal bool IsNativeMapUtf8Ext(ITypeSymbol? type) => Is(type, _nativeMapUtf8Ext);
 
+        internal bool IsSharedRing(ITypeSymbol? type) => Is(type, _sharedRing);
+
+        internal bool IsSharedRingTryRead(IOperation operation) =>
+            operation is IInvocationOperation invocation
+            && string.Equals(invocation.TargetMethod.Name, "TryRead", StringComparison.Ordinal)
+            && IsSharedRing(invocation.TargetMethod.ContainingType);
+
         internal bool IsNativeMapRefGet(IInvocationOperation invocation, out IOperation? mapOp)
         {
             mapOp = null;
@@ -881,7 +924,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
 
         internal bool IsNativeObjectTrackable(IOperation operation) =>
             (operation is IInvocationOperation inv
-                && (IsNativeObjectView(inv.Type) || IsNativeTextOrListAsSpan(inv) || IsNativeMapRefGet(inv, out _)))
+                && (IsNativeObjectView(inv.Type) || IsNativeTextOrListAsSpan(inv) || IsNativeMapRefGet(inv, out _) || IsSharedRingTryRead(inv)))
             || (operation is ISimpleAssignmentOperation { Target: ILocalReferenceOperation local }
                 && IsNativeObjectView(local.Local.Type))
             || (operation is IPropertyReferenceOperation { Instance: { } inst } prop

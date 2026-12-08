@@ -281,3 +281,19 @@ static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.Set<TValue>(
 static Supprocom.NativeAllocationManagement.NativeMapUtf8Extensions.TryGetValue<TValue>(this Supprocom.NativeAllocationManagement.NativeMap<Supprocom.NativeAllocationManagement.NativeUtf8Id, TValue>! map, scoped System.ReadOnlySpan<byte> utf8, out TValue value) -> bool
 static Supprocom.NativeAllocationManagement.NativeMemoryBudget.FromContainerLimit(double fraction = 0.75, int traceCapacity = 0) -> Supprocom.NativeAllocationManagement.NativeMemoryBudget!
 static Supprocom.NativeAllocationManagement.NativeMemoryBudget.TryGetContainerLimitBytes(out long limitBytes) -> bool
+Supprocom.NativeAllocationManagement.NativeSharedRing
+Supprocom.NativeAllocationManagement.NativeSharedRing.CapacityBytes.get -> long
+Supprocom.NativeAllocationManagement.NativeSharedRing.Dispose() -> void
+Supprocom.NativeAllocationManagement.NativeSharedRing.Heartbeat() -> void
+Supprocom.NativeAllocationManagement.NativeSharedRing.IsDisposed.get -> bool
+Supprocom.NativeAllocationManagement.NativeSharedRing.IsPeerCrashed(System.TimeSpan heartbeatTimeout) -> bool
+Supprocom.NativeAllocationManagement.NativeSharedRing.IsProducer.get -> bool
+Supprocom.NativeAllocationManagement.NativeSharedRing.MaxMessageBytes.get -> int
+Supprocom.NativeAllocationManagement.NativeSharedRing.Name.get -> string!
+Supprocom.NativeAllocationManagement.NativeSharedRing.ResetAfterPeerCrash(System.TimeSpan heartbeatTimeout = default(System.TimeSpan)) -> void
+Supprocom.NativeAllocationManagement.NativeSharedRing.TryRead(out System.ReadOnlySpan<byte> message) -> bool
+Supprocom.NativeAllocationManagement.NativeSharedRing.TryWrite(scoped System.ReadOnlySpan<byte> message) -> bool
+Supprocom.NativeAllocationManagement.NativeSharedRing.Write(scoped System.ReadOnlySpan<byte> message) -> void
+static Supprocom.NativeAllocationManagement.NativeSharedRing.Create(string! name, long capacityBytes) -> Supprocom.NativeAllocationManagement.NativeSharedRing!
+static Supprocom.NativeAllocationManagement.NativeSharedRing.Delete(string! name) -> bool
+static Supprocom.NativeAllocationManagement.NativeSharedRing.Open(string! name) -> Supprocom.NativeAllocationManagement.NativeSharedRing!
