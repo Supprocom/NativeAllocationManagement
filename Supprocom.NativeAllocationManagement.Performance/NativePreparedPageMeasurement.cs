@@ -11,6 +11,8 @@ internal static class NativePreparedPageMeasurement
     internal const int SlotCount = 64;
     internal const int SlotBytes = 4_096;
     internal const int SlotsPerPage = 16;
+    internal const int OrdinarySlotsPerChunk = (NativePool<byte>.ChunkBytes - NativePool<byte>.FirstBlockOffset) / SlotBytes;
+    internal const int OrdinaryChunkCount = (SlotCount + OrdinarySlotsPerChunk - 1) / OrdinarySlotsPerChunk;
     internal const int DefaultRounds = 1_024;
     private const int WarmupRounds = 64;
     private const byte Payload = 7;
@@ -147,7 +149,7 @@ internal static class NativePreparedPageMeasurement
                 ownedAcquisitions = pool!.GetStatistics().FreshSegmentAllocationCount;
                 metadataBytes = null;
                 retainedBeforeTrim = pool.GetStatistics().RetainedBytes;
-                expectedSparseBytes = SlotBytes;
+                expectedSparseBytes = NativePool<byte>.ChunkBytes;
                 clock = PageClock.Start(process);
                 using (Pooled<byte> survivor = pool.Rent(SlotBytes, Fill))
                 {
@@ -180,8 +182,11 @@ internal static class NativePreparedPageMeasurement
             if (original.MetricsEpoch != terminal.MetricsEpoch) throw new InvalidOperationException("The process accounting epoch changed during the workload.");
             bool cleanup = retainedAfterReturn == 0 && (terminalBudget is null
                 || terminalBudget.Value is { CommittedBytes: 0, ReservedBytes: 0 });
+            long expectedRetainedBeforeTrim = implementation == PreparedPageImplementation.OrdinaryNativePool
+                ? (long)OrdinaryChunkCount * NativePool<byte>.ChunkBytes
+                : (long)SlotCount * SlotBytes;
             bool exact = checksum == ExpectedChecksum(rounds) && sparseChecksum == Payload * SlotBytes
-                && retainedBeforeTrim == SlotCount * SlotBytes && retainedAfterTrim == expectedSparseBytes;
+                && retainedBeforeTrim == expectedRetainedBeforeTrim && retainedAfterTrim == expectedSparseBytes;
             return new PreparedPageReport(implementation, rounds, SlotCount, SlotBytes, SlotsPerPage,
                 RuntimeInformation.RuntimeIdentifier, RuntimeInformation.ProcessArchitecture.ToString(),
                 Environment.Version.ToString(), Environment.GetEnvironmentVariable("DOTNET_TieredCompilation"),

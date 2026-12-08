@@ -11,7 +11,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     internal const int ChunkBytes = NativeBlockPoolCore.ChunkBytes;
     private const nuint ChunkMask = NativeBlockPoolCore.ChunkMask;
     private const int MaxChunkBlockBytes = NativeBlockPoolCore.MaxChunkBlockBytes;
-    private const int FirstBlockOffset = 4096;
+    internal const int FirstBlockOffset = 4096;
     private const int GenRegionOffset = FirstBlockOffset >> 4;
     private const nuint SlabAlignment = 64;
     private const string OwnerKind = "NativePool";

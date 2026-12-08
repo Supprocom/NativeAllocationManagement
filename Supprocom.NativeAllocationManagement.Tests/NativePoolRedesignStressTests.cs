@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[Collection(EndedThreadGroup.Name)]
 public sealed class NativePoolRedesignStressTests
 {
     private static readonly int Scale =
@@ -107,6 +108,9 @@ public sealed class NativePoolRedesignStressTests
     [InlineData(505)]
     public void ModelBasedRandomPoolOperationsMatchReferenceModel(int seed)
     {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
         long baseline = NativeMemoryDiagnostics.Snapshot().OutstandingNativeBytes;
         using NativePool<byte> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         Assert.Equal(24, Unsafe.SizeOf<Pooled<byte>>());
@@ -273,6 +277,9 @@ public sealed class NativePoolRedesignStressTests
     [Fact]
     public void GenWrapRetirementOnPooledFreesRetiredChunksAndKeepsRetainedBytesFlat()
     {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
         long baseline = NativeMemoryDiagnostics.Snapshot().OutstandingNativeBytes;
         using NativePool<byte> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         pool.SetGenFloorForTest(NativePool<byte>.RetireGen - 4);
