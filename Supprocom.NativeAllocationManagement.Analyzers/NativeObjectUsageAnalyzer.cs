@@ -115,6 +115,11 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
 
             case IInvocationOperation invocation:
                 CheckCrossAllocatorInvocation(invocation, symbols, origins, context);
+                RecordOutHandleOrigins(invocation, symbols, origins);
+                break;
+
+            case IPropertyReferenceOperation propRef:
+                CheckCrossAllocatorIndexer(propRef, symbols, origins, context);
                 break;
         }
 
@@ -155,7 +160,7 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
         }
 
         IMethodSymbol method = invocation.TargetMethod;
-        if (method.Name is "New" or "AllocateObject" or "From" or "Create")
+        if (method.Name is "New" or "AllocateObject" or "From" or "Create" or "Add")
         {
             if (invocation.Instance is not null && symbols.IsAllocator(invocation.Instance.Type))
             {
@@ -198,9 +203,9 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        // Case 2: Get / Free / ResolveObject / FreeObject taking an allocator and a NativeRef<T>.
+        // Case 2: Get / Free / ResolveObject / FreeObject / Equals / ToString taking an allocator and a NativeRef<T> or NativeUtf8Id.
         IMethodSymbol method = invocation.TargetMethod;
-        if (method.Name is not ("Get" or "Free" or "ResolveObject" or "ResolveObjectRef" or "FreeObject"))
+        if (method.Name is not ("Get" or "Free" or "ResolveObject" or "ResolveObjectRef" or "FreeObject" or "Equals" or "ToString"))
         {
             return;
         }
@@ -210,7 +215,7 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
         if (invocation.Instance is not null && symbols.IsAllocator(invocation.Instance.Type))
         {
             ownerOp = invocation.Instance;
-            if (invocation.Arguments.Length >= 1 && symbols.IsNativeRef(invocation.Arguments[0].Parameter?.Type))
+            if (invocation.Arguments.Length >= 1 && symbols.IsDirectAllocatorHandle(invocation.Arguments[0].Parameter?.Type))
             {
                 handleOp = invocation.Arguments[0].Value;
             }
@@ -218,7 +223,7 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
         else if (invocation.Instance is null
             && invocation.Arguments.Length >= 2
             && symbols.IsAllocator(invocation.Arguments[0].Parameter?.Type)
-            && symbols.IsNativeRef(invocation.Arguments[1].Parameter?.Type))
+            && symbols.IsDirectAllocatorHandle(invocation.Arguments[1].Parameter?.Type))
         {
             ownerOp = invocation.Arguments[0].Value;
             handleOp = invocation.Arguments[1].Value;
@@ -237,6 +242,66 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
                 refLocal.Local.Name,
                 refOrigin.Name,
                 refTarget.Name));
+        }
+    }
+
+    private static void RecordOutHandleOrigins(
+        IInvocationOperation invocation,
+        Symbols symbols,
+        Dictionary<ILocalSymbol, ISymbol> origins)
+    {
+        if (!string.Equals(invocation.TargetMethod.Name, "TryGetId", StringComparison.Ordinal)
+            || invocation.Instance is null
+            || !symbols.IsAllocator(invocation.Instance.Type)
+            || SymbolOf(invocation.Instance) is not ISymbol owner)
+        {
+            return;
+        }
+
+        foreach (IArgumentOperation arg in invocation.Arguments)
+        {
+            if (arg.Parameter?.RefKind == RefKind.Out)
+            {
+                IOperation target = Unwrap(arg.Value);
+                if (target is ILocalReferenceOperation outLocal && symbols.IsHandle(outLocal.Local.Type))
+                {
+                    origins[outLocal.Local] = owner;
+                }
+                else if (target is IDeclarationExpressionOperation { Expression: ILocalReferenceOperation declLocal }
+                    && symbols.IsHandle(declLocal.Local.Type))
+                {
+                    origins[declLocal.Local] = owner;
+                }
+            }
+        }
+    }
+
+    private static void CheckCrossAllocatorIndexer(
+        IPropertyReferenceOperation propRef,
+        Symbols symbols,
+        Dictionary<ILocalSymbol, ISymbol> origins,
+        OperationBlockAnalysisContext context)
+    {
+        if (propRef.Instance is null
+            || !symbols.IsAllocator(propRef.Instance.Type)
+            || propRef.Arguments.Length < 1
+            || !symbols.IsDirectAllocatorHandle(propRef.Arguments[0].Parameter?.Type))
+        {
+            return;
+        }
+
+        IOperation handleOp = propRef.Arguments[0].Value;
+        if (Unwrap(handleOp) is ILocalReferenceOperation idLocal
+            && origins.TryGetValue(idLocal.Local, out ISymbol? idOrigin)
+            && SymbolOf(propRef.Instance) is ISymbol targetOwner
+            && !SymbolEqualityComparer.Default.Equals(idOrigin, targetOwner))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                CrossAllocatorHandle,
+                handleOp.Syntax.GetLocation(),
+                idLocal.Local.Name,
+                idOrigin.Name,
+                targetOwner.Name));
         }
     }
 
@@ -265,9 +330,11 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
         private readonly INamedTypeSymbol? _nativeRef;
         private readonly INamedTypeSymbol? _nativeText;
         private readonly INamedTypeSymbol? _nativeList;
+        private readonly INamedTypeSymbol? _utf8Id;
         private readonly INamedTypeSymbol? _pool;
         private readonly INamedTypeSymbol? _arena;
         private readonly INamedTypeSymbol? _region;
+        private readonly INamedTypeSymbol? _utf8Table;
 
         internal Symbols(Compilation compilation)
         {
@@ -280,20 +347,22 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
 
             _nativeText = runtime.GetTypeByMetadataName(Namespace + "NativeText");
             _nativeList = runtime.GetTypeByMetadataName(Namespace + "NativeList`1");
+            _utf8Id = runtime.GetTypeByMetadataName(Namespace + "NativeUtf8Id");
             _pool = runtime.GetTypeByMetadataName(Namespace + "NativePool`1");
             _arena = runtime.GetTypeByMetadataName(Namespace + "NativeArena");
             _region = runtime.GetTypeByMetadataName(Namespace + "NativeRegion");
+            _utf8Table = runtime.GetTypeByMetadataName(Namespace + "NativeUtf8Table");
         }
 
         internal bool IsAvailable => _nativeRef is not null;
 
-        internal bool IsNativeRef(ITypeSymbol? type) => Is(type, _nativeRef);
+        internal bool IsDirectAllocatorHandle(ITypeSymbol? type) => Is(type, _nativeRef) || Is(type, _utf8Id);
 
         internal bool IsTextOrList(ITypeSymbol? type) => Is(type, _nativeText) || Is(type, _nativeList);
 
-        internal bool IsHandle(ITypeSymbol? type) => Is(type, _nativeRef) || Is(type, _nativeText) || Is(type, _nativeList);
+        internal bool IsHandle(ITypeSymbol? type) => Is(type, _nativeRef) || Is(type, _nativeText) || Is(type, _nativeList) || Is(type, _utf8Id);
 
-        internal bool IsAllocator(ITypeSymbol? type) => Is(type, _pool) || Is(type, _arena) || Is(type, _region);
+        internal bool IsAllocator(ITypeSymbol? type) => Is(type, _pool) || Is(type, _arena) || Is(type, _region) || Is(type, _utf8Table);
 
         private static bool Is(ITypeSymbol? candidate, INamedTypeSymbol? expected) =>
             expected is not null

@@ -126,6 +126,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 Namespace + "NativeMappedFile");
             MappedView = runtimeAssembly.GetTypeByMetadataName(
                 Namespace + "MappedView`1");
+            Utf8Table = runtimeAssembly.GetTypeByMetadataName(
+                Namespace + "NativeUtf8Table");
             Local = runtimeAssembly.GetTypeByMetadataName(
                 Namespace + "Local`1");
             ArenaLease = runtimeAssembly.GetTypeByMetadataName(
@@ -183,6 +185,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal INamedTypeSymbol? MappedFile { get; }
 
         internal INamedTypeSymbol? MappedView { get; }
+
+        internal INamedTypeSymbol? Utf8Table { get; }
 
         internal INamedTypeSymbol? Local { get; }
 
@@ -308,7 +312,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 || Is(type, Region)
                 || Is(type, Arena)
                 || Is(type, ConcurrentArena)
-                || Is(type, MappedFile);
+                || Is(type, MappedFile)
+                || Is(type, Utf8Table);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2951,6 +2956,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     workspace,
                     operation.Syntax,
                     operation.Property.Name);
+            }
+
+            if (NativeSymbols.Is(operation.Instance?.Type, _symbols.Utf8Table)
+                && !string.Equals(operation.Property.Name, "Id", StringComparison.Ordinal)
+                && !string.Equals(operation.Property.Name, "IsDisposed", StringComparison.Ordinal)
+                && GetOwner(Unwrap(operation.Instance)) is OwnerState utf8Owner)
+            {
+                CheckOwnerActive(utf8Owner, operation.Syntax, operation.Property.IsIndexer ? "this[]" : operation.Property.Name);
             }
 
             HandleState? handle = GetHandle(Unwrap(operation.Instance));
@@ -6073,6 +6086,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
             if ((string.Equals(name, "View", StringComparison.Ordinal) && NativeSymbols.Is(owner.Type, _symbols.MappedFile))
+                || (NativeSymbols.Is(owner.Type, _symbols.Utf8Table) && name is "Add" or "TryGetId" or "Contains" or "Equals" or "ToString")
                 || AcquisitionName(name) is "Rent" or "TryRent" or "TryScratch" or "TryScratchScoped" or "Lease" or "Scratch" or "LeaseScoped" or "ScratchScoped"
                 || (string.Equals(name, "Process", StringComparison.Ordinal) && NativeSymbols.Is(owner.Type, _symbols.Pool)))
             {
@@ -7706,8 +7720,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     return true;
                 }
 
-                if (containing.MetadataName is "NativePool`1" or "NativeArena" or "NativeRegion"
-                    && method.Name is "New" or "AllocateObject" or "ResolveObject" or "ResolveObjectRef" or "ObjectViewOwner" or "FreeObject")
+                if (containing.MetadataName is "NativePool`1" or "NativeArena" or "NativeRegion" or "NativeUtf8Table"
+                    && method.Name is "New" or "AllocateObject" or "ResolveObject" or "ResolveObjectRef" or "ObjectViewOwner" or "FreeObject"
+                        or "Add" or "TryGetId" or "Contains" or "Equals" or "ToString")
                 {
                     return true;
                 }
@@ -8132,6 +8147,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private bool RequiresDeterministicReturn(IObjectCreationOperation operation)
         {
+            if (NativeSymbols.Is(operation.Type, _symbols.Utf8Table))
+            {
+                return true;
+            }
+
             if ((NativeSymbols.Is(operation.Type, _symbols.Pool)
                     || NativeSymbols.Is(operation.Type, _symbols.PreparedPool))
                 && operation.Constructor?.Parameters.Length == 2
@@ -8435,7 +8455,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             return NativeSymbols.Is(type, _symbols.Pool)
                 || NativeSymbols.Is(type, _symbols.PreparedPool)
                 || NativeSymbols.Is(type, _symbols.ConcurrentPool)
-                || NativeSymbols.Is(type, _symbols.MappedFile);
+                || NativeSymbols.Is(type, _symbols.MappedFile)
+                || NativeSymbols.Is(type, _symbols.Utf8Table);
         }
 
         private bool IsNativeRegion(ITypeSymbol? type)
