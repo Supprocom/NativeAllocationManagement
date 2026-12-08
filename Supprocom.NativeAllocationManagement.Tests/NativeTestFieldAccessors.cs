@@ -4,27 +4,27 @@ namespace Supprocom.NativeAllocationManagement;
 
 internal static class NativeTestFieldAccessors
 {
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_control")]
-    private static extern ref readonly NativeBuilderControl<T> BuilderControlField<T>(NativeBuilder<T> builder)
-        where T : unmanaged;
+    private static class Generic<T>
+        where T : unmanaged
+    {
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_control")]
+        internal static extern ref readonly NativeBuilderControl<T> BuilderControl(NativeBuilder<T> builder);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_spare")]
-    private static extern ref NativeBlockSlot BuilderControlSpareField<T>(NativeBuilderControl<T> control)
-        where T : unmanaged;
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_spare")]
+        internal static extern ref NativeBlockSlot BuilderControlSpare(NativeBuilderControl<T> control);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_control")]
-    private static extern ref readonly NativeTransferControl<T>? TransferControlField<T>(ref NativeTransfer<T> transfer)
-        where T : unmanaged;
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_control")]
+        internal static extern ref readonly NativeTransferControl<T>? TransferControl(ref NativeTransfer<T> transfer);
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_slabs")]
+        internal static extern ref NativePool<T>.Slab[] PoolSlabs(NativePool<T> pool);
+    }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_control")]
     private static extern ref readonly NativeLayoutControl? LayoutReservationControlField(ref NativeLayoutReservation reservation);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_control")]
     private static extern ref readonly NativeLayoutControl? LayoutOwnerControlField(ref NativeLayoutOwner owner);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_slabs")]
-    private static extern ref NativePool<T>.Slab[] PoolSlabsField<T>(NativePool<T> pool)
-        where T : unmanaged;
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_liveLeaseCount")]
     private static extern ref int PreparedPoolLiveLeaseCountField(NativePreparedPoolBase pool);
@@ -37,15 +37,15 @@ internal static class NativeTestFieldAccessors
 
     internal static object ControlForTest<T>(this NativeBuilder<T> builder)
         where T : unmanaged =>
-        BuilderControlField(builder);
+        Generic<T>.BuilderControl(builder);
 
     internal static bool HasSpareForTest<T>(this NativeBuilderControl<T> control)
         where T : unmanaged =>
-        BuilderControlSpareField(control).Pointer != IntPtr.Zero;
+        Generic<T>.BuilderControlSpare(control).Pointer != IntPtr.Zero;
 
     internal static object? ControlForTest<T>(this NativeTransfer<T> transfer)
         where T : unmanaged =>
-        TransferControlField(ref transfer);
+        Generic<T>.TransferControl(ref transfer);
 
     internal static object? ControlForTest(this NativeLayoutReservation reservation) =>
         LayoutReservationControlField(ref reservation);
@@ -59,12 +59,12 @@ internal static class NativeTestFieldAccessors
 
     internal static NativePool<T>.Slab SlabForTest<T>(this NativePool<T> pool, int index)
         where T : unmanaged =>
-        PoolSlabsField(pool)[index];
+        Generic<T>.PoolSlabs(pool)[index];
 
     internal static (int Slabs, int AvailableSlabs, int Bumps, int OwnerSegments) CurrentBankCapacitiesForTest<T>(this NativePool<T> pool)
         where T : unmanaged
     {
-        int length = PoolSlabsField(pool).Length;
+        int length = Generic<T>.PoolSlabs(pool).Length;
         return (length, length, 0, 0);
     }
 
