@@ -983,11 +983,12 @@ internal static unsafe class NativeMapBenchmark
 
     private static WorkerReport SpawnWorker(string dllPath, string scenario, string mode, bool serverGc)
     {
-        ProcessStartInfo psi = new("dotnet")
+        ProcessStartInfo psi = new(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
+            CreateNoWindow = true,
         };
         psi.ArgumentList.Add(dllPath);
         psi.ArgumentList.Add("--native-map-worker");

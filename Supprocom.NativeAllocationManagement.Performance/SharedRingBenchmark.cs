@@ -708,12 +708,13 @@ internal static unsafe class SharedRingBenchmark
         string epB,
         bool redirectIn)
     {
-        ProcessStartInfo psi = new("dotnet")
+        ProcessStartInfo psi = new(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
             RedirectStandardInput = redirectIn,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
+            CreateNoWindow = true,
         };
         psi.ArgumentList.Add(dllPath);
         psi.ArgumentList.Add("--shared-ring-child");

@@ -90,6 +90,15 @@ public sealed class ContainerBudgetTests
 
             Assert.True(NativeMemoryBudget.TryReadLinuxCgroupLimitBytes(procV1, v1Sys, out long v1Limit));
             Assert.Equal(268_435_456L, v1Limit);
+
+            // Case 4: Sibling directory sharing a string prefix ("v2sys-sibling" vs "v2sys") must not escape sysFsCgroupRoot.
+            string sibling = Path.Combine(tempRoot, "v2sys-sibling");
+            Directory.CreateDirectory(sibling);
+            File.WriteAllText(Path.Combine(sibling, "memory.max"), "134217728\n");
+            string procEscape = Path.Combine(tempRoot, "proc-escape-cgroup");
+            File.WriteAllText(procEscape, "0::/../v2sys-sibling\n");
+            Assert.False(NativeMemoryBudget.TryReadLinuxCgroupLimitBytes(procEscape, v2Sys, out long escaped));
+            Assert.Equal(0L, escaped);
         }
         finally
         {

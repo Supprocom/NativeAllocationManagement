@@ -347,11 +347,12 @@ public sealed class NativeSharedRingTests
             using NativeSharedRing producer = NativeSharedRing.Create(name, capacityBytes: 65_536);
 
             // Spawn Peer #1 in "consume-and-crash" mode: reads 100 messages and calls Process.Kill() without Dispose()!
-            ProcessStartInfo psi1 = new("dotnet")
+            ProcessStartInfo psi1 = new(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
+                CreateNoWindow = true,
             };
             psi1.ArgumentList.Add(perfDll);
             psi1.ArgumentList.Add("--shared-ring-test-peer");
@@ -382,11 +383,12 @@ public sealed class NativeSharedRingTests
             Assert.False(producer.IsPeerCrashed(TimeSpan.Zero));
 
             // Spawn Peer #2 in "consume-clean" mode attaching to the reset ring!
-            ProcessStartInfo psi2 = new("dotnet")
+            ProcessStartInfo psi2 = new(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
+                CreateNoWindow = true,
             };
             psi2.ArgumentList.Add(perfDll);
             psi2.ArgumentList.Add("--shared-ring-test-peer");
