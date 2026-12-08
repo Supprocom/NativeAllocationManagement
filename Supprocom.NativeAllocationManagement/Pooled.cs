@@ -1,5 +1,5 @@
-using System.Runtime.CompilerServices;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 
 namespace Supprocom.NativeAllocationManagement;
 
@@ -9,30 +9,28 @@ public readonly ref struct Pooled<T>
     where T : unmanaged
 {
     private readonly NativePool<T>? _kernel;
-    private readonly NativePool<T>.Slab? _slab;
-    private readonly long _token;
+    private readonly nint _pointer;
+    private readonly uint _gen;
     private readonly int _length;
-    private readonly int _capacity;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Pooled(
         NativePool<T> kernel,
-        NativePool<T>.Slab slab,
-        long token,
-        int length,
-        int capacity)
+        nint pointer,
+        uint gen,
+        int length)
     {
         _kernel = kernel;
-        _slab = slab;
-        _token = token;
+        _pointer = pointer;
+        _gen = gen;
         _length = length;
-        _capacity = capacity;
     }
 
     /// <summary>Gets the immutable logical element count.</summary>
     public int Length => _length;
 
     /// <summary>Gets the immutable physical element capacity.</summary>
-    public int Capacity => _capacity;
+    public int Capacity => _kernel is null ? 0 : _kernel.GetLeaseCapacity(_pointer, _gen);
 
     /// <summary>Moves this lexical lease without allocating or copying its payload and clears the source.</summary>
     /// <remarks>
@@ -44,9 +42,8 @@ public readonly ref struct Pooled<T>
     public static Pooled<T> Move(scoped ref Pooled<T> source)
     {
         NativePool<T> kernel = source.GetKernel(nameof(Move));
-        long token = kernel.Move(source._slab!, source._token);
-        Pooled<T> destination = new(kernel, source._slab!, token,
-            source._length, source._capacity);
+        uint gen = kernel.Move(source._pointer, source._gen, source._length);
+        Pooled<T> destination = new(kernel, source._pointer, gen, source._length);
         source = default;
         return destination;
     }
@@ -61,11 +58,15 @@ public readonly ref struct Pooled<T>
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [System.Diagnostics.CodeAnalysis.UnscopedRef]
-    public unsafe Span<T> AsSpan() =>
-        new((void*)GetKernel(nameof(AsSpan)).GetLeasePointer(_slab!, _token, nameof(AsSpan)), _length);
+    public unsafe Span<T> AsSpan()
+    {
+        NativePool<T> kernel = GetKernel(nameof(AsSpan));
+        kernel.ValidateLease(_pointer, _gen, nameof(AsSpan));
+        return new Span<T>((void*)_pointer, _length);
+    }
 
     /// <summary>Clears the logical range after validating this lease.</summary>
-    public void Clear() => GetKernel(nameof(Clear)).Clear(_slab!, _token, _length);
+    public void Clear() => GetKernel(nameof(Clear)).Clear(_pointer, _gen, _length);
 
     /// <summary>Copies one exact source after validating this lease.</summary>
     public void CopyFrom(scoped ReadOnlySpan<T> source)
@@ -77,7 +78,7 @@ public readonly ref struct Pooled<T>
                 nameof(source));
         }
 
-        GetKernel(nameof(CopyFrom)).CopyFrom(_slab!, _token, source);
+        GetKernel(nameof(CopyFrom)).CopyFrom(_pointer, _gen, source);
     }
 
     /// <summary>Copies the logical range after validating this lease.</summary>
@@ -90,7 +91,7 @@ public readonly ref struct Pooled<T>
                 nameof(destination));
         }
 
-        GetKernel(nameof(CopyTo)).CopyTo(_slab!, _token, _length, destination);
+        GetKernel(nameof(CopyTo)).CopyTo(_pointer, _gen, _length, destination);
     }
 
     /// <summary>Runs one bounded write callback after one token check.</summary>
@@ -118,22 +119,17 @@ public readonly ref struct Pooled<T>
         ArgumentNullException.ThrowIfNull(processor);
         ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)logicalLength, (uint)_length, nameof(logicalLength));
         NativePool<T> kernel = GetKernel(nameof(Process));
-        IntPtr pointer = kernel.EnterBorrow(
-            _slab!,
-            _token,
-            nameof(Process));
+        nint pointer = kernel.EnterBorrow(_pointer, _gen, nameof(Process));
         try
         {
             unsafe
             {
-                return processor(
-                    new Span<T>((void*)pointer, logicalLength),
-                    state);
+                return processor(new Span<T>((void*)pointer, logicalLength), state);
             }
         }
         finally
         {
-            kernel.ExitBorrow(_slab!);
+            kernel.ExitBorrow(_pointer, _gen);
         }
     }
 
@@ -149,44 +145,30 @@ public readonly ref struct Pooled<T>
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)logicalLength, (uint)_length, nameof(logicalLength));
         NativePool<T> kernel = GetKernel(nameof(Process));
-        IntPtr pointer = kernel.EnterBorrow(
-            _slab!,
-            _token,
-            nameof(Process));
+        nint pointer = kernel.EnterBorrow(_pointer, _gen, nameof(Process));
         try
         {
             unsafe
             {
-                return TProcessor.Invoke(
-                    new Span<T>((void*)pointer, logicalLength),
-                    in state);
+                return TProcessor.Invoke(new Span<T>((void*)pointer, logicalLength), in state);
             }
         }
         finally
         {
-            kernel.ExitBorrow(_slab!);
+            kernel.ExitBorrow(_pointer, _gen);
         }
     }
 
     /// <summary>Returns this slab exactly once.</summary>
-    public void Dispose() => GetKernel(nameof(Dispose)).Return(
-        _slab!,
-        _token,
-        _length);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Dispose() => GetKernel(nameof(Dispose)).Return(_pointer, _gen, _length);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal PooledBorrow<T> EnterBorrow(string operation)
     {
         NativePool<T> kernel = GetKernel(operation);
-        IntPtr pointer = kernel.EnterBorrow(
-            _slab!,
-            _token,
-            operation);
-        return new PooledBorrow<T>(
-            kernel,
-            _slab!,
-            pointer,
-            _length);
+        nint pointer = kernel.EnterBorrow(_pointer, _gen, operation);
+        return new PooledBorrow<T>(kernel, _pointer, _gen, pointer, _length);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -212,20 +194,24 @@ internal readonly ref struct PooledBorrow<T>
     where T : unmanaged
 {
     private readonly NativePool<T> _kernel;
-    private readonly NativePool<T>.Slab _slab;
+    private readonly nint _pointer;
+    private readonly uint _gen;
 
     internal PooledBorrow(
         NativePool<T> kernel,
-        NativePool<T>.Slab slab,
-        IntPtr pointer,
+        nint pointer,
+        uint gen,
+        nint viewPointer,
         int length)
     {
         _kernel = kernel;
-        _slab = slab;
-        View = new NativeLeaseView<T>(pointer, length);
+        _pointer = pointer;
+        _gen = gen;
+        View = new NativeLeaseView<T>(viewPointer, length);
     }
 
     internal NativeLeaseView<T> View { get; }
 
-    internal void Dispose() => _kernel.ExitBorrow(_slab);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void Dispose() => _kernel.ExitBorrow(_pointer, _gen);
 }

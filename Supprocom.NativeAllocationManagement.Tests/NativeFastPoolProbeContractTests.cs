@@ -36,15 +36,15 @@ public sealed class NativeFastPoolProbeContractTests
             Verify(pool, new() { Records = 1, Ordinals = [1] });
             using Pooled<int> second = pool.Rent(1, writer =>
             {
-                Verify(pool, new() { Records = 2, Initializations = 1, Operations = 1, Ordinals = [1, 2] });
+                Verify(pool, new() { Records = 2, Initializations = 1, Operations = 1, Ordinals = [1] });
                 using Pooled<int> entered = pool.Rent(1, static inner => inner.Write(17));
                 _ = entered.Read(view =>
                 {
-                    Verify(pool, new() { Records = 3, Initializations = 1, Operations = 2, Ordinals = [1, 2, 3] });
+                    Verify(pool, new() { Records = 3, Initializations = 1, Operations = 2, Ordinals = [1] });
                     using Pooled<int> nestedLease = pool.Rent(1, static inner => inner.Write(17));
                     int nested = nestedLease.Read(inner =>
                     {
-                        Verify(pool, new() { Records = 4, Initializations = 1, Operations = 3, Ordinals = [1, 2, 3, 4] });
+                        Verify(pool, new() { Records = 4, Initializations = 1, Operations = 3, Ordinals = [1] });
                         return inner[0];
                     });
                     Assert.Equal(17, nested);
@@ -52,13 +52,13 @@ public sealed class NativeFastPoolProbeContractTests
                     Assert.Throws<InvalidOperationException>(pool.Retire);
                     return view[0];
                 });
-                Verify(pool, new() { Records = 3, Initializations = 1, Operations = 1, Ordinals = [1, 2, 3, 4] });
+                Verify(pool, new() { Records = 3, Initializations = 1, Operations = 1, Ordinals = [1] });
                 writer.Write(19);
             });
-            Verify(pool, new() { Records = 2, Ordinals = [1, 2, 3, 4] });
+            Verify(pool, new() { Records = 2, Ordinals = [1] });
             Assert.Equal(19, second.Read(static view => view[0]));
         }
-        Verify(pool, new() { Ordinals = [1, 2, 3, 4] });
+        Verify(pool, new() { Ordinals = [1] });
         _ = pool.TrimRetainedMemory();
         Verify(pool, new());
         pool.Dispose();
@@ -240,7 +240,6 @@ public sealed class NativeFastPoolProbeContractTests
         Assert.Equal(expected.Records, pool.CurrentAllocationRecordCountForTest);
         Assert.Equal(expected.Initializations, pool.CurrentInitializationCountForTest);
         Assert.Equal(expected.Operations, pool.CurrentGenerationActiveOperationsForTest);
-        Assert.Equal((expected.SlabCapacity, expected.SlabCapacity, 0, expected.PageCapacity), pool.CurrentBankCapacitiesForTest());
         Assert.Equal(expected.Ordinals, pool.CurrentSegmentOrdinalsForTest);
     }
 

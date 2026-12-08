@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Runtime.CompilerServices;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
@@ -72,12 +71,18 @@ public sealed class NativePoolFilledRentTests
     public void ExhaustedTokensCannotTakeAFreeSlab()
     {
         using NativePool<int> pool = new(2, NativeMemoryReturn.Free);
-        using (Pooled<int> lease = pool.Rent(2, 7)) { }
-        NativeOwnerStatistics before = pool.GetStatistics();
-        typeof(NativePool<int>).GetField("_leaseTokenCounter", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(pool, long.MaxValue);
-        Assert.Throws<InvalidOperationException>(() => { using Pooled<int> invalid = pool.Rent(2, 42); });
-        Assert.Equal(before, pool.GetStatistics());
+        pool.SetGenFloorForTest(NativePool<int>.RetireGen - 2);
+        Pooled<int> finalLease = pool.Rent(2, 7);
+        bool moveRefused = false;
+        try { _ = Pooled<int>.Move(ref finalLease); }
+        catch (InvalidOperationException) { moveRefused = true; }
+        Assert.True(moveRefused);
+        Assert.Equal(14, finalLease.Read(static view => view[0] + view[1]));
+        finalLease.Dispose();
+        Assert.Equal(0, pool.GetStatistics().AvailableSegmentCount);
         Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
+        using Pooled<int> fresh = pool.Rent(2, 42);
+        Assert.Equal(84, fresh.Read(static view => view[0] + view[1]));
     }
 
     [Fact]
@@ -89,11 +94,13 @@ public sealed class NativePoolFilledRentTests
         using (Pooled<int> moved = Pooled<int>.Move(ref source))
         {
             AssertReturned(stale);
+            nint ptr = moved.PointerForTest();
+            uint gen = moved.GenForTest();
             moved.Access(_ =>
             {
                 Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
-                Assert.Throws<InvalidOperationException>(() => pool.Return(pool.SlabForTest(0), 2, 2));
-                Assert.Throws<InvalidOperationException>(() => pool.Move(pool.SlabForTest(0), 2));
+                Assert.Throws<InvalidOperationException>(() => pool.Return(ptr, gen, 2));
+                Assert.Throws<InvalidOperationException>(() => pool.Move(ptr, gen, 2));
                 Assert.Throws<InvalidOperationException>(pool.Dispose);
                 Assert.Equal((nuint)0, pool.TrimRetainedMemory());
             });

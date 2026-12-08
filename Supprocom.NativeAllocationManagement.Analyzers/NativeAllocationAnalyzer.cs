@@ -5791,7 +5791,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private void RegisterHandle(IInvocationOperation operation)
         {
             IOperation? instance = Unwrap(operation.Instance);
-            OwnerState? owner = GetOwner(instance);
+            OwnerState? owner = instance is null && operation.TargetMethod.IsStatic && IsNativePool(operation.TargetMethod.ContainingType)
+                ? GetOrCreateSharedPoolOwner(operation.TargetMethod.ContainingType, operation.Syntax)
+                : GetOwner(instance);
             if (owner is null || !CheckOwnerActive(owner, operation.Syntax, operation.TargetMethod.Name))
             {
                 return;
@@ -6734,6 +6736,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 IParameterSymbol => true,
                 IFieldSymbol field => IsStableFieldOwner(field),
+                IPropertySymbol { IsStatic: true, Name: "Shared" } property when IsNativePool(property.ContainingType) => true,
                 _ => false
             };
             if (symbol is not null)
@@ -6743,6 +6746,35 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     || operation.Syntax.Ancestors().Any(node => node is AnonymousFunctionExpressionSyntax)
                     || !IsSymbolDeclaredInsideAnalysisRoot(symbol);
                 _owners[symbol] = owner;
+            }
+
+            return owner;
+        }
+
+        private OwnerState GetOrCreateSharedPoolOwner(INamedTypeSymbol poolType, SyntaxNode syntax)
+        {
+            IPropertySymbol? shared = poolType.GetMembers("Shared").OfType<IPropertySymbol>().FirstOrDefault();
+            if (shared is not null && _owners.TryGetValue(shared, out OwnerState? existing))
+            {
+                return existing;
+            }
+
+            OwnerState owner = new(
+                shared,
+                poolType,
+                isRegion: false,
+                isArena: false,
+                isUsing: false,
+                isField: false,
+                requiresDeterministicReturn: false,
+                syntax)
+            {
+                CanAssumeActiveWhenAbsent = true,
+                IsExternalReceiver = true
+            };
+            if (shared is not null)
+            {
+                _owners[shared] = owner;
             }
 
             return owner;
@@ -8137,7 +8169,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         // An uninitialized acquisition follows its filled counterpart's ownership rules.
         private static string AcquisitionName(string name) => name switch
         {
-            "RentUninitialized" => "Rent",
+            "RentUninitialized" or "RentShared" or "RentSharedUninitialized" => "Rent",
             "LeaseUninitialized" => "Lease",
             "ScratchUninitialized" => "Scratch",
             "ScratchScopedUninitialized" => "ScratchScoped",

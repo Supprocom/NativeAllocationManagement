@@ -9,13 +9,13 @@ public sealed class PooledHandleRepresentationTests
     public void ClosedHandlesKeepAuthorityWithoutAnUnusedPayloadPointer()
     {
         Assert.Equal(8, IntPtr.Size);
-        Assert.Equal(32, Unsafe.SizeOf<Pooled<byte>>());
-        Assert.Equal(32, Unsafe.SizeOf<Pooled<int>>());
+        Assert.Equal(24, Unsafe.SizeOf<Pooled<byte>>());
+        Assert.Equal(24, Unsafe.SizeOf<Pooled<int>>());
         Assert.Equal(16, Unsafe.SizeOf<Span<byte>>());
         Assert.Equal(16, Unsafe.SizeOf<Span<int>>());
         string[] fields = typeof(Pooled<int>).GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
             .Select(static field => field.Name).Order(StringComparer.Ordinal).ToArray();
-        Assert.Equal(["_capacity", "_kernel", "_length", "_slab", "_token"], fields);
+        Assert.Equal(["_gen", "_kernel", "_length", "_pointer"], fields);
     }
 
     [Fact]

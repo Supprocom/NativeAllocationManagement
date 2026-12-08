@@ -3,6 +3,7 @@ using Supprocom.NativeAllocationManagement.Performance;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[Collection(ProcessCounterGroup.Name)]
 public sealed class NativePreparedPageMeasurementTests
 {
     [Theory]
@@ -19,9 +20,9 @@ public sealed class NativePreparedPageMeasurementTests
         Assert.True(report.ExactCleanup);
         // Independent workload oracle, not the worker's checksum helper.
         Assert.Equal(7L * 64 * 4_096 * 4, report.Checksum);
-        Assert.Equal(64 * 4_096, report.RetainedBeforeTrim);
-        Assert.Equal(implementation == PreparedPageImplementation.OrdinaryNativePool ? 4_096 : 16 * 4_096,
-            report.RetainedAfterTrim);
+        Assert.Equal(implementation == PreparedPageImplementation.OrdinaryNativePool ? 5 * 65_536 : 64 * 4_096,
+            report.RetainedBeforeTrim);
+        Assert.Equal(16 * 4_096, report.RetainedAfterTrim);
         Assert.Equal(0, report.RetainedAfterReturn);
         Assert.Equal(64, report.SlotCount);
         Assert.Equal(4_096, report.SlotBytes);
@@ -46,7 +47,7 @@ public sealed class NativePreparedPageMeasurementTests
         }
         else if (implementation == PreparedPageImplementation.OrdinaryNativePool)
         {
-            Assert.Equal(64, report.OwnedBackingAcquisitions);
+            Assert.Equal(5, report.OwnedBackingAcquisitions);
             Assert.Null(report.Prepared);
             Assert.Null(report.MetadataElementBytes);
             Assert.Null(report.Budget);

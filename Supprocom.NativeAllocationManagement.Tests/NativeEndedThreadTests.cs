@@ -20,11 +20,11 @@ public sealed class NativeEndedThreadTests
             pool.Dispose();
         });
 
-        NativePool<int>.Slab slab = pool!.SlabForTest(0);
-        Assert.NotEqual(IntPtr.Zero, slab.Pointer);
+        Assert.NotNull(pool);
+        Assert.NotEqual(IntPtr.Zero, pool.FirstSegmentPointerForTest());
         NativeEndedThreads.ReleaseEndedForTest();
 
-        Assert.Equal(IntPtr.Zero, slab.Pointer);
+        Assert.Equal(IntPtr.Zero, pool.FirstSegmentPointerForTest());
         GC.KeepAlive(state);
     }
 
@@ -42,13 +42,13 @@ public sealed class NativeEndedThreadTests
             pool.Dispose();
         });
 
-        NativePool<int>.Slab slab = pool!.SlabForTest(0);
-        for (int started = 0; started < 1000 && slab.Pointer != IntPtr.Zero; started++)
+        Assert.NotNull(pool);
+        for (int started = 0; started < 1000 && pool.FirstSegmentPointerForTest() != IntPtr.Zero; started++)
         {
             TestThread.Run(static () => { });
         }
 
-        Assert.Equal(IntPtr.Zero, slab.Pointer);
+        Assert.Equal(IntPtr.Zero, pool.FirstSegmentPointerForTest());
         GC.KeepAlive(state);
     }
 
@@ -76,12 +76,12 @@ public sealed class NativeEndedThreadTests
 
         Assert.NotNull(pool);
         NativeEndedThreads.ReleaseEndedForTest();
-        Assert.NotEqual(IntPtr.Zero, pool.SlabForTest(0).Pointer);
+        Assert.NotEqual(IntPtr.Zero, pool.FirstSegmentPointerForTest());
 
         end.Set();
         thread.Join();
         NativeEndedThreads.ReleaseEndedForTest();
-        Assert.Equal(IntPtr.Zero, pool.SlabForTest(0).Pointer);
+        Assert.Equal(IntPtr.Zero, pool.FirstSegmentPointerForTest());
         // Reachable until here: a collected state would leave its pool to
         // finalization instead of this release.
         GC.KeepAlive(state);
@@ -98,11 +98,11 @@ public sealed class NativeEndedThreadTests
         });
 
         Assert.NotNull(shared);
-        NativePool<long>.Slab slab = shared.SlabForTest(0);
+        Assert.NotEqual(IntPtr.Zero, shared.FirstSegmentPointerForTest());
         NativeEndedThreads.ReleaseEndedForTest();
 
         Assert.Equal(NativeOwnerLifecycle.Disposed, shared.CurrentLifecycle);
-        Assert.Equal(IntPtr.Zero, slab.Pointer);
+        Assert.Equal(IntPtr.Zero, shared.FirstSegmentPointerForTest());
         Assert.Throws<NativeAllocationStateException>(() => shared.GetStatistics());
         GC.KeepAlive(state);
     }
@@ -122,12 +122,12 @@ public sealed class NativeEndedThreadTests
         });
 
         Assert.NotNull(shared);
-        NativePool<short>.Slab slab = shared.SlabForTest(0);
+        Assert.NotEqual(IntPtr.Zero, shared.FirstSegmentPointerForTest());
         NativeEndedThreads.ReleaseEndedForTest();
-        Assert.NotEqual(IntPtr.Zero, slab.Pointer);
+        Assert.NotEqual(IntPtr.Zero, shared.FirstSegmentPointerForTest());
 
         shared.ReleaseRetiredStorage();
-        Assert.Equal(IntPtr.Zero, slab.Pointer);
+        Assert.Equal(IntPtr.Zero, shared.FirstSegmentPointerForTest());
         GC.KeepAlive(state);
     }
 
