@@ -5,6 +5,7 @@
     <AssemblyName>Supprocom.NativeAllocationManagement.Analyzers</AssemblyName>
     <IsPackable>false</IsPackable>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <NoWarn>$(NoWarn);HLQ012</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
