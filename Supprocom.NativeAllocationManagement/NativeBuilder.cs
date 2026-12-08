@@ -58,8 +58,6 @@ public sealed class NativeBuilder<T> : IDisposable
     /// <summary>Gets the stable backing-ownership lineage, retained through completion and move.</summary>
     public long Id => _id;
 
-    internal object ControlForTest => _control;
-
     /// <summary>Captures real direct-block ownership and initialized-prefix history, including after completion or disposal.</summary>
     /// <remarks>Capture rejects an entered builder operation, grants no payload authority and does not change the lifetime. The growable block is one storage segment: its initial acquisition counts once; subsequent reallocation is not another segment acquisition. Peaks cover known acquired extents, not opaque backend old/new coexistence or RSS.</remarks>
     public NativeOwnerStatistics GetStatistics()

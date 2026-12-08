@@ -40,9 +40,6 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
     public NativePreparedPoolStatistics CapturePreparedSnapshot() => GetPreparedStatistics();
 
     internal NativeOwnerLifecycle CurrentLifecycle => _lifecycle;
-    internal int CurrentAllocationRecordCountForTest => _liveLeaseCount;
-    internal (int Slabs, int AvailableSlabs, int Bumps, int OwnerSegments)
-        CurrentBankCapacitiesForTest => (_slabs.Length, _slabs.Length, 0, _pages.Length);
     internal long[] CurrentSegmentOrdinalsForTest => GetSegmentOrdinals();
 
     internal int CurrentGenerationActiveOperationsForTest

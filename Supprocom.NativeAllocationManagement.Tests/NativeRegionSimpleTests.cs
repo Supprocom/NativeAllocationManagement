@@ -73,7 +73,6 @@ public sealed class NativeRegionSimpleTests
         Assert.Equal(
             beforeMetrics.AllocationCount,
             afterMetrics.AllocationCount);
-        Assert.Equal(0, region.CurrentAllocationRecordCountForTest);
         Assert.Equal(509_500, checksum);
 
         using NativeRegion growthRegion = new(

@@ -144,8 +144,6 @@ public readonly struct NativeTransfer<T> : IDisposable
     /// <summary>Retries consumed terminal cleanup without reopening ownership; false means the control is not an idle consumed terminal source or another attempt owns cleanup.</summary>
     public bool TryCompletePayloadReturn() => GetControl(nameof(TryCompletePayloadReturn)).TryCompletePayloadReturn();
 
-    internal object? ControlForTest => _control;
-
     internal NativeTransferControl<T> CustodyForSharing => GetControl("NativeShared.Adopt");
     internal long SharingAuthorityVersion => _authorityVersion;
 

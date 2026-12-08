@@ -110,7 +110,7 @@ public sealed class NativeLayout
             reservation = null;
             return false;
         }
-        reservation = new((NativeLayoutControl)permission.Value.ControlForTest!, authorityVersion: 1);
+        reservation = new((NativeLayoutControl)permission.Value.Control!, authorityVersion: 1);
         return true;
     }
 
