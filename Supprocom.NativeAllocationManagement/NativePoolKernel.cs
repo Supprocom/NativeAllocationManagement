@@ -1513,6 +1513,31 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     private void FreeChunk(NativeBlockChunkHeader* h)
     {
+        UnlinkChunkFromList(h);
+        ReleaseUnlinkedChunk(h);
+    }
+
+    private void UnlinkChunkFromList(NativeBlockChunkHeader* h)
+    {
+        nint prev = h->Prev;
+        nint next = h->Next;
+        if (prev != 0)
+        {
+            ((NativeBlockChunkHeader*)prev)->Next = next;
+        }
+        else
+        {
+            _chunks = next;
+        }
+
+        if (next != 0)
+        {
+            ((NativeBlockChunkHeader*)next)->Prev = prev;
+        }
+    }
+
+    private void ReleaseUnlinkedChunk(NativeBlockChunkHeader* h)
+    {
         uint maxGen = 0;
         int shift = h->Shift;
         for (int i = 0; i < h->BlockCount; i++)
@@ -1529,22 +1554,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             _genFloor = Math.Max(_genFloor, (maxGen + 2) & ~LeasedBit);
         }
 
-        nint prev = h->Prev;
-        nint next = h->Next;
-        if (prev != 0)
-        {
-            ((NativeBlockChunkHeader*)prev)->Next = next;
-        }
-        else
-        {
-            _chunks = next;
-        }
-
-        if (next != 0)
-        {
-            ((NativeBlockChunkHeader*)next)->Prev = prev;
-        }
-
         long epoch = h->Epoch;
         long ordinal = h->Ordinal;
         if (h->ChunkId != NoEntry)
@@ -1558,6 +1567,42 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         _chunkCount--;
         _retainedBytes -= ChunkBytes;
         _fastGate |= GateFreedChunk;
+    }
+
+    // Batch-unlinks all blocks belonging to condemned chunks (marked with Live < 0) in a single O(N) pass per touched size class.
+    private void UnlinkCondemnedChunkBlocks(ulong touchedClassesMask)
+    {
+        while (touchedClassesMask != 0)
+        {
+            int ec = BitOperations.TrailingZeroCount(touchedClassesMask);
+            touchedClassesMask &= touchedClassesMask - 1;
+            ref nint head = ref Head(ec);
+            nint cur = head;
+            nint newHead = 0;
+            nint tail = 0;
+            while (cur != 0)
+            {
+                nint next = *(nint*)cur;
+                if (((NativeBlockChunkHeader*)(cur & ~(nint)ChunkMask))->Live >= 0)
+                {
+                    *(nint*)cur = 0;
+                    if (newHead == 0)
+                    {
+                        newHead = cur;
+                    }
+                    else
+                    {
+                        *(nint*)tail = cur;
+                    }
+
+                    tail = cur;
+                }
+
+                cur = next;
+            }
+
+            head = newHead;
+        }
     }
 
     private void FreeStandaloneSlot(ref StandaloneSlot slot)
@@ -1583,37 +1628,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         slot.AllocationBytes = 0;
         slot.ElementCapacity = 0;
         slot.Retired = true;
-    }
-
-    private void UnlinkFreeBlocksOfChunk(NativeBlockChunkHeader* target)
-    {
-        int ec = target->Class;
-        ref nint head = ref Head(ec);
-        nint cur = head;
-        nint newHead = 0;
-        nint tail = 0;
-        while (cur != 0)
-        {
-            nint next = *(nint*)cur;
-            if ((cur & ~(nint)ChunkMask) != (nint)target)
-            {
-                *(nint*)cur = 0;
-                if (newHead == 0)
-                {
-                    newHead = cur;
-                }
-                else
-                {
-                    *(nint*)tail = cur;
-                }
-
-                tail = cur;
-            }
-
-            cur = next;
-        }
-
-        head = newHead;
     }
 
     private NativeBlockChunkEntry* Entry(uint id) =>
@@ -1886,6 +1900,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         IncrementHistory(ref _trimCallCount);
         nuint released = 0;
 
+        nint condemnedHead = 0;
+        ulong touchedClasses = 0;
         nint c = _chunks;
         while (c != 0 && released < byteBudget)
         {
@@ -1893,12 +1909,28 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             nint next = h->Next;
             if (IsChunkIdle(h))
             {
-                UnlinkFreeBlocksOfChunk(h);
-                FreeChunk(h);
+                UnlinkChunkFromList(h);
+                h->Live = -1;
+                touchedClasses |= 1UL << h->Class;
+                h->Next = condemnedHead;
+                condemnedHead = (nint)h;
                 released = checked(released + ChunkBytes);
             }
 
             c = next;
+        }
+
+        if (condemnedHead != 0)
+        {
+            UnlinkCondemnedChunkBlocks(touchedClasses);
+            nint condemned = condemnedHead;
+            while (condemned != 0)
+            {
+                NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)condemned;
+                nint nextCondemned = h->Next;
+                ReleaseUnlinkedChunk(h);
+                condemned = nextCondemned;
+            }
         }
 
         if (_standalone is not null)
@@ -2094,7 +2126,10 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     private void FreeStorageOverReuseLimit()
     {
-        while (_retainedBytes > ReuseLimitBytes)
+        nint condemnedHead = 0;
+        ulong touchedClasses = 0;
+        long targetRetained = _retainedBytes;
+        while (targetRetained > ReuseLimitBytes)
         {
             int largestStandalone = -1;
             nuint largestBytes = 0;
@@ -2115,18 +2150,36 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             if (largestStandalone >= 0 && (largestBytes >= ChunkBytes || _chunks == 0))
             {
                 FreeStandaloneSlot(ref _standalone![largestStandalone]);
+                targetRetained = _retainedBytes;
                 continue;
             }
 
             if (_chunks != 0)
             {
                 NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)_chunks;
-                UnlinkFreeBlocksOfChunk(h);
-                FreeChunk(h);
+                UnlinkChunkFromList(h);
+                h->Live = -1;
+                touchedClasses |= 1UL << h->Class;
+                h->Next = condemnedHead;
+                condemnedHead = (nint)h;
+                targetRetained -= ChunkBytes;
                 continue;
             }
 
             break;
+        }
+
+        if (condemnedHead != 0)
+        {
+            UnlinkCondemnedChunkBlocks(touchedClasses);
+            nint condemned = condemnedHead;
+            while (condemned != 0)
+            {
+                NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)condemned;
+                nint nextCondemned = h->Next;
+                ReleaseUnlinkedChunk(h);
+                condemned = nextCondemned;
+            }
         }
     }
 

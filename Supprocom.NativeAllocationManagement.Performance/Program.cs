@@ -80,6 +80,16 @@ internal static class Program
             return NativeMapBenchmark.RunWorker(args);
         }
 
+        if (args.Length != 0 && string.Equals(args[0], "--container-cache-bench", StringComparison.Ordinal))
+        {
+            return ContainerCacheBenchmark.Run(args);
+        }
+
+        if (args.Length != 0 && string.Equals(args[0], "--container-cache-worker", StringComparison.Ordinal))
+        {
+            return ContainerCacheBenchmark.RunWorker(args);
+        }
+
         if (args is ["--stress-pool", string poolThreads, string poolSeconds, string poolScenario])
         {
             return PoolStress.Run(int.Parse(poolThreads, CultureInfo.InvariantCulture), int.Parse(poolSeconds, CultureInfo.InvariantCulture), poolScenario);
