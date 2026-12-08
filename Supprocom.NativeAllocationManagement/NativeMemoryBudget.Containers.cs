@@ -96,20 +96,25 @@ public sealed partial class NativeMemoryBudget
             }
 
             // 1. cgroup v2 hierarchy walk (leaf -> sysFsCgroupRoot).
-            string rootFull = Path.GetFullPath(sysFsCgroupRoot);
+            StringComparison pathComparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            string rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(sysFsCgroupRoot));
             if (Directory.Exists(rootFull))
             {
-                string startDir = string.IsNullOrEmpty(v2Rel) ? rootFull : Path.GetFullPath(Path.Combine(rootFull, v2Rel));
+                string startDir = string.IsNullOrEmpty(v2Rel)
+                    ? rootFull
+                    : Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(rootFull, v2Rel)));
                 if (!Directory.Exists(startDir))
                 {
                     startDir = rootFull;
                 }
 
                 string? cur = startDir;
-                while (!string.IsNullOrEmpty(cur) && cur.StartsWith(rootFull, StringComparison.Ordinal))
+                while (IsWithinOrEqualDirectory(cur, rootFull, pathComparison))
                 {
-                    TryUpdateMinLimitFromFile(Path.Combine(cur, "memory.max"), ref best);
-                    if (string.Equals(cur, rootFull, StringComparison.Ordinal))
+                    TryUpdateMinLimitFromFile(Path.Combine(cur!, "memory.max"), ref best);
+                    if (string.Equals(cur, rootFull, pathComparison))
                     {
                         break;
                     }
@@ -118,21 +123,23 @@ public sealed partial class NativeMemoryBudget
                 }
 
                 // 2. cgroup v1 fallback (/sys/fs/cgroup/memory/.../memory.limit_in_bytes).
-                string v1Root = Path.Combine(rootFull, "memory");
+                string v1Root = Path.TrimEndingDirectorySeparator(Path.Combine(rootFull, "memory"));
                 if (Directory.Exists(v1Root))
                 {
-                    string v1Start = string.IsNullOrEmpty(v1MemRel) ? v1Root : Path.GetFullPath(Path.Combine(v1Root, v1MemRel));
+                    string v1Start = string.IsNullOrEmpty(v1MemRel)
+                        ? v1Root
+                        : Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(v1Root, v1MemRel)));
                     if (!Directory.Exists(v1Start))
                     {
                         v1Start = v1Root;
                     }
 
                     string? v1Cur = v1Start;
-                    while (!string.IsNullOrEmpty(v1Cur) && v1Cur.StartsWith(v1Root, StringComparison.Ordinal))
+                    while (IsWithinOrEqualDirectory(v1Cur, v1Root, pathComparison))
                     {
-                        TryUpdateMinLimitFromFile(Path.Combine(v1Cur, "memory.limit_in_bytes"), ref best);
-                        TryUpdateV1HierarchicalStatLimit(Path.Combine(v1Cur, "memory.stat"), ref best);
-                        if (string.Equals(v1Cur, v1Root, StringComparison.Ordinal))
+                        TryUpdateMinLimitFromFile(Path.Combine(v1Cur!, "memory.limit_in_bytes"), ref best);
+                        TryUpdateV1HierarchicalStatLimit(Path.Combine(v1Cur!, "memory.stat"), ref best);
+                        if (string.Equals(v1Cur, v1Root, pathComparison))
                         {
                             break;
                         }
@@ -156,6 +163,23 @@ public sealed partial class NativeMemoryBudget
         }
 
         return false;
+    }
+
+    private static bool IsWithinOrEqualDirectory(string? candidate, string rootFull, StringComparison comparison)
+    {
+        if (string.IsNullOrEmpty(candidate))
+        {
+            return false;
+        }
+
+        if (string.Equals(candidate, rootFull, comparison))
+        {
+            return true;
+        }
+
+        return candidate.Length > rootFull.Length
+            && candidate.StartsWith(rootFull, comparison)
+            && (candidate[rootFull.Length] == Path.DirectorySeparatorChar || candidate[rootFull.Length] == Path.AltDirectorySeparatorChar);
     }
 
     private static bool ContainsMemoryController(ReadOnlySpan<char> controllers)

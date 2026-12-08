@@ -15,32 +15,32 @@ namespace Supprocom.NativeAllocationManagement.Analyzers;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
 {
-    private static readonly DiagnosticDescriptor ViewEscape = Create(
+    private static readonly DiagnosticDescriptor ViewEscape = NativeAllocationDiagnosticDescriptors.CreateDescriptor(
         "NAM1041",
         "Native builder write view cannot escape",
         "Builder write view '{0}' cannot escape through '{1}'. Use it only in the NativeBuilder.Write callback.");
 
-    private static readonly DiagnosticDescriptor InvalidAuthority = Create(
+    private static readonly DiagnosticDescriptor InvalidAuthority = NativeAllocationDiagnosticDescriptors.CreateDescriptor(
         "NAM1042",
         "Native builder write authority must remain direct",
         "Builder writer '{0}' cannot transfer commit authority through '{1}'. Use only a source-visible scoped ref helper.");
 
-    private static readonly DiagnosticDescriptor BorrowEscape = Create(
+    private static readonly DiagnosticDescriptor BorrowEscape = NativeAllocationDiagnosticDescriptors.CreateDescriptor(
         "NAM1043",
         "Exclusive native builder borrow cannot escape",
         "Builder borrow '{0}' cannot escape through '{1}'. Use it only during the NativeBuilder.Borrow callback.");
 
-    private static readonly DiagnosticDescriptor InvalidBorrowAuthority = Create(
+    private static readonly DiagnosticDescriptor InvalidBorrowAuthority = NativeAllocationDiagnosticDescriptors.CreateDescriptor(
         "NAM1044",
         "Exclusive native builder borrow requires scoped ref authority",
         "Builder borrow '{0}' cannot use '{1}'. Forward it only through a source-visible scoped ref parameter.");
 
-    private static readonly DiagnosticDescriptor StateEscape = Create(
+    private static readonly DiagnosticDescriptor StateEscape = NativeAllocationDiagnosticDescriptors.CreateDescriptor(
         "NAM1045",
         "Native builder write state cannot escape",
         "Builder write state '{0}' cannot escape through '{1}'. Keep it inside the active Write callback.");
 
-    private static readonly DiagnosticDescriptor InvalidStateAuthority = Create(
+    private static readonly DiagnosticDescriptor InvalidStateAuthority = NativeAllocationDiagnosticDescriptors.CreateDescriptor(
         "NAM1046",
         "Native builder write state requires direct authority",
         "Builder write state '{0}' cannot use '{1}'. Use one exact static callback and scoped input state.");
@@ -373,46 +373,25 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         Action<Diagnostic> report,
         bool expressionReturn)
     {
-        if (writers.Length != 0)
+        AuthorityWalkerBase?[] walkers =
+        [
+            writers.Length != 0 ? new WriterUsageWalker(symbols, writers, report) : null,
+            borrows.Length != 0 ? new BorrowUsageWalker(symbols, borrows, report) : null,
+            states.Length != 0 ? new StateUsageWalker(symbols, states, report) : null,
+        ];
+        foreach (AuthorityWalkerBase? walker in walkers)
         {
-            WriterUsageWalker writerWalker = new(
-                symbols,
-                writers,
-                report);
-            if (expressionReturn)
+            if (walker is null)
             {
-                writerWalker.ReportExpressionReturn(body);
+                continue;
             }
 
-            writerWalker.Visit(body);
-        }
-
-        if (borrows.Length != 0)
-        {
-            BorrowUsageWalker borrowWalker = new(
-                symbols,
-                borrows,
-                report);
             if (expressionReturn)
             {
-                borrowWalker.ReportExpressionReturn(body);
+                walker.ReportExpressionReturn(body);
             }
 
-            borrowWalker.Visit(body);
-        }
-
-        if (states.Length != 0)
-        {
-            StateUsageWalker stateWalker = new(
-                symbols,
-                states,
-                report);
-            if (expressionReturn)
-            {
-                stateWalker.ReportExpressionReturn(body);
-            }
-
-            stateWalker.Visit(body);
+            walker.Visit(body);
         }
     }
 
@@ -483,18 +462,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 "an indirect or capturing callback"));
         }
 
-        IArgumentOperation? state = invocation.Arguments
-            .FirstOrDefault(argument =>
-                argument.Parameter?.RefKind == RefKind.In);
-        if (state is not null
-            && symbols.IsOwnerBearingState(stateType))
-        {
-            report(Diagnostic.Create(
-                InvalidStateAuthority,
-                state.Syntax.GetLocation(),
-                "state",
-                "an ownership-bearing state type"));
-        }
+        ReportIfOwnerBearingState(report, invocation, symbols, stateType);
     }
 
     private static void AnalyzeCompileTimeStateWrite(
@@ -517,8 +485,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
 
         if (action.IsAsync
             || action.DeclaringSyntaxReferences.Length != 1
-            || HasDirectYield(action.DeclaringSyntaxReferences[0]
-                .GetSyntax()))
+            || AnalyzerSharedHelpers.HasDirectYield(
+                action.DeclaringSyntaxReferences[0].GetSyntax()))
         {
             report(Diagnostic.Create(
                 InvalidStateAuthority,
@@ -527,6 +495,15 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 "an asynchronous or iterator callback"));
         }
 
+        ReportIfOwnerBearingState(report, invocation, symbols, stateType);
+    }
+
+    private static void ReportIfOwnerBearingState(
+        Action<Diagnostic> report,
+        IInvocationOperation invocation,
+        Symbols symbols,
+        ITypeSymbol stateType)
+    {
         IArgumentOperation? state = invocation.Arguments
             .FirstOrDefault(argument =>
                 argument.Parameter?.RefKind == RefKind.In);
@@ -541,12 +518,6 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static bool HasDirectYield(SyntaxNode declaration) =>
-        declaration.DescendantNodes(descendIntoChildren: node =>
-            node is not AnonymousFunctionExpressionSyntax
-                and not LocalFunctionStatementSyntax)
-            .Any(node => node is YieldStatementSyntax);
-
     private static bool IsDirectStateCallback(
         IOperation value,
         Symbols symbols,
@@ -554,7 +525,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         Func<ITypeSymbol?, bool> isAuthority,
         RefKind authorityRefKind)
     {
-        IOperation callback = UnwrapCallbackValue(value);
+        IOperation callback = AnalyzerSharedHelpers.UnwrapCallbackValue(value);
         if (callback is IAnonymousFunctionOperation anonymous)
         {
             return anonymous.Syntax
@@ -611,7 +582,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         RefKind refKind,
         int expectedParameterCount)
     {
-        IOperation callback = UnwrapCallbackValue(value);
+        IOperation callback = AnalyzerSharedHelpers.UnwrapCallbackValue(value);
         if (callback is IAnonymousFunctionOperation anonymous)
         {
             return anonymous.Symbol.Parameters.Length
@@ -637,29 +608,15 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             && declaration.DeclaringSyntaxReferences.Length == 1;
     }
 
-    private static IOperation UnwrapCallbackValue(IOperation value)
+    private static IOperation? ParentSkippingConversions(IOperation operation)
     {
-        IOperation current = value;
-        while (true)
+        IOperation? parent = operation.Parent;
+        while (parent is IConversionOperation { IsImplicit: true })
         {
-            switch (current)
-            {
-                case IParenthesizedOperation parenthesized:
-                    current = parenthesized.Operand;
-                    continue;
-                case IConversionOperation conversion
-                    when conversion.OperatorMethod is null
-                    && (conversion.Conversion.IsIdentity
-                        || conversion.Conversion.IsReference):
-                    current = conversion.Operand;
-                    continue;
-                case IDelegateCreationOperation creation:
-                    current = creation.Target;
-                    continue;
-                default:
-                    return current;
-            }
+            parent = parent.Parent;
         }
+
+        return parent;
     }
 
     private static void ReportInvalidBorrowParameters(
@@ -693,21 +650,6 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         RefKind.In => "an in parameter",
         _ => "a ref readonly parameter",
     };
-
-    private static DiagnosticDescriptor Create(
-        string id,
-        string title,
-        string message) =>
-        new(
-            id,
-            title,
-            message,
-            "Supprocom.NativeAllocationManagement",
-            DiagnosticSeverity.Error,
-            isEnabledByDefault: true,
-            description: message,
-            helpLinkUri: "https://github.com/Supprocom/NativeAllocationManagement/blob/main/docs/diagnostics/" + id + ".md",
-            customTags: WellKnownDiagnosticTags.Telemetry);
 
     private sealed class Symbols
     {
@@ -790,19 +732,28 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             && PairBorrowAction is not null
             && BorrowStateAction is not null;
 
-        internal bool IsBuilderWrite(IMethodSymbol method) => string.Equals(method.Name, "Write", StringComparison.Ordinal) && (Is(method.ContainingType, Builder)
-                || Is(method.ContainingType, Borrow))
+        private bool IsWriteHost(IMethodSymbol method) =>
+            string.Equals(method.Name, "Write", StringComparison.Ordinal)
+            && (Is(method.ContainingType, Builder)
+                || Is(method.ContainingType, Borrow));
+
+        private bool IsBorrowHost(IMethodSymbol method) =>
+            string.Equals(method.Name, "Borrow", StringComparison.Ordinal)
+            && Is(method.ContainingType, Builder);
+
+        internal bool IsBuilderWrite(IMethodSymbol method) =>
+            IsWriteHost(method)
             && method.Parameters.Any(parameter =>
                 IsWriteAction(parameter.Type));
 
-        internal bool IsBuilderStateWrite(IMethodSymbol method) => string.Equals(method.Name, "Write", StringComparison.Ordinal) && (Is(method.ContainingType, Builder)
-                || Is(method.ContainingType, Borrow))
+        internal bool IsBuilderStateWrite(IMethodSymbol method) =>
+            IsWriteHost(method)
             && method.Parameters.Any(parameter =>
                 IsWriteStateAction(parameter.Type));
 
         internal bool IsBuilderCompileTimeStateWrite(
-            IMethodSymbol method) => string.Equals(method.Name, "Write", StringComparison.Ordinal) && (Is(method.ContainingType, Builder)
-                || Is(method.ContainingType, Borrow))
+            IMethodSymbol method) =>
+            IsWriteHost(method)
             && method.TypeArguments.Length == 2
             && method.Parameters.Any(parameter =>
                 parameter.RefKind == RefKind.In)
@@ -896,11 +847,13 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             return true;
         }
 
-        internal bool IsBuilderBorrow(IMethodSymbol method) => string.Equals(method.Name, "Borrow", StringComparison.Ordinal) && Is(method.ContainingType, Builder)
+        internal bool IsBuilderBorrow(IMethodSymbol method) =>
+            IsBorrowHost(method)
             && method.Parameters.Any(parameter =>
                 GetBorrowActionArity(parameter.Type) != 0);
 
-        internal bool IsBuilderStateBorrow(IMethodSymbol method) => string.Equals(method.Name, "Borrow", StringComparison.Ordinal) && Is(method.ContainingType, Builder)
+        internal bool IsBuilderStateBorrow(IMethodSymbol method) =>
+            IsBorrowHost(method)
             && method.Parameters.Any(parameter =>
                 IsBorrowStateAction(parameter.Type));
 
@@ -918,9 +871,6 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
 
         internal bool IsBorrow(ITypeSymbol? type) =>
             Is(type, Borrow);
-
-        internal bool IsBorrowAction(ITypeSymbol? type) =>
-            Is(type, BorrowAction);
 
         internal bool IsBorrowStateAction(ITypeSymbol? type) =>
             Is(type, BorrowStateAction);
@@ -1218,29 +1168,115 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 expected);
     }
 
-    private sealed class WriterUsageWalker : OperationWalker
+    private abstract class AuthorityWalkerBase(
+        Symbols symbols,
+        IParameterSymbol[] parameters,
+        string defaultName,
+        Action<Diagnostic> report) : OperationWalker
     {
-        private readonly Symbols _symbols;
-        private readonly IParameterSymbol[] _writers;
-        private readonly Action<Diagnostic> _report;
+        private readonly Action<Diagnostic> _report = report;
+        private readonly HashSet<(string Id, SyntaxTree Tree, int Start, int Length)> _reported = [];
+
+        protected Symbols SymbolTable { get; } = symbols;
+
+        protected IParameterSymbol[] Parameters { get; } = parameters;
+
+        internal abstract void ReportExpressionReturn(IOperation operation);
+
+        public override void VisitAnonymousFunction(
+            IAnonymousFunctionOperation operation)
+        {
+            if (!TryReportCapture(
+                    operation.Syntax,
+                    operation.Body,
+                    "a nested callback"))
+            {
+                base.VisitAnonymousFunction(operation);
+            }
+        }
+
+        public override void VisitLocalFunction(
+            ILocalFunctionOperation operation)
+        {
+            if (!TryReportCapture(
+                    operation.Syntax,
+                    operation.Body,
+                    "a nested local function"))
+            {
+                base.VisitLocalFunction(operation);
+            }
+        }
+
+        protected abstract bool TryReportCapture(
+            SyntaxNode syntax,
+            IOperation? body,
+            string destination);
+
+        protected bool TryReportParameterCapture(
+            DiagnosticDescriptor descriptor,
+            SyntaxNode syntax,
+            IOperation? body,
+            string destination)
+        {
+            IParameterReferenceOperation? captured = body?
+                .DescendantsAndSelf()
+                .OfType<IParameterReferenceOperation>()
+                .FirstOrDefault(reference =>
+                    IsTrackedParameter(reference.Parameter));
+            if (captured is null)
+            {
+                return false;
+            }
+
+            Report(descriptor, syntax, captured.Parameter.Name, destination);
+            return true;
+        }
+
+        protected bool IsTrackedParameter(IParameterSymbol parameter) =>
+            Parameters.Any(candidate =>
+                SymbolEqualityComparer.Default.Equals(candidate, parameter));
+
+        protected bool ContainsParameter(IOperation? operation) =>
+            operation?.DescendantsAndSelf()
+                .OfType<IParameterReferenceOperation>()
+                .Any(reference => IsTrackedParameter(reference.Parameter))
+            == true;
+
+        protected string ParameterName(IOperation? operation) =>
+            operation?.DescendantsAndSelf()
+                .OfType<IParameterReferenceOperation>()
+                .FirstOrDefault(reference =>
+                    IsTrackedParameter(reference.Parameter))
+                ?.Parameter.Name
+            ?? defaultName;
+
+        protected void Report(
+            DiagnosticDescriptor descriptor,
+            SyntaxNode syntax,
+            string name,
+            string destination) =>
+            AnalyzerSharedHelpers.ReportDeduplicated(
+                _report,
+                _reported,
+                descriptor,
+                syntax,
+                name,
+                destination);
+    }
+
+    private sealed class WriterUsageWalker(
+        Symbols symbols,
+        IParameterSymbol[] writers,
+        Action<Diagnostic> report)
+        : AuthorityWalkerBase(symbols, writers, "view", report)
+    {
         private readonly HashSet<ILocalSymbol> _views =
             new(SymbolEqualityComparer.Default);
         private readonly HashSet<ILocalSymbol> _adapters =
             new(SymbolEqualityComparer.Default);
         private readonly HashSet<TextSpan> _adapterArguments = [];
-        private readonly HashSet<DiagnosticKey> _reported = [];
 
-        internal WriterUsageWalker(
-            Symbols symbols,
-            IParameterSymbol[] writers,
-            Action<Diagnostic> report)
-        {
-            _symbols = symbols;
-            _writers = writers;
-            _report = report;
-        }
-
-        internal void ReportExpressionReturn(IOperation operation)
+        internal override void ReportExpressionReturn(IOperation operation)
         {
             if (IsViewDerived(operation))
             {
@@ -1378,7 +1414,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         public override void VisitParameterReference(
             IParameterReferenceOperation operation)
         {
-            if (IsWriter(operation.Parameter)
+            if (IsTrackedParameter(operation.Parameter)
                 && !IsPermittedDirectUse(operation))
             {
                 Report(
@@ -1391,65 +1427,35 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             base.VisitParameterReference(operation);
         }
 
-        public override void VisitAnonymousFunction(
-            IAnonymousFunctionOperation operation)
+        protected override bool TryReportCapture(
+            SyntaxNode syntax,
+            IOperation? body,
+            string destination)
         {
-            IOperation? captured = operation.Body
+            IOperation? captured = body?
                 .DescendantsAndSelf()
                 .FirstOrDefault(IsTrackedReference);
-            if (captured is not null)
+            if (captured is null)
             {
-                DiagnosticDescriptor descriptor =
-                    IsViewDerived(captured)
-                    ? ViewEscape
-                    : InvalidAuthority;
-                Report(
-                    descriptor,
-                    operation.Syntax,
-                    ViewName(captured),
-                    "a nested callback");
-                return;
+                return false;
             }
 
-            base.VisitAnonymousFunction(operation);
-        }
-
-        public override void VisitLocalFunction(
-            ILocalFunctionOperation operation)
-        {
-            IOperation? captured = operation.Body
-                .DescendantsAndSelf()
-                .FirstOrDefault(IsTrackedReference);
-            if (captured is not null)
-            {
-                DiagnosticDescriptor descriptor =
-                    IsViewDerived(captured)
-                    ? ViewEscape
-                    : InvalidAuthority;
-                Report(
-                    descriptor,
-                    operation.Syntax,
-                    ViewName(captured),
-                    "a nested local function");
-                return;
-            }
-
-            base.VisitLocalFunction(operation);
+            Report(
+                IsViewDerived(captured) ? ViewEscape : InvalidAuthority,
+                syntax,
+                ViewName(captured),
+                destination);
+            return true;
         }
 
         private bool IsPermittedDirectUse(
             IParameterReferenceOperation reference)
         {
-            IOperation? parent = reference.Parent;
-            while (parent is IConversionOperation conversion
-                && conversion.IsImplicit)
-            {
-                parent = parent.Parent;
-            }
+            IOperation? parent = ParentSkippingConversions(reference);
 
             if (parent is IInvocationOperation invocation
                 && ReferenceEquals(invocation.Instance, reference)
-                && _symbols.IsWriter(
+                && SymbolTable.IsWriter(
                     invocation.TargetMethod.ContainingType))
             {
                 return invocation.TargetMethod.Name
@@ -1460,37 +1466,26 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             {
                 return Symbols.IsScopedRefForward(
                     argument.Parameter,
-                    _symbols.IsWriter);
+                    SymbolTable.IsWriter);
             }
 
             return parent is IPropertyReferenceOperation property
                 && ReferenceEquals(property.Instance, reference)
-                && string.Equals(property.Property.Name, "Length", StringComparison.Ordinal) && _symbols.IsWriter(
+                && string.Equals(property.Property.Name, "Length", StringComparison.Ordinal) && SymbolTable.IsWriter(
                     property.Property.ContainingType);
         }
 
         private bool IsTrackedReference(IOperation operation) =>
             operation is IParameterReferenceOperation parameter
-                && IsWriter(parameter.Parameter)
+                && IsTrackedParameter(parameter.Parameter)
             || operation is ILocalReferenceOperation local
                 && (_views.Contains(local.Local)
                     || _adapters.Contains(local.Local));
 
-        private bool IsViewDerived(IOperation? operation)
-        {
-            if (operation is null
-                || !Symbols.IsViewLike(operation.Type))
-            {
-                return false;
-            }
-
-            return operation.DescendantsAndSelf().Any(item =>
-                item is IParameterReferenceOperation parameter
-                    && IsWriter(parameter.Parameter)
-                || item is ILocalReferenceOperation local
-                    && (_views.Contains(local.Local)
-                        || _adapters.Contains(local.Local)));
-        }
+        private bool IsViewDerived(IOperation? operation) =>
+            operation is not null
+            && Symbols.IsViewLike(operation.Type)
+            && operation.DescendantsAndSelf().Any(IsTrackedReference);
 
         private bool TryRegisterAdapter(
             IVariableDeclaratorOperation declaration,
@@ -1567,7 +1562,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 return false;
             }
 
-            SemanticModel model = _symbols.Compilation.GetSemanticModel(
+            SemanticModel model = SymbolTable.Compilation.GetSemanticModel(
                 body.SyntaxTree);
             if (model.GetOperation(body) is not { } operation)
             {
@@ -1612,7 +1607,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
 
                 SyntaxNode syntax = method.DeclaringSyntaxReferences[0]
                     .GetSyntax();
-                if (HasDirectYield(syntax)
+                if (AnalyzerSharedHelpers.HasDirectYield(syntax)
                     || syntax.DescendantNodes().Any(node =>
                         node is PointerTypeSyntax
                             or FixedStatementSyntax
@@ -1636,7 +1631,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                     return false;
                 }
 
-                SemanticModel model = _symbols.Compilation.GetSemanticModel(
+                SemanticModel model = SymbolTable.Compilation.GetSemanticModel(
                     body.SyntaxTree);
                 if (model.GetOperation(body) is not { } operation)
                 {
@@ -1644,7 +1639,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 }
 
                 AdapterMemberWalker walker = new(
-                    _symbols,
+                    SymbolTable,
                     viewField);
                 walker.Visit(operation);
                 if (!walker.IsValid)
@@ -1673,12 +1668,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         private bool IsPermittedAdapterUse(
             ILocalReferenceOperation reference)
         {
-            IOperation? parent = reference.Parent;
-            while (parent is IConversionOperation conversion
-                && conversion.IsImplicit)
-            {
-                parent = parent.Parent;
-            }
+            IOperation? parent = ParentSkippingConversions(reference);
 
             if (parent is IArgumentOperation argument)
             {
@@ -1714,12 +1704,6 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 .Local.Name
             ?? "adapter";
 
-        private bool IsWriter(IParameterSymbol parameter) =>
-            _writers.Any(writer =>
-                SymbolEqualityComparer.Default.Equals(
-                    writer,
-                    parameter));
-
         private string ViewName(IOperation? operation)
         {
             ILocalReferenceOperation? local = operation?
@@ -1727,39 +1711,9 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 .OfType<ILocalReferenceOperation>()
                 .FirstOrDefault(reference =>
                     _views.Contains(reference.Local));
-            if (local is not null)
-            {
-                return local.Local.Name;
-            }
-
-            IParameterReferenceOperation? parameter = operation?
-                .DescendantsAndSelf()
-                .OfType<IParameterReferenceOperation>()
-                .FirstOrDefault(reference =>
-                    IsWriter(reference.Parameter));
-            return parameter?.Parameter.Name ?? "view";
-        }
-
-        private void Report(
-            DiagnosticDescriptor descriptor,
-            SyntaxNode syntax,
-            string name,
-            string destination)
-        {
-            TextSpan span = syntax.Span;
-            DiagnosticKey key = new(
-                descriptor.Id,
-                syntax.SyntaxTree,
-                span.Start,
-                span.Length);
-            if (_reported.Add(key))
-            {
-                _report(Diagnostic.Create(
-                    descriptor,
-                    syntax.GetLocation(),
-                    name,
-                    destination));
-            }
+            return local is not null
+                ? local.Local.Name
+                : ParameterName(operation);
         }
     }
 
@@ -1793,12 +1747,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            IOperation? parent = operation.Parent;
-            while (parent is IConversionOperation conversion
-                && conversion.IsImplicit)
-            {
-                parent = parent.Parent;
-            }
+            IOperation? parent = ParentSkippingConversions(operation);
 
             if (parent is ISimpleAssignmentOperation assignment
                 && ReferenceEquals(
@@ -1959,27 +1908,18 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                     && _views.Contains(local.Local));
     }
 
-    private sealed class StateUsageWalker : OperationWalker
-    {
-        private readonly Symbols _symbols;
-        private readonly IParameterSymbol[] _states;
-        private readonly Action<Diagnostic> _report;
-        private readonly HashSet<DiagnosticKey> _reported = [];
-
-        internal StateUsageWalker(
-            Symbols symbols,
-            IParameterSymbol[] states,
-            Action<Diagnostic> report)
-        {
-            _symbols = symbols;
+    private sealed class StateUsageWalker(
+        Symbols symbols,
+        IParameterSymbol[] states,
+        Action<Diagnostic> report)
+        : AuthorityWalkerBase(
+            symbols,
             // Copying a primitive or enum state value carries no native
             // authority, so reading it is not an alias or an escape.
-            _states = states
-                .Where(state => !IsPlainValueType(state.Type))
-                .ToArray();
-            _report = report;
-        }
-
+            states.Where(static state => !IsPlainValueType(state.Type)).ToArray(),
+            "state",
+            report)
+    {
         private static bool IsPlainValueType(ITypeSymbol type) =>
             type.TypeKind == TypeKind.Enum
             || type.SpecialType is >= SpecialType.System_Boolean
@@ -1987,14 +1927,14 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             || type.SpecialType is SpecialType.System_IntPtr
                 or SpecialType.System_UIntPtr;
 
-        internal void ReportExpressionReturn(IOperation operation)
+        internal override void ReportExpressionReturn(IOperation operation)
         {
-            if (ContainsState(operation))
+            if (ContainsParameter(operation))
             {
                 Report(
                     StateEscape,
                     operation.Syntax,
-                    StateName(operation),
+                    ParameterName(operation),
                     "the helper return");
             }
         }
@@ -2002,7 +1942,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         public override void VisitParameterReference(
             IParameterReferenceOperation operation)
         {
-            if (IsState(operation.Parameter)
+            if (IsTrackedParameter(operation.Parameter)
                 && !IsPermittedUse(operation))
             {
                 Report(
@@ -2023,7 +1963,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 Report(
                     StateEscape,
                     operation.Syntax,
-                    StateName(operation.Initializer?.Value),
+                    ParameterName(operation.Initializer?.Value),
                     "a local alias");
             }
 
@@ -2038,7 +1978,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 Report(
                     StateEscape,
                     operation.Syntax,
-                    StateName(operation.Value),
+                    ParameterName(operation.Value),
                     "an assignment");
             }
 
@@ -2047,12 +1987,12 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
 
         public override void VisitReturn(IReturnOperation operation)
         {
-            if (ContainsState(operation.ReturnedValue))
+            if (ContainsParameter(operation.ReturnedValue))
             {
                 Report(
                     StateEscape,
                     operation.Syntax,
-                    StateName(operation.ReturnedValue),
+                    ParameterName(operation.ReturnedValue),
                     "the callback return");
             }
 
@@ -2066,11 +2006,11 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 IParameterReferenceOperation reference = operation.Value
                     .DescendantsAndSelf()
                     .OfType<IParameterReferenceOperation>()
-                    .First(item => IsState(item.Parameter));
+                    .First(item => IsTrackedParameter(item.Parameter));
                 if (!Symbols.IsScopedInForward(
                         operation.Parameter,
                         reference.Parameter.Type)
-                    && !_symbols.IsStateBoundaryForward(
+                    && !SymbolTable.IsStateBoundaryForward(
                         operation,
                         reference.Parameter.Type))
                 {
@@ -2081,7 +2021,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                         "an unscoped call");
                 }
             }
-            else if (ContainsState(operation.Value)
+            else if (ContainsParameter(operation.Value)
                 && operation.Value.Type?.IsRefLikeType == true
                 && operation.Parameter?.ScopedKind
                     == ScopedKind.None)
@@ -2089,64 +2029,23 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 Report(
                     StateEscape,
                     operation.Syntax,
-                    StateName(operation.Value),
+                    ParameterName(operation.Value),
                     "an unscoped derived view");
             }
 
             base.VisitArgument(operation);
         }
 
-        public override void VisitAnonymousFunction(
-            IAnonymousFunctionOperation operation)
-        {
-            IParameterReferenceOperation? captured = operation.Body
-                .DescendantsAndSelf()
-                .OfType<IParameterReferenceOperation>()
-                .FirstOrDefault(reference =>
-                    IsState(reference.Parameter));
-            if (captured is not null)
-            {
-                Report(
-                    StateEscape,
-                    operation.Syntax,
-                    captured.Parameter.Name,
-                    "a nested callback");
-                return;
-            }
-
-            base.VisitAnonymousFunction(operation);
-        }
-
-        public override void VisitLocalFunction(
-            ILocalFunctionOperation operation)
-        {
-            IParameterReferenceOperation? captured = operation.Body
-                .DescendantsAndSelf()
-                .OfType<IParameterReferenceOperation>()
-                .FirstOrDefault(reference =>
-                    IsState(reference.Parameter));
-            if (captured is not null)
-            {
-                Report(
-                    StateEscape,
-                    operation.Syntax,
-                    captured.Parameter.Name,
-                    "a nested local function");
-                return;
-            }
-
-            base.VisitLocalFunction(operation);
-        }
+        protected override bool TryReportCapture(
+            SyntaxNode syntax,
+            IOperation? body,
+            string destination) =>
+            TryReportParameterCapture(StateEscape, syntax, body, destination);
 
         private bool IsPermittedUse(
             IParameterReferenceOperation reference)
         {
-            IOperation? parent = reference.Parent;
-            while (parent is IConversionOperation conversion
-                && conversion.IsImplicit)
-            {
-                parent = parent.Parent;
-            }
+            IOperation? parent = ParentSkippingConversions(reference);
 
             if (parent is IFieldReferenceOperation field
                 && ReferenceEquals(field.Instance, reference)
@@ -2162,7 +2061,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 && (Symbols.IsScopedInForward(
                         argument.Parameter,
                         reference.Parameter.Type)
-                    || _symbols.IsStateBoundaryForward(
+                    || SymbolTable.IsStateBoundaryForward(
                         argument,
                         reference.Parameter.Type));
         }
@@ -2184,77 +2083,24 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             }
 
             return current is IParameterReferenceOperation reference
-                && IsState(reference.Parameter);
-        }
-
-        private bool ContainsState(IOperation? operation) =>
-            operation?.DescendantsAndSelf()
-                .OfType<IParameterReferenceOperation>()
-                .Any(reference => IsState(reference.Parameter))
-            == true;
-
-        private bool IsState(IParameterSymbol parameter) =>
-            _states.Any(state =>
-                SymbolEqualityComparer.Default.Equals(
-                    state,
-                    parameter));
-
-        private string StateName(IOperation? operation) =>
-            operation?.DescendantsAndSelf()
-                .OfType<IParameterReferenceOperation>()
-                .FirstOrDefault(reference =>
-                    IsState(reference.Parameter))
-                ?.Parameter.Name
-            ?? "state";
-
-        private void Report(
-            DiagnosticDescriptor descriptor,
-            SyntaxNode syntax,
-            string name,
-            string destination)
-        {
-            TextSpan span = syntax.Span;
-            DiagnosticKey key = new(
-                descriptor.Id,
-                syntax.SyntaxTree,
-                span.Start,
-                span.Length);
-            if (_reported.Add(key))
-            {
-                _report(Diagnostic.Create(
-                    descriptor,
-                    syntax.GetLocation(),
-                    name,
-                    destination));
-            }
+                && IsTrackedParameter(reference.Parameter);
         }
     }
 
-    private sealed class BorrowUsageWalker : OperationWalker
+    private sealed class BorrowUsageWalker(
+        Symbols symbols,
+        IParameterSymbol[] borrows,
+        Action<Diagnostic> report)
+        : AuthorityWalkerBase(symbols, borrows, "borrow", report)
     {
-        private readonly Symbols _symbols;
-        private readonly IParameterSymbol[] _borrows;
-        private readonly Action<Diagnostic> _report;
-        private readonly HashSet<DiagnosticKey> _reported = [];
-
-        internal BorrowUsageWalker(
-            Symbols symbols,
-            IParameterSymbol[] borrows,
-            Action<Diagnostic> report)
+        internal override void ReportExpressionReturn(IOperation operation)
         {
-            _symbols = symbols;
-            _borrows = borrows;
-            _report = report;
-        }
-
-        internal void ReportExpressionReturn(IOperation operation)
-        {
-            if (ContainsBorrow(operation))
+            if (ContainsParameter(operation))
             {
                 Report(
                     BorrowEscape,
                     operation.Syntax,
-                    BorrowName(operation),
+                    ParameterName(operation),
                     "the helper return");
             }
         }
@@ -2262,7 +2108,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         public override void VisitParameterReference(
             IParameterReferenceOperation operation)
         {
-            if (IsBorrow(operation.Parameter)
+            if (IsTrackedParameter(operation.Parameter)
                 && !IsPermittedUse(operation))
             {
                 Report(
@@ -2277,12 +2123,12 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
 
         public override void VisitReturn(IReturnOperation operation)
         {
-            if (ContainsBorrow(operation.ReturnedValue))
+            if (ContainsParameter(operation.ReturnedValue))
             {
                 Report(
                     BorrowEscape,
                     operation.Syntax,
-                    BorrowName(operation.ReturnedValue),
+                    ParameterName(operation.ReturnedValue),
                     "the callback return");
             }
 
@@ -2292,12 +2138,12 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         public override void VisitSimpleAssignment(
             ISimpleAssignmentOperation operation)
         {
-            if (ContainsBorrow(operation.Value))
+            if (ContainsParameter(operation.Value))
             {
                 Report(
                     BorrowEscape,
                     operation.Syntax,
-                    BorrowName(operation.Value),
+                    ParameterName(operation.Value),
                     "an assignment");
             }
 
@@ -2307,12 +2153,12 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         public override void VisitInvocation(
             IInvocationOperation operation)
         {
-            if (_symbols.IsBuilder(operation.Instance?.Type))
+            if (SymbolTable.IsBuilder(operation.Instance?.Type))
             {
                 Report(
                     InvalidBorrowAuthority,
                     operation.Syntax,
-                    _borrows[0].Name,
+                    Parameters[0].Name,
                     "owner use during an active borrow");
             }
 
@@ -2322,73 +2168,32 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         public override void VisitPropertyReference(
             IPropertyReferenceOperation operation)
         {
-            if (_symbols.IsBuilder(operation.Instance?.Type))
+            if (SymbolTable.IsBuilder(operation.Instance?.Type))
             {
                 Report(
                     InvalidBorrowAuthority,
                     operation.Syntax,
-                    _borrows[0].Name,
+                    Parameters[0].Name,
                     "owner use during an active borrow");
             }
 
             base.VisitPropertyReference(operation);
         }
 
-        public override void VisitAnonymousFunction(
-            IAnonymousFunctionOperation operation)
-        {
-            IParameterReferenceOperation? captured = operation.Body
-                .DescendantsAndSelf()
-                .OfType<IParameterReferenceOperation>()
-                .FirstOrDefault(reference =>
-                    IsBorrow(reference.Parameter));
-            if (captured is not null)
-            {
-                Report(
-                    BorrowEscape,
-                    operation.Syntax,
-                    captured.Parameter.Name,
-                    "a nested callback");
-                return;
-            }
-
-            base.VisitAnonymousFunction(operation);
-        }
-
-        public override void VisitLocalFunction(
-            ILocalFunctionOperation operation)
-        {
-            IParameterReferenceOperation? captured = operation.Body
-                .DescendantsAndSelf()
-                .OfType<IParameterReferenceOperation>()
-                .FirstOrDefault(reference =>
-                    IsBorrow(reference.Parameter));
-            if (captured is not null)
-            {
-                Report(
-                    BorrowEscape,
-                    operation.Syntax,
-                    captured.Parameter.Name,
-                    "a nested local function");
-                return;
-            }
-
-            base.VisitLocalFunction(operation);
-        }
+        protected override bool TryReportCapture(
+            SyntaxNode syntax,
+            IOperation? body,
+            string destination) =>
+            TryReportParameterCapture(BorrowEscape, syntax, body, destination);
 
         private bool IsPermittedUse(
             IParameterReferenceOperation reference)
         {
-            IOperation? parent = reference.Parent;
-            while (parent is IConversionOperation conversion
-                && conversion.IsImplicit)
-            {
-                parent = parent.Parent;
-            }
+            IOperation? parent = ParentSkippingConversions(reference);
 
             if (parent is IInvocationOperation invocation
                 && ReferenceEquals(invocation.Instance, reference)
-                && _symbols.IsBorrow(
+                && SymbolTable.IsBorrow(
                     invocation.TargetMethod.ContainingType))
             {
                 return true;
@@ -2396,7 +2201,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
 
             if (parent is IPropertyReferenceOperation property
                 && ReferenceEquals(property.Instance, reference)
-                && _symbols.IsBorrow(
+                && SymbolTable.IsBorrow(
                     property.Property.ContainingType))
             {
                 return true;
@@ -2405,90 +2210,7 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             return parent is IArgumentOperation argument
                 && Symbols.IsScopedRefForward(
                     argument.Parameter,
-                    _symbols.IsBorrow);
-        }
-
-        private bool ContainsBorrow(IOperation? operation) =>
-            operation?.DescendantsAndSelf()
-                .OfType<IParameterReferenceOperation>()
-                .Any(reference => IsBorrow(reference.Parameter))
-            == true;
-
-        private bool IsBorrow(IParameterSymbol parameter) =>
-            _borrows.Any(borrow =>
-                SymbolEqualityComparer.Default.Equals(
-                    borrow,
-                    parameter));
-
-        private string BorrowName(IOperation? operation) =>
-            operation?.DescendantsAndSelf()
-                .OfType<IParameterReferenceOperation>()
-                .FirstOrDefault(reference =>
-                    IsBorrow(reference.Parameter))
-                ?.Parameter.Name
-            ?? "borrow";
-
-        private void Report(
-            DiagnosticDescriptor descriptor,
-            SyntaxNode syntax,
-            string name,
-            string destination)
-        {
-            TextSpan span = syntax.Span;
-            DiagnosticKey key = new(
-                descriptor.Id,
-                syntax.SyntaxTree,
-                span.Start,
-                span.Length);
-            if (_reported.Add(key))
-            {
-                _report(Diagnostic.Create(
-                    descriptor,
-                    syntax.GetLocation(),
-                    name,
-                    destination));
-            }
-        }
-    }
-
-    private readonly struct DiagnosticKey : IEquatable<DiagnosticKey>
-    {
-        internal DiagnosticKey(
-            string id,
-            SyntaxTree tree,
-            int start,
-            int length)
-        {
-            Id = id;
-            Tree = tree;
-            Start = start;
-            Length = length;
-        }
-
-        private string Id { get; }
-
-        private SyntaxTree Tree { get; }
-
-        private int Start { get; }
-
-        private int Length { get; }
-
-        public bool Equals(DiagnosticKey other) => string.Equals(Id, other.Id, StringComparison.Ordinal) && ReferenceEquals(Tree, other.Tree)
-            && Start == other.Start
-            && Length == other.Length;
-
-        public override bool Equals(object? obj) =>
-            obj is DiagnosticKey other && Equals(other);
-
-        public override int GetHashCode()
-        {
-            unchecked
-            {
-                int hash = StringComparer.Ordinal.GetHashCode(Id);
-                hash = (hash * 397) ^ Tree.GetHashCode();
-                hash = (hash * 397) ^ Start;
-                return (hash * 397) ^ Length;
-            }
+                    SymbolTable.IsBorrow);
         }
     }
 }

@@ -136,8 +136,8 @@ public sealed class NativeMappedFileTests : IDisposable
     [Fact]
     public void DisposedFileRejectsItsViewsAndNewViews()
     {
-        NativeMappedFile file = NativeMappedFile.OpenRead(Fixture());
-        MappedView<Tick> view = file.View<Tick>();
+        using NativeMappedFile file = NativeMappedFile.OpenRead(Fixture());
+        using MappedView<Tick> view = file.View<Tick>();
         file.Dispose();
         file.Dispose();
         Assert.True(file.IsDisposed);
