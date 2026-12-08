@@ -45,6 +45,11 @@ internal static class Program
             return MappedFileBenchmark.Run(args);
         }
 
+        if (args.Length != 0 && string.Equals(args[0], "--pool-redesign-bench", StringComparison.Ordinal))
+        {
+            return PoolRedesignBenchmark.Run(args);
+        }
+
         if (args is ["--stress-pool", string poolThreads, string poolSeconds, string poolScenario])
         {
             return PoolStress.Run(int.Parse(poolThreads, CultureInfo.InvariantCulture), int.Parse(poolSeconds, CultureInfo.InvariantCulture), poolScenario);

@@ -16,8 +16,20 @@ internal static class NativeTestFieldAccessors
         [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_control")]
         internal static extern ref readonly NativeTransferControl<T>? TransferControl(ref NativeTransfer<T> transfer);
 
-        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_slabs")]
-        internal static extern ref NativePool<T>.Slab[] PoolSlabs(NativePool<T> pool);
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_pointer")]
+        internal static extern ref readonly nint PooledPointer(ref Pooled<T> lease);
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_gen")]
+        internal static extern ref readonly uint PooledGen(ref Pooled<T> lease);
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_genFloor")]
+        internal static extern ref uint PoolGenFloor(NativePool<T> pool);
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_standalone")]
+        internal static extern ref NativePool<T>.StandaloneSlot[]? PoolStandalone(NativePool<T> pool);
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_standaloneCount")]
+        internal static extern ref int PoolStandaloneCount(NativePool<T> pool);
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_control")]
@@ -57,15 +69,58 @@ internal static class NativeTestFieldAccessors
         where T : unmanaged =>
         reservation.Control;
 
-    internal static NativePool<T>.Slab SlabForTest<T>(this NativePool<T> pool, int index)
+    internal static nint PointerForTest<T>(this scoped ref readonly Pooled<T> lease)
         where T : unmanaged =>
-        Generic<T>.PoolSlabs(pool)[index];
+        Generic<T>.PooledPointer(ref Unsafe.AsRef(in lease));
+
+    internal static uint GenForTest<T>(this scoped ref readonly Pooled<T> lease)
+        where T : unmanaged =>
+        Generic<T>.PooledGen(ref Unsafe.AsRef(in lease));
+
+    internal static nint FirstSegmentPointerForTest<T>(this NativePool<T> pool)
+        where T : unmanaged =>
+        pool.FirstSegmentPointerForTest();
+
+    internal static void SetGenFloorForTest<T>(this NativePool<T> pool, uint value)
+        where T : unmanaged
+    {
+        uint floor = (value & NativePool<T>.GenMask) & ~NativePool<T>.LeasedBit;
+        ref uint genFloor = ref Generic<T>.PoolGenFloor(pool);
+        if (floor > genFloor)
+        {
+            genFloor = floor;
+        }
+
+        NativePool<T>.StandaloneSlot[]? table = Generic<T>.PoolStandalone(pool);
+        if (table is not null)
+        {
+            int count = Generic<T>.PoolStandaloneCount(pool);
+            foreach (ref NativePool<T>.StandaloneSlot s in table.AsSpan(0, count))
+            {
+                if (!s.Retired
+                    && (s.Gen & (NativePool<T>.LeasedBit | NativePool<T>.BorrowBit)) == 0
+                    && (s.Gen & NativePool<T>.GenMask) < floor)
+                {
+                    s.Gen = floor | NativePool<T>.StandaloneBit;
+                }
+            }
+        }
+    }
+
+    internal static uint FirstStandaloneRawGenForTest<T>(this NativePool<T> pool)
+        where T : unmanaged
+    {
+        NativePool<T>.StandaloneSlot[]? table = Generic<T>.PoolStandalone(pool);
+        return table is not null && Generic<T>.PoolStandaloneCount(pool) > 0
+            ? table[0].Gen & NativePool<T>.GenMask
+            : 0u;
+    }
 
     internal static (int Slabs, int AvailableSlabs, int Bumps, int OwnerSegments) CurrentBankCapacitiesForTest<T>(this NativePool<T> pool)
         where T : unmanaged
     {
-        int length = Generic<T>.PoolSlabs(pool).Length;
-        return (length, length, 0, 0);
+        int slots = pool.TotalSlotCapacityForTest();
+        return (slots, slots, 0, 0);
     }
 
     internal static int CurrentAllocationRecordCountForTest<T>(this NativePreparedPool<T> pool)

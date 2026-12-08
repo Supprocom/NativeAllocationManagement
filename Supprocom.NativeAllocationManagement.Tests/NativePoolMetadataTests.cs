@@ -30,7 +30,7 @@ public sealed class NativePoolMetadataTests
         using (Pooled<int> first = pool.Rent(8, 7)) { }
         Assert.Equal((nuint)0, pool.TrimRetainedMemory(0));
         Assert.Equal(0, HeadCount(pool));
-        Assert.Equal(NativeAlignedAllocation.GetBackingByteLength(32), pool.TrimRetainedMemory());
+        Assert.Equal((nuint)ChunkBytes, pool.TrimRetainedMemory());
         using (Pooled<int> second = pool.Rent(8, 11))
         {
             Assert.Equal(11, second.Read(static view => view[7]));
@@ -47,7 +47,7 @@ public sealed class NativePoolMetadataTests
         {
             Assert.Equal(0, HeadCount(pool));
             using Pooled<int> second = pool.Rent(8, 11);
-            Assert.Equal(32, HeadCount(pool));
+            Assert.Equal(0, HeadCount(pool));
             Assert.Equal(7, first.Read(static view => view[3]));
             Assert.Equal(11, second.Read(static view => view[7]));
         }
@@ -94,7 +94,7 @@ public sealed class NativePoolMetadataTests
     public void TypedAndRawReservationsKeepTheExistingCapacitySelection()
     {
         using NativePool<int> pool = new(4, 24, NativeMemoryReturn.Free);
-        Assert.Equal(32, HeadCount(pool));
+        Assert.Equal(0, HeadCount(pool));
         using Pooled<int> typed = pool.Rent(4, 7);
         using Pooled<int> raw = pool.Rent(5, 11);
         Assert.Equal(4, typed.Capacity);
@@ -109,17 +109,20 @@ public sealed class NativePoolMetadataTests
         using Pooled<int> empty = pool.Rent(0, 7);
         Assert.Equal(0, HeadCount(pool));
         using Pooled<int> backed = pool.Rent(1, 11);
-        Assert.Equal(32, HeadCount(pool));
+        Assert.Equal(0, HeadCount(pool));
         Assert.Equal(2, pool.CurrentAllocationRecordCountForTest);
         Assert.Equal(1, pool.GetStatistics().FreshSegmentAllocationCount);
         Assert.Equal(0, empty.Length);
         Assert.Equal(11, backed.Read(static view => view[0]));
     }
 
+    private const int ChunkBytes = NativePool<int>.ChunkBytes;
+
+    // Free-list heads live inline in NativeBlockHeads; no managed _freeHeads array is ever allocated.
     private static int HeadCount(NativePool<int> pool)
     {
+        GC.KeepAlive(pool);
         FieldInfo? field = typeof(NativePool<int>).GetField("_freeHeads", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(field);
-        return Assert.IsType<int[]>(field.GetValue(pool)).Length;
+        return field is null ? 0 : Assert.IsType<int[]>(field.GetValue(pool)).Length;
     }
 }

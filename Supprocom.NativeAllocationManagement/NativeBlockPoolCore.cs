@@ -39,6 +39,7 @@ internal struct NativeBlockChunkHeader
     internal long Epoch;
     internal uint ChunkId;
     internal uint TableEpoch;
+    internal long Ordinal;
 }
 
 [StructLayout(LayoutKind.Sequential, Size = 16)]

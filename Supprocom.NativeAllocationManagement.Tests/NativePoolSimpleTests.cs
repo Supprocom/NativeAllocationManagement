@@ -135,22 +135,29 @@ public sealed class NativePoolSimpleTests
         using NativePool<int> pool = new(
             preLease: 1,
             returnMemoryOnDispose: NativeMemoryReturn.Free);
-        FieldInfo tokenField = typeof(NativePool<int>).GetField(
-            "_leaseTokenCounter",
-            BindingFlags.Instance | BindingFlags.NonPublic)!;
-        tokenField.SetValue(pool, long.MaxValue - 1);
+        pool.SetGenFloorForTest(NativePool<int>.RetireGen - 2);
 
         Pooled<int> finalLease = pool.Rent(
             1,
             static writer => writer.Write(1));
+        bool moveRefused = false;
+        try
+        {
+            _ = Pooled<int>.Move(ref finalLease);
+        }
+        catch (InvalidOperationException)
+        {
+            moveRefused = true;
+        }
+
+        Assert.True(moveRefused);
         finalLease.Dispose();
 
-        Assert.Throws<InvalidOperationException>(() => pool.Rent(
-            1,
-            static writer => writer.Write(2)));
         NativeOwnerStatistics statistics = pool.GetStatistics();
         Assert.Equal(0, statistics.RequestedBytes);
-        Assert.Equal(1, statistics.AvailableSegmentCount);
+        Assert.Equal(0, statistics.AvailableSegmentCount);
+        using Pooled<int> fresh = pool.Rent(1, static writer => writer.Write(2));
+        Assert.Equal(2, fresh.Read(static view => view[0]));
     }
 
     [Fact]
@@ -717,10 +724,10 @@ public sealed class NativePoolSimpleTests
         string rent = GetSourceRange(
             source,
             "public Pooled<T> Rent(",
-            "internal IntPtr EnterBorrow(");
+            "internal nint EnterBorrow(");
         string access = GetSourceRange(
             source,
-            "internal IntPtr EnterBorrow(",
+            "internal nint EnterBorrow(",
             "internal void ExitBorrow(");
         string returned = GetSourceRange(
             source,

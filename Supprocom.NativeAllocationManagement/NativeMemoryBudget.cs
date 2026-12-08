@@ -133,12 +133,14 @@ public sealed partial class NativeMemoryBudget
         nuint minimumByteLength,
         out nuint admittedByteLength,
         out long availableBytes,
-        long ownerId = 0)
+        long ownerId = 0,
+        nuint fallbackByteLength = 0)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(minimumByteLength, preferredByteLength);
 
         long preferredBytes = checked((long)preferredByteLength);
         long minimumBytes = checked((long)minimumByteLength);
+        long fallbackBytes = fallbackByteLength == 0 ? minimumBytes : checked((long)fallbackByteLength);
         // Before refusing, take back once what disposed owners kept for reuse
         // charged to this budget, on every thread: a developer expects room
         // made by disposal to be there for the next allocation.
@@ -148,7 +150,11 @@ public sealed partial class NativeMemoryBudget
             lock (_gate)
             {
                 availableBytes = CapacityBytes - _committedBytes - _reservedBytes;
-                long bytes = preferredBytes <= availableBytes ? preferredBytes : minimumBytes;
+                long bytes = preferredBytes <= availableBytes
+                    ? preferredBytes
+                    : fallbackBytes <= availableBytes
+                        ? fallbackBytes
+                        : minimumBytes;
                 if (bytes <= availableBytes)
                 {
                     _reservedBytes += bytes;

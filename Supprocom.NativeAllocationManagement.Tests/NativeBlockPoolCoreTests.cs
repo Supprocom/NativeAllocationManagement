@@ -1,3 +1,4 @@
+#pragma warning disable CA1303, CA5394, HLQ012, HLQ013 // Deterministic seeded stress test, plain loops, and summary output.
 using System.Runtime.InteropServices;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
@@ -5,7 +6,7 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 public sealed unsafe class NativeBlockPoolCoreTests
 {
     // Short by default; NAM_POOL_STRESS=20 gives the multi-million-step runs.
-    private static readonly int Scale = int.TryParse(Environment.GetEnvironmentVariable("NAM_POOL_STRESS"), out int v) && v > 0 ? v : 1;
+    private static readonly int Scale = int.TryParse(Environment.GetEnvironmentVariable("NAM_POOL_STRESS"), System.Globalization.CultureInfo.InvariantCulture, out int v) && v > 0 ? v : 1;
 
     private sealed class Entry
     {
@@ -289,9 +290,10 @@ public sealed unsafe class NativeBlockPoolCoreTests
         NativeBlockPoolCore pool = new() { InitialGenForTest = 0xFFFFFFFAu };
         Random rng = new(seed);
         List<Entry> live = [];
-        long maxFirst = 0;
-        long maxSecond = 0;
+        long maxRetained = 0;
         int maxChunksOfClass = 0;
+        Span<int> liveByClass = stackalloc int[32];
+        Span<int> peakLiveByClass = stackalloc int[32];
         int steps = 30_000 * Scale;
         try
         {
@@ -304,6 +306,12 @@ public sealed unsafe class NativeBlockPoolCoreTests
                     Entry e = new() { Lease = lease, Seed = (byte)rng.Next(256) };
                     Fill(lease, e.Seed);
                     live.Add(e);
+                    int cls = NativeBlockPoolCore.ClassOf(bytes);
+                    int curLive = ++liveByClass[cls];
+                    if (curLive > peakLiveByClass[cls])
+                    {
+                        peakLiveByClass[cls] = curLive;
+                    }
                 }
                 else
                 {
@@ -313,30 +321,34 @@ public sealed unsafe class NativeBlockPoolCoreTests
                     live.RemoveAt(live.Count - 1);
                     Verify(e.Lease, e.Seed);
                     pool.Return(e.Lease);
+                    liveByClass[NativeBlockPoolCore.ClassOf(e.Lease.Bytes)]--;
                 }
 
                 long retained = pool.AllocatedBytes;
-                if (step < steps / 2)
-                {
-                    maxFirst = Math.Max(maxFirst, retained);
-                }
-                else
-                {
-                    maxSecond = Math.Max(maxSecond, retained);
-                }
+                maxRetained = Math.Max(maxRetained, retained);
 
                 if (step % 5_000 == 0)
                 {
                     Assert.Equal(baseline + retained, NativeMemoryAccounting.Snapshot().OutstandingNativeBytes);
+                    long largeBytesBound = 0;
+                    for (int c = NativeBlockPoolCore.LargeClass; c < 32; c++)
+                    {
+                        largeBytesBound += (long)peakLiveByClass[c] * ((1L << c) + 64);
+                    }
+
+                    long actualLargeBytes = retained - (long)pool.ChunkCount * NativeBlockPoolCore.ChunkBytes;
+                    Assert.True(actualLargeBytes <= largeBytesBound, $"large {actualLargeBytes} > bound {largeBytesBound}");
                     for (int c = 6; c <= 14; c++)
                     {
-                        maxChunksOfClass = Math.Max(maxChunksOfClass, pool.ChunksOfClass(c));
+                        int perChunk = Math.Max(1, (NativeBlockPoolCore.ChunkBytes - 128) >> c);
+                        int maxExpectedChunks = ((peakLiveByClass[c] + perChunk - 1) / perChunk) * 2 + 2;
+                        int actualChunks = pool.ChunksOfClass(c);
+                        Assert.True(actualChunks <= maxExpectedChunks, $"class {c}: chunks {actualChunks} > bound {maxExpectedChunks}");
+                        maxChunksOfClass = Math.Max(maxChunksOfClass, actualChunks);
                     }
                 }
             }
 
-            // Flat: the second half never needs more than the first half did (plus two chunks per class).
-            Assert.True(maxSecond <= maxFirst + 2L * 9 * 65536, $"first {maxFirst}, second {maxSecond}");
             long liveBytes = live.Sum(x => (long)BlockCost(x.Lease.Bytes));
             Assert.True(pool.ChunkFrees > 1 && pool.LargeFrees > 1, $"chunk frees {pool.ChunkFrees}, large frees {pool.LargeFrees}");
             foreach (Entry e in live)
@@ -346,7 +358,7 @@ public sealed unsafe class NativeBlockPoolCoreTests
 
             Assert.Equal(0, pool.LiveBlocks());
             Assert.True(liveBytes >= 0);
-            Console.WriteLine($"retire stress seed {seed}: max retained {Math.Max(maxFirst, maxSecond)} B, max chunks per class {maxChunksOfClass}, chunk frees {pool.ChunkFrees}, large frees {pool.LargeFrees}");
+            Console.WriteLine($"retire stress seed {seed}: max retained {maxRetained} B, max chunks per class {maxChunksOfClass}, chunk frees {pool.ChunkFrees}, large frees {pool.LargeFrees}");
         }
         finally
         {

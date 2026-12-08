@@ -59,10 +59,8 @@ public sealed class NativePooledMoveTests
     public void IdentityExhaustionLeavesTheOriginalLeaseUsableAndReturnable()
     {
         using NativePool<int> pool = CreatePool(budget: null);
+        pool.SetGenFloorForTest(NativePool<int>.RetireGen - 2);
         Pooled<int> source = pool.Rent(2, static writer => writer.Fill(42));
-        NativePool<int> kernel = pool;
-        typeof(NativePool<int>).GetField("_leaseTokenCounter",
-            BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(kernel, long.MaxValue);
         try
         {
             _ = Pooled<int>.Move(ref source);

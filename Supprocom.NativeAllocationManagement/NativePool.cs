@@ -28,6 +28,23 @@ public sealed partial class NativePool<T> : IDisposable
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "Like ArrayPool<T>.Shared, the per-thread instance is selected by the element type.")]
     public static NativePool<T> Shared => t_shared ?? CreateShared();
 
+    /// <summary>[wording: RentShared]</summary>
+    /// <param name="length">[wording: length]</param>
+    /// <param name="value">[wording: value]</param>
+    /// <returns>[wording: rented lease]</returns>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "Like ArrayPool<T>.Shared, the per-thread instance is selected by the element type.")]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Pooled<T> RentShared(int length, T value) =>
+        Shared.RentTrusted(length, value);
+
+    /// <summary>[wording: RentSharedUninitialized]</summary>
+    /// <param name="length">[wording: length]</param>
+    /// <returns>[wording: rented lease]</returns>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "Like ArrayPool<T>.Shared, the per-thread instance is selected by the element type.")]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Pooled<T> RentSharedUninitialized(int length) =>
+        Shared.RentUninitializedTrusted(length);
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static NativePool<T> CreateShared()
     {
@@ -45,14 +62,7 @@ public sealed partial class NativePool<T> : IDisposable
 
     internal NativeOwnerLifecycle CurrentLifecycle => _lifecycle;
 
-    internal int CurrentAllocationRecordCountForTest
-    {
-        get
-        {
-            SettleDeferredReturn();
-            return _liveLeaseCount;
-        }
-    }
+    internal int CurrentAllocationRecordCountForTest => _liveLeaseCount;
 
     internal long[] CurrentSegmentOrdinalsForTest => GetSegmentOrdinals();
 

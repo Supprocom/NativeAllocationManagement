@@ -1,5 +1,5 @@
-using System.Numerics;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -8,75 +8,100 @@ namespace Supprocom.NativeAllocationManagement;
 public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, INativeKeptKernel
     where T : unmanaged
 {
-    private const int SizeClassCount = 32;
+    internal const int ChunkBytes = NativeBlockPoolCore.ChunkBytes;
+    private const nuint ChunkMask = NativeBlockPoolCore.ChunkMask;
+    private const int MaxChunkBlockBytes = NativeBlockPoolCore.MaxChunkBlockBytes;
+    private const int HeaderBytes = 64;
     private const nuint SlabAlignment = 64;
     private const string OwnerKind = "NativePool";
+
+    internal const uint LeasedBit = 0x0000_0001u;
+    internal const uint StandaloneBit = 0x4000_0000u;
+    internal const uint BorrowBit = 0x8000_0000u;
+    internal const uint GenMask = 0x3FFF_FFFFu;
+    internal const uint RetireGen = 0x3FFF_FFFEu;
+
+    private const int GateNonActive = 1;
+    private const int GateFreedChunk = 2;
+
+    private const int PageShift = 8;
+    private const uint PageMask = (1u << PageShift) - 1;
+    private const int PageCount = 1024;
+    private const uint NoEntry = uint.MaxValue;
+    private const long ReuseLimitBytes = 1024 * 1024;
+
+    private static readonly int s_chunkClassCount = ComputeChunkClassCount();
+    private static readonly int s_reuseSlot = NativeThreadState.AllocateTypedSlot();
+
+    private static int ComputeChunkClassCount()
+    {
+        int elemSize = Unsafe.SizeOf<T>();
+        if (elemSize <= 0 || elemSize > MaxChunkBlockBytes)
+        {
+            return 0;
+        }
+
+        return BitOperations.Log2((uint)(MaxChunkBlockBytes / elemSize)) + 1;
+    }
 
     private readonly NativeMemoryReturn _returnMemoryOnDispose;
     private NativeMemoryBudget? _budget;
     private NativeOwnerThread _owner;
-    // A thread's shared pool proves ownership by sitting in that thread's
-    // slot, which the Shared getter has just read: no second thread-static
-    // lookup on its rents.
     private bool _isShared;
-    private int[] _freeHeads = [];
-    // Every constructor path assigns the slab table, the adopting ones
-    // included: an empty-array initializer would only add a write barrier
-    // to each pool made per scope.
-    private Slab[] _slabs = null!;
-    private uint _nonEmptyFreeClasses;
     private NativeOwnerLifecycle _lifecycle;
-    private int _slabCount;
-    private int _unusedHead = -1;
-    private int _returnedSlabIndex = -1;
-    // The lengths the slab returned last serves, those of its size class it
-    // holds: from _returnedLow, _returnedSpan of them, and none when the span
-    // is zero. One unsigned compare tests a length.
-    private int _returnedLow;
-    private int _returnedSpan;
-    private int _liveLeaseCount;
+    private int _fastGate;
     private int _retirementState;
-    // A returned lease still counted in _liveLeaseCount and _requestedBytes:
-    // its payload bytes plus one, and zero when there is none. The next rent
-    // takes its place in the totals (AccountRent); whatever reads them settles
-    // it first (SettleDeferredReturn).
-    private long _deferredReturn;
-    private long _leaseTokenCounter;
+    private int _liveLeaseCount;
+    private int _activeBorrowCount;
+    private int _initializingCount;
     private long _requestedBytes;
     private long _retainedBytes;
+    private long _peakRetainedBytes;
     private long _trimmedBytes;
     private long _trimCallCount;
     private long _freshSegmentAllocationCount;
     private long _nextAllocationOrdinal;
-    private long _peakRetainedBytes;
     private bool _historyOverflowed;
     private int _retainEpoch;
 
-    // One disposed default-policy pool per thread and element type keeps its
-    // slabs for the next pool the thread creates, as regions and arenas do:
-    // a pool made for one scope then allocates no native memory, and the
-    // disposed one needs no finalization. Stale leases of the disposed pool
-    // still name it and fail its validation.
-    private const long ReuseLimitBytes = 1024 * 1024;
+    // Intrusive per-element-class free lists inline in the pool object (0..14).
+    private NativeBlockHeads _heads;
+    private nint _chunks;
+    private int _chunkCount;
+    private uint _genFloor;
 
-    // The thread's reuse slot for this element type lives in its
-    // NativeThreadState, which construction and disposal read anyway: a
-    // generic thread-static field was one more thread-local lookup each.
-    private static readonly int s_reuseSlot = NativeThreadState.AllocateTypedSlot();
+    // Table-first chunk directory for safe resolution (used by NativeRef<T> and diagnostics).
+    private nint* _chunkDirectory;
+    private uint _entryCount;
+    private uint _entryFree = NoEntry;
+    private uint _epochFloor;
+
+    // Cold standalone slots: 0-length leases, preLease/preAllocateBytes reservations,
+    // tight-budget (< 64 KiB) fallbacks, and large (> 16 KiB) allocations.
+    private StandaloneSlot[]? _standalone;
+    private int _standaloneCount;
+    private Dictionary<nint, int>? _nestedBorrows;
+
+    private NativeFinalizationGuard? _guard;
+
+    internal struct StandaloneSlot
+    {
+        internal nint Pointer;
+        internal nuint AllocationBytes;
+        internal int ElementCapacity;
+        internal uint Gen;
+        internal int ExtraBorrows;
+        internal long MetricsEpoch;
+        internal long Ordinal;
+        internal bool IsReservation;
+        internal bool Retired;
+    }
 
     private sealed class ReusablePools : INativeThreadStorage, INativeKeptBudgetStorage
     {
         internal NativePool<T>? Slot;
-
-        // More disposed pools behind the slot, for nested scopes.
         internal NativeReuseStack<NativePool<T>>? More;
-
-        // The thread's shared pool, kept here too for the release below.
         internal NativePool<T>? Shared;
-
-        // One disposed budgeted pool, kept for the thread's next pool with the
-        // same budget. Other threads take it too, with an atomic exchange,
-        // when that budget refuses an admission.
         internal NativePool<T>? Budgeted;
 
         public void ReleaseKeptFor(NativeMemoryBudget budget) => NativeKeptStorage.Release(ref Budgeted, budget);
@@ -87,13 +112,12 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             Slot = null;
             while (pool is not null)
             {
-                pool.ReleaseKeptSlabs();
+                pool.ReleaseKeptStorage();
                 pool = More?.Pop();
             }
 
             NativeKeptStorage.Release(ref Budgeted, budget: null);
 
-            // A retired shared pool is its coordinator's to release.
             NativePool<T>? shared = Shared;
             Shared = null;
             if (shared is not null
@@ -101,19 +125,17 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
                 && Interlocked.CompareExchange(ref shared._retirementState, 2, 0) == 0)
             {
                 shared._lifecycle = NativeOwnerLifecycle.Disposed;
-                shared.ReleaseKeptSlabs();
+                shared._fastGate |= GateNonActive;
+                shared.ReleaseKeptStorage();
             }
         }
     }
 
-    // Slabs no lease can reach any more (their thread ended, or the pool was
-    // kept for reuse): large unbudgeted slabs go to NativeLargeBlocks, the
-    // rest to native memory, releasing their budget charges.
-    private void ReleaseKeptSlabs()
+    private void ReleaseKeptStorage()
     {
         if (_budget?.TraceEnabled != true)
         {
-            KeepLargeSlabs();
+            KeepLargeStandaloneBlocks();
         }
 
         FreeAll();
@@ -123,9 +145,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     bool INativeKeptKernel.IsKeptFor(NativeMemoryBudget? budget) => budget is null || _budget == budget;
 
-    void INativeKeptKernel.ReleaseKept() => ReleaseKeptSlabs();
+    void INativeKeptKernel.ReleaseKept() => ReleaseKeptStorage();
 
-    // Registers a new shared pool for its thread's release.
     internal static void RegisterShared(NativePool<T> pool)
     {
         NativeThreadState thread = NativeThreadState.Current;
@@ -139,16 +160,16 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         NativeMemoryBudget? budget,
         bool requireBudget)
     {
-        if (requireBudget) ArgumentNullException.ThrowIfNull(budget);
+        if (requireBudget)
+        {
+            ArgumentNullException.ThrowIfNull(budget);
+        }
+
         NativeMemoryReturnValidation.Validate(returnMemoryOnDispose, nameof(returnMemoryOnDispose));
-        // Growable pools need hot-history records only for actual clear/copy work.
-        // Fixed-shape prepared pools still acquire them during preparation.
         NativeThreadState thread = NativeThreadState.Current;
         Id = NativeOwnerIdentity.Next(thread);
         ArgumentOutOfRangeException.ThrowIfNegative(preLease);
         _returnMemoryOnDispose = returnMemoryOnDispose;
-        // A null budget is the field's default; storing it would still cost
-        // a write barrier.
         if (budget is not null)
         {
             _budget = budget;
@@ -160,15 +181,12 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             && preLease == 0
             && preAllocateBytes == 0
             && (budget is null
-                ? TryAdoptRetainedSlabs(thread)
-                : TryAdoptKeptBudgetedSlabs(thread, budget)))
+                ? TryAdoptRetainedStorage(thread)
+                : TryAdoptKeptBudgetedStorage(thread, budget)))
         {
             return;
         }
 
-        // The guard's finalizer sees a slab table, as an adopting pool's does.
-        _slabs = new Slab[4];
-        // Before any native storage: the guard is this pool's finalizer.
         _guard = NativeFinalizationGuard.Rent(thread, this);
 
         try
@@ -176,22 +194,15 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             if (preLease != 0)
             {
                 nuint bytes = CalculateByteLength(preLease);
-                int index = AddSlab(preLease, bytes, "typed reservation");
-                CacheReturnedSlab(index);
+                _ = AddStandaloneBlock(preLease, bytes, "typed reservation", allowBudgetFallback: false, minCapacity: preLease, minBytes: bytes, isReservation: true);
             }
 
             if (preAllocateBytes != 0)
             {
                 nuint elementSize = (nuint)Unsafe.SizeOf<T>();
                 nuint elements = preAllocateBytes / elementSize;
-                int capacity = elements > int.MaxValue
-                    ? int.MaxValue
-                    : (int)elements;
-                int index = AddSlab(
-                    capacity,
-                    preAllocateBytes,
-                    "raw reservation");
-                CacheReturnedSlab(index);
+                int capacity = elements > int.MaxValue ? int.MaxValue : (int)elements;
+                _ = AddStandaloneBlock(capacity, preAllocateBytes, "raw reservation", allowBudgetFallback: false, minCapacity: capacity, minBytes: preAllocateBytes, isReservation: true);
             }
         }
         catch
@@ -201,31 +212,24 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
     }
 
-    internal int CurrentGenerationActiveOperationsForTest
+    internal int CurrentGenerationActiveOperationsForTest => _activeBorrowCount;
+
+    internal int CurrentInitializationCountForTest => _initializingCount;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int ElementClass(int length) =>
+        32 - BitOperations.LeadingZeroCount((uint)(length - 1));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int ByteShiftForClass(int elementClass)
     {
-        get
-        {
-            int count = 0;
-            foreach (ref readonly Slab slab in _slabs.AsSpan(0, _slabCount))
-            {
-                count = checked(count + slab.BorrowCount + (slab.State is SlabState.Initializing or SlabState.Processing ? 1 : 0));
-            }
-            return count;
-        }
+        int bytes = Unsafe.SizeOf<T>() << elementClass;
+        return 32 - BitOperations.LeadingZeroCount(((uint)bytes - 1) | 63u);
     }
 
-    internal int CurrentInitializationCountForTest
-    {
-        get
-        {
-            int count = 0;
-            foreach (ref readonly Slab slab in _slabs.AsSpan(0, _slabCount))
-            {
-                count += slab.State == SlabState.Initializing ? 1 : 0;
-            }
-            return count;
-        }
-    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref nint Head(int elementClass) =>
+        ref Unsafe.Add(ref Unsafe.As<NativeBlockHeads, nint>(ref _heads), elementClass);
 
     /// <summary>Initializes and publishes one pooled slab lease.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -235,12 +239,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     {
         ArgumentNullException.ThrowIfNull(initializer);
         ArgumentOutOfRangeException.ThrowIfNegative(length);
-        ValidateOwner(nameof(NativePool<T>.Rent));
-        long token = TakeLeaseToken();
-
-        int slabIndex = TakeOrAddSlab(length);
-        Slab slab = InitializeSlab(slabIndex, token, length, initializer);
-        return new Pooled<T>(this, slab, token, length, slab.Capacity);
+        ValidateOwner(nameof(Rent));
+        return RentInitializedCore(length, initializer);
     }
 
     /// <summary>Fills and publishes one pooled slab without an initializer callback.</summary>
@@ -250,20 +250,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Pooled<T> Rent(int length, T value)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
         ValidateOwner(nameof(Rent));
-        long token = TakeLeaseToken();
-        // Take the index first: growth can replace the slot table.
-        int slabIndex = TakeOrAddSlab(length);
-        Slab slab = _slabs[slabIndex];
-        // Admission proves the whole range fits. This unmanaged fill cannot
-        // invoke user code, so no callback writer or initializing frame is
-        // needed. Publish authority only after every element has been written.
-        new Span<T>((void*)slab.Pointer, length).Fill(value);
-        slab.Token = token;
-        slab.State = SlabState.Leased;
-        AccountRent(length);
-        return new Pooled<T>(this, slab, token, length, slab.Capacity);
+        return RentTrusted(length, value);
     }
 
     /// <summary>Rents one slab without writing its elements.</summary>
@@ -276,15 +264,261 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Pooled<T> RentUninitialized(int length)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
         ValidateOwner(nameof(RentUninitialized));
-        long token = TakeLeaseToken();
-        int slabIndex = TakeOrAddSlab(length);
-        Slab slab = _slabs[slabIndex];
-        slab.Token = token;
-        slab.State = SlabState.Leased;
-        AccountRent(length);
-        return new Pooled<T>(this, slab, token, length, slab.Capacity);
+        return RentUninitializedTrusted(length);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Pooled<T> RentTrusted(int length, T value)
+    {
+        int ec = ElementClass(length);
+        if ((uint)ec < (uint)s_chunkClassCount)
+        {
+            ref nint head = ref Head(ec);
+            nint p = head;
+            if (p != 0)
+            {
+                head = *(nint*)p;
+                NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(p & ~(nint)ChunkMask);
+                uint* g = (uint*)(h + 1) + ((nuint)(p - (nint)h - h->FirstOffset) >> h->Shift);
+                uint gen = *g | LeasedBit;
+                *g = gen;
+                h->Live++;
+                _liveLeaseCount++;
+                _requestedBytes += (long)(uint)length * Unsafe.SizeOf<T>();
+                new Span<T>((void*)p, length).Fill(value);
+                return new Pooled<T>(this, p, gen, length);
+            }
+        }
+
+        return RentFilledSlow(length, value);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Pooled<T> RentUninitializedTrusted(int length)
+    {
+        int ec = ElementClass(length);
+        if ((uint)ec < (uint)s_chunkClassCount)
+        {
+            ref nint head = ref Head(ec);
+            nint p = head;
+            if (p != 0)
+            {
+                head = *(nint*)p;
+                NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(p & ~(nint)ChunkMask);
+                uint* g = (uint*)(h + 1) + ((nuint)(p - (nint)h - h->FirstOffset) >> h->Shift);
+                uint gen = *g | LeasedBit;
+                *g = gen;
+                h->Live++;
+                _liveLeaseCount++;
+                _requestedBytes += (long)(uint)length * Unsafe.SizeOf<T>();
+                return new Pooled<T>(this, p, gen, length);
+            }
+        }
+
+        return RentUninitializedSlow(length);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Pooled<T> RentFilledSlow(int length, T value)
+    {
+        Pooled<T> lease = RentUninitializedSlow(length);
+        if (length != 0)
+        {
+            lease.AsSpan().Fill(value);
+        }
+
+        return lease;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Pooled<T> RentUninitializedSlow(int length)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        if (length == 0)
+        {
+            int zeroIndex = TakeOrAddZeroLengthSlot();
+            ref StandaloneSlot zeroSlot = ref _standalone![zeroIndex];
+            uint zeroGen = (zeroSlot.Gen | LeasedBit) | StandaloneBit;
+            zeroSlot.Gen = zeroGen;
+            _liveLeaseCount++;
+            return new Pooled<T>(this, ZeroSlotPointer(zeroIndex), zeroGen, 0);
+        }
+
+        int standaloneIndex = TryTakeFreeStandalone(length);
+        if (standaloneIndex >= 0)
+        {
+            ref StandaloneSlot slot = ref _standalone![standaloneIndex];
+            uint gen = (slot.Gen | LeasedBit) | StandaloneBit;
+            slot.Gen = gen;
+            _liveLeaseCount++;
+            _requestedBytes += (long)CalculateByteLength(length);
+            return new Pooled<T>(this, slot.Pointer, gen, length);
+        }
+
+        int ec = ElementClass(length);
+        nuint preReservedBytes = 0;
+        if ((uint)ec < (uint)s_chunkClassCount && TryAllocateChunk(ec, length, "rent growth", out nint chunkBlock, out preReservedBytes))
+        {
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(chunkBlock & ~(nint)ChunkMask);
+            uint* g = (uint*)(h + 1) + ((nuint)(chunkBlock - (nint)h - h->FirstOffset) >> h->Shift);
+            uint gen = *g | LeasedBit;
+            *g = gen;
+            h->Live++;
+            _liveLeaseCount++;
+            _requestedBytes += (long)(uint)length * Unsafe.SizeOf<T>();
+            return new Pooled<T>(this, chunkBlock, gen, length);
+        }
+
+        int roundedCapacity = RoundCapacity(length);
+        nuint preferredBytes = CalculateByteLength(roundedCapacity);
+        nuint minBytes = CalculateByteLength(length);
+        int addedIndex = AddStandaloneBlock(roundedCapacity, preferredBytes, "rent growth", allowBudgetFallback: true, minCapacity: length, minBytes: minBytes, preReservedBackingBytes: preReservedBytes);
+        ref StandaloneSlot added = ref _standalone![addedIndex];
+        uint addedGen = (added.Gen | LeasedBit) | StandaloneBit;
+        added.Gen = addedGen;
+        _liveLeaseCount++;
+        _requestedBytes += (long)minBytes;
+        return new Pooled<T>(this, added.Pointer, addedGen, length);
+    }
+
+    private Pooled<T> RentInitializedCore(int length, NativeLeaseInitializer<T> initializer)
+    {
+        if (length == 0)
+        {
+            int zeroIndex = TakeOrAddZeroLengthSlot();
+            _liveLeaseCount++;
+            _initializingCount++;
+            _activeBorrowCount++;
+            _standalone![zeroIndex].Gen |= BorrowBit;
+            int zeroInitialized = 0;
+            try
+            {
+                NativeLeaseWriter<T> writer = new(0, 0, ref zeroInitialized);
+                initializer(writer);
+                _initializingCount--;
+                _activeBorrowCount--;
+                ref StandaloneSlot zeroSlot = ref _standalone![zeroIndex];
+                uint zeroGen = ((zeroSlot.Gen & ~BorrowBit) | LeasedBit) | StandaloneBit;
+                zeroSlot.Gen = zeroGen;
+                return new Pooled<T>(this, ZeroSlotPointer(zeroIndex), zeroGen, 0);
+            }
+            catch
+            {
+                _initializingCount--;
+                _activeBorrowCount--;
+                _liveLeaseCount--;
+                _standalone![zeroIndex].Gen &= ~BorrowBit;
+                throw;
+            }
+        }
+
+        int ec = ElementClass(length);
+        nint chunkPtr = 0;
+        if ((uint)ec < (uint)s_chunkClassCount)
+        {
+            ref nint head = ref Head(ec);
+            if (head != 0)
+            {
+                chunkPtr = head;
+                head = *(nint*)chunkPtr;
+            }
+        }
+
+        int standaloneIndex = -1;
+        if (chunkPtr == 0)
+        {
+            standaloneIndex = TryTakeFreeStandalone(length);
+            if (standaloneIndex < 0)
+            {
+                nuint preReservedBytes = 0;
+                if ((uint)ec < (uint)s_chunkClassCount && TryAllocateChunk(ec, length, "rent growth", out chunkPtr, out preReservedBytes))
+                {
+                    // chunkPtr was popped as the first block of the new chunk.
+                }
+                else
+                {
+                    int roundedCapacity = RoundCapacity(length);
+                    nuint preferredBytes = CalculateByteLength(roundedCapacity);
+                    nuint minBytes = CalculateByteLength(length);
+                    standaloneIndex = AddStandaloneBlock(roundedCapacity, preferredBytes, "rent growth", allowBudgetFallback: true, minCapacity: length, minBytes: minBytes, preReservedBackingBytes: preReservedBytes);
+                }
+            }
+        }
+
+        if (chunkPtr != 0)
+        {
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(chunkPtr & ~(nint)ChunkMask);
+            uint* g = (uint*)(h + 1) + ((nuint)(chunkPtr - (nint)h - h->FirstOffset) >> h->Shift);
+            h->Live++;
+            *g |= BorrowBit;
+            _liveLeaseCount++;
+            _initializingCount++;
+            _activeBorrowCount++;
+            int initializedLength = 0;
+            try
+            {
+                NativeLeaseWriter<T> writer = new(chunkPtr, length, ref initializedLength);
+                initializer(writer);
+                if (initializedLength != length)
+                {
+                    ThrowIncompleteInitialization(initializedLength, length);
+                }
+
+                _initializingCount--;
+                _activeBorrowCount--;
+                uint gen = (*g & ~BorrowBit) | LeasedBit;
+                *g = gen;
+                _requestedBytes += (long)CalculateByteLength(length);
+                return new Pooled<T>(this, chunkPtr, gen, length);
+            }
+            catch
+            {
+                _initializingCount--;
+                _activeBorrowCount--;
+                _liveLeaseCount--;
+                *g &= ~BorrowBit;
+                h->Live--;
+                ref nint head = ref Head(ec);
+                *(nint*)chunkPtr = head;
+                head = chunkPtr;
+                throw;
+            }
+        }
+        else
+        {
+            nint ptr = _standalone![standaloneIndex].Pointer;
+            _standalone[standaloneIndex].Gen |= BorrowBit;
+            _liveLeaseCount++;
+            _initializingCount++;
+            _activeBorrowCount++;
+            int initializedLength = 0;
+            try
+            {
+                NativeLeaseWriter<T> writer = new(ptr, length, ref initializedLength);
+                initializer(writer);
+                if (initializedLength != length)
+                {
+                    ThrowIncompleteInitialization(initializedLength, length);
+                }
+
+                _initializingCount--;
+                _activeBorrowCount--;
+                ref StandaloneSlot slot = ref _standalone![standaloneIndex];
+                uint gen = ((slot.Gen & ~BorrowBit) | LeasedBit) | StandaloneBit;
+                slot.Gen = gen;
+                _requestedBytes += (long)CalculateByteLength(length);
+                return new Pooled<T>(this, ptr, gen, length);
+            }
+            catch
+            {
+                _initializingCount--;
+                _activeBorrowCount--;
+                _liveLeaseCount--;
+                _standalone![standaloneIndex].Gen &= ~BorrowBit;
+                throw;
+            }
+        }
     }
 
     /// <summary>Fills a temporary rental, processes it, and returns it before this call completes.</summary>
@@ -305,31 +539,14 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         ArgumentNullException.ThrowIfNull(processor);
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         ValidateOwner(nameof(Process));
-        // Take the index first: growth can replace the slot table.
-        int slabIndex = TakeOrAddSlab(length);
-        Slab slab = _slabs[slabIndex];
-        Span<T> values = new((void*)slab.Pointer, length);
-        values.Fill(value);
-        // No public lease escapes this frame. A distinct state rejects every
-        // public token without creating lease authority or a borrow record.
-        slab.State = SlabState.Processing;
-        // A one-shot rental accounts directly, after settling a deferred
-        // return: deferring its own return measured slower here (Process
-        // with a processor struct, 14.6 -> 16.7 ns).
-        SettleDeferredReturn();
-        _liveLeaseCount++;
-        _requestedBytes += (long)CalculateByteLength(length);
+        EnterPrivateProcess(length, value, out nint chunkPtr, out int ec, out int standaloneIndex, out nint payloadPtr);
         try
         {
-            return processor(values, state);
+            return processor(new Span<T>((void*)payloadPtr, length), state);
         }
         finally
         {
-            // Only this frame owns the rental; a callback cannot return it.
-            slab.State = SlabState.Free;
-            _liveLeaseCount--;
-            _requestedBytes -= (long)CalculateByteLength(length);
-            CacheReturnedSlab(slab);
+            ExitPrivateProcess(length, chunkPtr, ec, standaloneIndex);
         }
     }
 
@@ -351,203 +568,1182 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     {
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         ValidateOwner(nameof(Process));
-        // Take the index first: growth can replace the slot table.
-        int slabIndex = TakeOrAddSlab(length);
-        Slab slab = _slabs[slabIndex];
-        Span<T> values = new((void*)slab.Pointer, length);
-        values.Fill(value);
-        slab.State = SlabState.Processing;
-        // A one-shot rental accounts directly, after settling a deferred
-        // return: deferring its own return measured slower here (Process
-        // with a processor struct, 14.6 -> 16.7 ns).
-        SettleDeferredReturn();
-        _liveLeaseCount++;
-        _requestedBytes += (long)CalculateByteLength(length);
+        EnterPrivateProcess(length, value, out nint chunkPtr, out int ec, out int standaloneIndex, out nint payloadPtr);
         try
         {
-            return TProcessor.Invoke(values, in state);
+            return TProcessor.Invoke(new Span<T>((void*)payloadPtr, length), in state);
         }
         finally
         {
-            slab.State = SlabState.Free;
-            _liveLeaseCount--;
-            _requestedBytes -= (long)CalculateByteLength(length);
-            CacheReturnedSlab(slab);
+            ExitPrivateProcess(length, chunkPtr, ec, standaloneIndex);
         }
     }
 
-    // Returns the slab, not the lease: the try/catch keeps this method out of
-    // line, and a lease would come back through memory.
-    private Slab InitializeSlab(int slabIndex, long token, int length,
-        NativeLeaseInitializer<T> initializer)
+    private void EnterPrivateProcess(
+        int length,
+        T value,
+        out nint chunkPtr,
+        out int ec,
+        out int standaloneIndex,
+        out nint payloadPtr)
     {
-        Slab slab = _slabs[slabIndex];
-        slab.State = SlabState.Initializing;
-        slab.Token = token;
-        // This lease takes a deferred return's place in the live count at
-        // once. The returned lease's bytes leave now, and this lease's join
-        // after initialization.
-        long deferred = _deferredReturn;
-        if (deferred != 0)
+        chunkPtr = 0;
+        standaloneIndex = -1;
+        ec = ElementClass(length);
+        if (length == 0)
         {
-            _deferredReturn = 0;
-            _requestedBytes -= deferred - 1;
+            standaloneIndex = TakeOrAddZeroLengthSlot();
+            _standalone![standaloneIndex].Gen |= BorrowBit;
+            payloadPtr = 0;
+            _liveLeaseCount++;
+            _activeBorrowCount++;
+            return;
+        }
+
+        if ((uint)ec < (uint)s_chunkClassCount)
+        {
+            ref nint head = ref Head(ec);
+            if (head != 0)
+            {
+                chunkPtr = head;
+                head = *(nint*)chunkPtr;
+            }
+        }
+
+        if (chunkPtr == 0)
+        {
+            standaloneIndex = TryTakeFreeStandalone(length);
+            if (standaloneIndex < 0)
+            {
+                nuint preReservedBytes = 0;
+                if ((uint)ec < (uint)s_chunkClassCount && TryAllocateChunk(ec, length, "rent growth", out chunkPtr, out preReservedBytes))
+                {
+                }
+                else
+                {
+                    int roundedCapacity = RoundCapacity(length);
+                    nuint preferredBytes = CalculateByteLength(roundedCapacity);
+                    nuint minBytes = CalculateByteLength(length);
+                    standaloneIndex = AddStandaloneBlock(roundedCapacity, preferredBytes, "rent growth", allowBudgetFallback: true, minCapacity: length, minBytes: minBytes, preReservedBackingBytes: preReservedBytes);
+                }
+            }
+        }
+
+        if (chunkPtr != 0)
+        {
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(chunkPtr & ~(nint)ChunkMask);
+            uint* g = (uint*)(h + 1) + ((nuint)(chunkPtr - (nint)h - h->FirstOffset) >> h->Shift);
+            h->Live++;
+            *g |= BorrowBit;
+            payloadPtr = chunkPtr;
         }
         else
         {
-            _liveLeaseCount++;
+            _standalone![standaloneIndex].Gen |= BorrowBit;
+            payloadPtr = _standalone[standaloneIndex].Pointer;
         }
 
-        int initializedLength = 0;
-        try
+        new Span<T>((void*)payloadPtr, length).Fill(value);
+        _liveLeaseCount++;
+        _activeBorrowCount++;
+        _requestedBytes += (long)CalculateByteLength(length);
+    }
+
+    private void ExitPrivateProcess(int length, nint chunkPtr, int ec, int standaloneIndex)
+    {
+        _liveLeaseCount--;
+        _activeBorrowCount--;
+        if (length != 0)
         {
-            NativeLeaseWriter<T> writer = new(
-                slab.Pointer,
-                length,
-                ref initializedLength);
-            initializer(writer);
-            if (initializedLength != length)
-            {
-                ThrowIncompleteInitialization(
-                    initializedLength,
-                    length);
-            }
-
-            // A return nested in the initializer may still be counted: settle it.
-            SettleDeferredReturn();
-            _requestedBytes += checked((long)CalculateByteLength(length));
-            // Nested rentals can grow the slot table, but this slab object stays put.
-            slab.State = SlabState.Leased;
-            return slab;
+            _requestedBytes -= (long)CalculateByteLength(length);
         }
-        catch
+
+        if (chunkPtr != 0)
         {
-            RollBackRent(slabIndex, length);
-            throw;
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(chunkPtr & ~(nint)ChunkMask);
+            uint* g = (uint*)(h + 1) + ((nuint)(chunkPtr - (nint)h - h->FirstOffset) >> h->Shift);
+            *g &= ~BorrowBit;
+            h->Live--;
+            ref nint head = ref Head(ec);
+            *(nint*)chunkPtr = head;
+            head = chunkPtr;
         }
-    }
-
-    internal IntPtr EnterBorrow(
-        Slab slab,
-        long token,
-        string operation)
-    {
-        ValidateLeaseOwner(operation);
-        ValidateLease(slab, token, operation);
-        // Pooled carries the immutable length supplied only after complete
-        // initialization. Process bounds a shorter prefix at its public boundary;
-        // ordinary bounded access needs no redundant physical-capacity comparison.
-        slab.BorrowCount++;
-        return slab.Pointer;
-    }
-
-    // Direct span access validates once and enters no borrow: the span has no
-    // ownership, and its scope is the lease's own lexical scope.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal IntPtr GetLeasePointer(Slab slab, long token, string operation)
-    {
-        ValidateLeaseOwner(operation);
-        ValidateLease(slab, token, operation);
-        IntPtr pointer = slab.Pointer;
-        GC.KeepAlive(this);
-        return pointer;
-    }
-
-    // Unmanaged bulk operations invoke no user code and cannot reenter this
-    // thread-confined owner. Validate authority without a callback borrow frame;
-    // keep the actual finalizable owner alive through the last native access.
-    internal void Clear(Slab slab, long token, int length)
-    {
-        ValidateLeaseOwner(nameof(Pooled<T>.Clear));
-        ValidateLease(slab, token, nameof(Pooled<T>.Clear));
-        NativeMemoryAccounting.ClearStorage(new Span<T>((void*)slab.Pointer, length));
-        GC.KeepAlive(this);
-    }
-
-    internal void CopyFrom(Slab slab, long token, scoped ReadOnlySpan<T> source)
-    {
-        ValidateLeaseOwner(nameof(Pooled<T>.CopyFrom));
-        ValidateLease(slab, token, nameof(Pooled<T>.CopyFrom));
-        NativeMemoryAccounting.CopyRange(source, new Span<T>((void*)slab.Pointer, source.Length));
-        GC.KeepAlive(this);
-    }
-
-    internal void CopyTo(Slab slab, long token, int length, scoped Span<T> destination)
-    {
-        ValidateLeaseOwner(nameof(Pooled<T>.CopyTo));
-        ValidateLease(slab, token, nameof(Pooled<T>.CopyTo));
-        NativeMemoryAccounting.CopyRange(new ReadOnlySpan<T>((void*)slab.Pointer, length), destination);
-        GC.KeepAlive(this);
+        else if (standaloneIndex >= 0 && _standalone is not null)
+        {
+            _standalone[standaloneIndex].Gen &= ~BorrowBit;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void ExitBorrow(Slab slab)
+    internal void Return(nint pointer, uint gen, int length)
     {
-        slab.BorrowCount--;
-        // Keep the finalizable owner, not just its metadata bank, alive through
-        // the borrow even when callers and their cleanup are inlined.
-        GC.KeepAlive(this);
-    }
-
-    internal long Move(Slab slab, long token)
-    {
-        ValidateLeaseOwner(nameof(Pooled<T>.Move));
-        ValidateLease(slab, token, nameof(Pooled<T>.Move));
-        if (slab.BorrowCount != 0)
+        if (_fastGate != 0 || (gen & StandaloneBit) != 0)
         {
-            ThrowActiveMove();
+            ReturnSlow(pointer, gen, length);
+            return;
         }
 
-        // Take a never-reused identity before changing either the slot or binding.
-        // Exhaustion therefore leaves the original lease able to return its slot.
-        long nextToken = TakeLeaseToken();
-        slab.Token = nextToken;
-        if (_budget is { TraceEnabled: true } budget)
+        NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask);
+        uint* g = (uint*)(h + 1) + ((nuint)(pointer - (nint)h - h->FirstOffset) >> h->Shift);
+        uint cur = *g;
+        if (((cur ^ gen) != 0) | (cur >= RetireGen - 1))
         {
-            budget.RecordOwnershipTransition(NativeMemoryTraceKind.Moved, Id,
-                nextToken, slab.AllocationBytes, slab.Ordinal);
+            ReturnChunkRare(pointer, gen, length, h, g);
+            return;
         }
-        return nextToken;
+
+        *g = cur + 1;
+        h->Live--;
+        _liveLeaseCount--;
+        _requestedBytes -= (long)(uint)length * Unsafe.SizeOf<T>();
+        ref nint head = ref Head(h->Class);
+        *(nint*)pointer = head;
+        head = pointer;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal void Return(
-        Slab slab,
-        long token,
-        int length)
+    private void ReturnChunkRare(nint pointer, uint gen, int length, NativeBlockChunkHeader* h, uint* g)
     {
-        // Every failure takes one cold call made with the incoming arguments:
-        // no value has to outlive a call first, so the common return saves no
-        // registers.
-        if (_lifecycle != NativeOwnerLifecycle.Active
-            || slab.State != SlabState.Leased
-            || slab.Token != token
-            || slab.BorrowCount != 0)
+        uint cur = *g;
+        if (cur != gen)
         {
-            ThrowReturnFailure(slab, token);
+            if ((cur & ~BorrowBit) == gen && (cur & BorrowBit) != 0)
+            {
+                ThrowActiveBorrow();
+            }
+
+            ThrowStaleGen(gen, cur, nameof(Pooled<T>.Dispose));
         }
 
-        slab.State = SlabState.Free;
-        DeferReturn(length);
-        CacheReturnedSlab(slab);
+        *g = cur + 1;
+        h->Live--;
+        _liveLeaseCount--;
+        _requestedBytes -= (long)(uint)length * Unsafe.SizeOf<T>();
+        if (cur >= RetireGen - 1)
+        {
+            if (++h->Retired == h->BlockCount)
+            {
+                FreeChunk(h);
+            }
+
+            return;
+        }
+
+        ref nint head = ref Head(h->Class);
+        *(nint*)pointer = head;
+        head = pointer;
     }
 
-    // Throws what Return's checks found, in their order. Not NoInlining: the
-    // JIT then sees that it never returns, and Return keeps no value across it.
-    [DoesNotReturn]
-    private void ThrowReturnFailure(Slab slab, long token)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReturnSlow(nint pointer, uint gen, int length)
     {
         ValidateLeaseOwner(nameof(Pooled<T>.Dispose));
-        ValidateLease(slab, token, nameof(Pooled<T>.Dispose));
-        ThrowActiveBorrow();
-        throw new System.Diagnostics.UnreachableException();
+        if ((gen & StandaloneBit) == 0)
+        {
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask);
+            if (!TryGetLiveChunkGenSlot(h, pointer, out uint* g))
+            {
+                ThrowStaleGen(gen, 0, nameof(Pooled<T>.Dispose));
+            }
+
+            ReturnChunkRare(pointer, gen, length, h, g);
+            return;
+        }
+
+        int index = FindStandaloneSlot(pointer, length);
+        if (index < 0)
+        {
+            ThrowStaleGen(gen, 0, nameof(Pooled<T>.Dispose));
+        }
+
+        ref StandaloneSlot slot = ref _standalone![index];
+        uint cur = slot.Gen;
+        if (cur != gen)
+        {
+            if ((cur & ~BorrowBit) == gen && (cur & BorrowBit) != 0)
+            {
+                ThrowActiveBorrow();
+            }
+
+            ThrowStaleGen(gen, cur, nameof(Pooled<T>.Dispose));
+        }
+
+        uint rawGen = cur & GenMask;
+        slot.Gen = ((rawGen + 1) & GenMask) | StandaloneBit;
+        _liveLeaseCount--;
+        if (length != 0)
+        {
+            _requestedBytes -= (long)CalculateByteLength(length);
+        }
+
+        if (rawGen >= RetireGen - 1)
+        {
+            slot.Retired = true;
+            FreeStandaloneSlot(ref slot);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void ValidateLease(nint pointer, uint gen, string operation)
+    {
+        if (_fastGate == 0 && (gen & StandaloneBit) == 0)
+        {
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask);
+            uint* g = (uint*)(h + 1) + ((nuint)(pointer - (nint)h - h->FirstOffset) >> h->Shift);
+            if ((*g & ~BorrowBit) == gen)
+            {
+                GC.KeepAlive(this);
+                return;
+            }
+        }
+
+        ValidateLeaseSlow(pointer, gen, operation);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ValidateLeaseSlow(nint pointer, uint gen, string operation)
+    {
+        ValidateLeaseOwner(operation);
+        if ((gen & StandaloneBit) == 0)
+        {
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask);
+            if (!TryGetLiveChunkGenSlot(h, pointer, out uint* g))
+            {
+                ThrowStaleGen(gen, 0, operation);
+            }
+
+            uint cur = *g;
+            if ((cur & ~BorrowBit) != gen)
+            {
+                ThrowStaleGen(gen, cur, operation);
+            }
+
+            GC.KeepAlive(this);
+            return;
+        }
+
+        int index = FindStandaloneSlotByPointer(pointer);
+        if (index < 0)
+        {
+            ThrowStaleGen(gen, 0, operation);
+        }
+
+        uint sCur = _standalone![index].Gen;
+        if ((sCur & ~BorrowBit) != gen)
+        {
+            ThrowStaleGen(gen, sCur, operation);
+        }
+
+        GC.KeepAlive(this);
+    }
+
+    internal int GetLeaseCapacity(nint pointer, uint gen)
+    {
+        ValidateLease(pointer, gen, nameof(Pooled<T>.Capacity));
+        if ((gen & StandaloneBit) == 0)
+        {
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask);
+            return 1 << h->Class;
+        }
+
+        int index = FindStandaloneSlotByPointer(pointer);
+        return _standalone![index].ElementCapacity;
+    }
+
+    internal nint EnterBorrow(nint pointer, uint gen, string operation)
+    {
+        ValidateLeaseOwner(operation);
+        if ((gen & StandaloneBit) == 0)
+        {
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask);
+            uint* g;
+            if (_fastGate != 0)
+            {
+                if (!TryGetLiveChunkGenSlot(h, pointer, out g))
+                {
+                    ThrowStaleGen(gen, 0, operation);
+                }
+            }
+            else
+            {
+                g = (uint*)(h + 1) + ((nuint)(pointer - (nint)h - h->FirstOffset) >> h->Shift);
+            }
+
+            uint cur = *g;
+            if ((cur & ~BorrowBit) != gen)
+            {
+                ThrowStaleGen(gen, cur, operation);
+            }
+
+            if ((cur & BorrowBit) == 0)
+            {
+                *g = cur | BorrowBit;
+            }
+            else
+            {
+                IncrementNestedBorrow(pointer);
+            }
+
+            _activeBorrowCount++;
+            return pointer;
+        }
+
+        int index = FindStandaloneSlotByPointer(pointer);
+        if (index < 0)
+        {
+            ThrowStaleGen(gen, 0, operation);
+        }
+
+        ref StandaloneSlot slot = ref _standalone![index];
+        uint sCur = slot.Gen;
+        if ((sCur & ~BorrowBit) != gen)
+        {
+            ThrowStaleGen(gen, sCur, operation);
+        }
+
+        if ((sCur & BorrowBit) == 0)
+        {
+            slot.Gen = sCur | BorrowBit;
+        }
+        else
+        {
+            slot.ExtraBorrows++;
+        }
+
+        _activeBorrowCount++;
+        return slot.Pointer;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void ExitBorrow(nint pointer, uint gen)
+    {
+        _activeBorrowCount--;
+        if ((gen & StandaloneBit) == 0)
+        {
+            if (_nestedBorrows is not null && DecrementNestedBorrow(pointer))
+            {
+                GC.KeepAlive(this);
+                return;
+            }
+
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask);
+            uint* g = (uint*)(h + 1) + ((nuint)(pointer - (nint)h - h->FirstOffset) >> h->Shift);
+            *g &= ~BorrowBit;
+            GC.KeepAlive(this);
+            return;
+        }
+
+        ExitStandaloneBorrow(pointer);
+        GC.KeepAlive(this);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExitStandaloneBorrow(nint pointer)
+    {
+        int index = FindStandaloneSlotByPointer(pointer);
+        if (index >= 0)
+        {
+            ref StandaloneSlot slot = ref _standalone![index];
+            if (slot.ExtraBorrows > 0)
+            {
+                slot.ExtraBorrows--;
+            }
+            else
+            {
+                slot.Gen &= ~BorrowBit;
+            }
+        }
+    }
+
+    internal uint Move(nint pointer, uint gen, int length)
+    {
+        ValidateLeaseOwner(nameof(Pooled<T>.Move));
+        if ((gen & StandaloneBit) == 0)
+        {
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask);
+            uint* g;
+            if (_fastGate != 0)
+            {
+                if (!TryGetLiveChunkGenSlot(h, pointer, out g))
+                {
+                    ThrowStaleGen(gen, 0, nameof(Pooled<T>.Move));
+                }
+            }
+            else
+            {
+                g = (uint*)(h + 1) + ((nuint)(pointer - (nint)h - h->FirstOffset) >> h->Shift);
+            }
+
+            uint cur = *g;
+            if (cur != gen)
+            {
+                if ((cur & ~BorrowBit) == gen && (cur & BorrowBit) != 0)
+                {
+                    ThrowActiveMove();
+                }
+
+                ThrowStaleGen(gen, cur, nameof(Pooled<T>.Move));
+            }
+
+            if (cur >= RetireGen - 1)
+            {
+                ThrowLeaseTokenExhausted();
+            }
+
+            uint nextGen = cur + 2;
+            *g = nextGen;
+            if (_budget is { TraceEnabled: true } budget)
+            {
+                budget.RecordOwnershipTransition(NativeMemoryTraceKind.Moved, Id, ((nextGen & GenMask) + 1) >> 1, ChunkBytes, h->Ordinal);
+            }
+
+            return nextGen;
+        }
+
+        int index = FindStandaloneSlot(pointer, length);
+        if (index < 0)
+        {
+            ThrowStaleGen(gen, 0, nameof(Pooled<T>.Move));
+        }
+
+        ref StandaloneSlot slot = ref _standalone![index];
+        uint sCur = slot.Gen;
+        if (sCur != gen)
+        {
+            if ((sCur & ~BorrowBit) == gen && (sCur & BorrowBit) != 0)
+            {
+                ThrowActiveMove();
+            }
+
+            ThrowStaleGen(gen, sCur, nameof(Pooled<T>.Move));
+        }
+
+        uint raw = sCur & GenMask;
+        if (raw >= RetireGen - 1)
+        {
+            ThrowLeaseTokenExhausted();
+        }
+
+        uint next = (raw + 2) | StandaloneBit;
+        slot.Gen = next;
+        if (_budget is { TraceEnabled: true } standaloneBudget)
+        {
+            standaloneBudget.RecordOwnershipTransition(NativeMemoryTraceKind.Moved, Id, ((next & GenMask) + 1) >> 1, slot.AllocationBytes, slot.Ordinal);
+        }
+
+        return next;
+    }
+
+    internal void Clear(nint pointer, uint gen, int length)
+    {
+        ValidateLease(pointer, gen, nameof(Pooled<T>.Clear));
+        if (length != 0)
+        {
+            NativeMemoryAccounting.ClearStorage(new Span<T>((void*)pointer, length));
+        }
+
+        GC.KeepAlive(this);
+    }
+
+    internal void CopyFrom(nint pointer, uint gen, scoped ReadOnlySpan<T> source)
+    {
+        ValidateLease(pointer, gen, nameof(Pooled<T>.CopyFrom));
+        if (!source.IsEmpty)
+        {
+            NativeMemoryAccounting.CopyRange(source, new Span<T>((void*)pointer, source.Length));
+        }
+
+        GC.KeepAlive(this);
+    }
+
+    internal void CopyTo(nint pointer, uint gen, int length, scoped Span<T> destination)
+    {
+        ValidateLease(pointer, gen, nameof(Pooled<T>.CopyTo));
+        if (length != 0)
+        {
+            NativeMemoryAccounting.CopyRange(new ReadOnlySpan<T>((void*)pointer, length), destination);
+        }
+
+        GC.KeepAlive(this);
+    }
+
+    private bool TryAllocateChunk(int ec, int minElements, string operation, out nint firstBlock, out nuint preReservedMinBytes)
+    {
+        firstBlock = 0;
+        preReservedMinBytes = 0;
+        long ordinal = checked(_nextAllocationOrdinal + 1);
+        if (_budget is not null)
+        {
+            nuint minBytes = NativeAlignedAllocation.GetBackingByteLength(CalculateByteLength(minElements));
+            if (ChunkBytes < minBytes)
+            {
+                return false;
+            }
+
+            nuint preferredFallback = NativeAlignedAllocation.GetBackingByteLength(CalculateByteLength(RoundCapacity(minElements)));
+            if (preferredFallback > ChunkBytes)
+            {
+                preferredFallback = minBytes;
+            }
+
+            if (!_budget.TryReservePreferred(ChunkBytes, minBytes, out nuint reserved, out long availableBytes, Id, fallbackByteLength: preferredFallback))
+            {
+                throw new NativeMemoryBudgetExceededException(_budget.Id, _budget.CapacityBytes, minBytes, availableBytes);
+            }
+
+            if (reserved != ChunkBytes)
+            {
+                // Fewer than 64 KiB remain in the budget; hand the already-admitted reservation directly to standalone fallback.
+                preReservedMinBytes = reserved;
+                return false;
+            }
+        }
+
+        int shift = ByteShiftForClass(ec);
+        int stride = 1 << shift;
+        int n = (ChunkBytes - HeaderBytes) / stride;
+        int first;
+        while (true)
+        {
+            first = HeaderBytes + ((n * 4 + 63) & ~63);
+            if (first + n * stride <= ChunkBytes)
+            {
+                break;
+            }
+
+            n--;
+        }
+
+        void* mem = null;
+        long metricsEpoch = 0;
+        bool recorded = false;
+        bool acquired = false;
+        try
+        {
+            long prospectiveBytes = checked(_retainedBytes + ChunkBytes);
+            if (NativeMemoryTestHooks.ConsumeForcedFailure())
+            {
+                throw CreateAllocationFailure(ChunkBytes, operation);
+            }
+
+            mem = NativeMemory.AlignedAlloc(ChunkBytes, ChunkBytes);
+            if (mem == null)
+            {
+                throw CreateAllocationFailure(ChunkBytes, operation);
+            }
+
+            _nextAllocationOrdinal = ordinal;
+            _peakRetainedBytes = Math.Max(_peakRetainedBytes, prospectiveBytes);
+            metricsEpoch = NativeMemoryAccounting.RecordAllocation(ChunkBytes, zeroed: false);
+            recorded = true;
+
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)mem;
+            h->Class = ec;
+            h->Shift = shift;
+            h->FirstOffset = first;
+            h->Live = 0;
+            h->BlockCount = n;
+            h->Retired = 0;
+            h->Prev = 0;
+            h->Next = _chunks;
+            if (_chunks != 0)
+            {
+                ((NativeBlockChunkHeader*)_chunks)->Prev = (nint)h;
+            }
+
+            h->Epoch = metricsEpoch;
+            h->ChunkId = NoEntry;
+            h->TableEpoch = 0;
+            h->Ordinal = ordinal;
+
+            uint initialGen = _genFloor & ~LeasedBit;
+            if (initialGen == 0)
+            {
+                NativeMemory.Clear(h + 1, (nuint)(first - HeaderBytes));
+            }
+            else
+            {
+                NativeMemory.Clear(h + 1, (nuint)(first - HeaderBytes));
+                new Span<uint>(h + 1, n).Fill(initialGen);
+            }
+
+            _chunks = (nint)h;
+            _chunkCount++;
+            _retainedBytes = prospectiveBytes;
+            IncrementHistory(ref _freshSegmentAllocationCount);
+            _budget?.Commit(ChunkBytes, Id, allocationOrdinal: ordinal);
+            acquired = true;
+
+            byte* blocks = (byte*)mem + first;
+            if (n > 1)
+            {
+                for (int i = 1; i < n - 1; i++)
+                {
+                    *(nint*)(blocks + i * stride) = (nint)(blocks + (i + 1) * stride);
+                }
+
+                *(nint*)(blocks + (n - 1) * stride) = Head(ec);
+                Head(ec) = (nint)(blocks + stride);
+            }
+
+            firstBlock = (nint)blocks;
+            return true;
+        }
+        catch (OutOfMemoryException exception)
+        {
+            throw new NativeAllocationFailedException(ChunkBytes, OwnerKind, 0, operation, _lifecycle, exception);
+        }
+        finally
+        {
+            if (!acquired)
+            {
+                if (mem != null)
+                {
+                    NativeMemory.AlignedFree(mem);
+                    if (recorded)
+                    {
+                        NativeMemoryAccounting.RecordFree(ChunkBytes, detached: false, metricsEpoch);
+                    }
+                }
+
+                _budget?.Cancel(ChunkBytes, Id);
+            }
+        }
+    }
+
+    private int AddStandaloneBlock(
+        int preferredCapacity,
+        nuint preferredBytes,
+        string operation,
+        bool allowBudgetFallback,
+        int minCapacity,
+        nuint minBytes,
+        bool isReservation = false,
+        nuint preReservedBackingBytes = 0)
+    {
+        nuint backingBytes;
+        nuint allocationBytes;
+        int capacity;
+
+        if (preReservedBackingBytes != 0)
+        {
+            nuint preferredBacking = NativeAlignedAllocation.GetBackingByteLength(preferredBytes);
+            backingBytes = preReservedBackingBytes;
+            if (preReservedBackingBytes >= preferredBacking)
+            {
+                allocationBytes = preferredBytes;
+                capacity = preferredCapacity;
+            }
+            else
+            {
+                allocationBytes = minBytes;
+                capacity = minCapacity;
+            }
+        }
+        else
+        {
+            backingBytes = NativeAlignedAllocation.GetBackingByteLength(preferredBytes);
+            allocationBytes = preferredBytes;
+            capacity = preferredCapacity;
+
+            if (_budget is not null)
+            {
+                if (allowBudgetFallback && preferredBytes != minBytes)
+                {
+                    nuint minBacking = NativeAlignedAllocation.GetBackingByteLength(minBytes);
+                    if (!_budget.TryReservePreferred(backingBytes, minBacking, out nuint reserved, out long available, Id))
+                    {
+                        throw new NativeMemoryBudgetExceededException(_budget.Id, _budget.CapacityBytes, minBacking, available);
+                    }
+
+                    if (reserved != backingBytes)
+                    {
+                        backingBytes = reserved;
+                        allocationBytes = minBytes;
+                        capacity = minCapacity;
+                    }
+                }
+                else
+                {
+                    _budget.Reserve(backingBytes, Id);
+                }
+            }
+        }
+
+        void* memory = null;
+        long metricsEpoch = 0;
+        bool recorded = false;
+        bool acquired = false;
+        try
+        {
+            long ordinal = allocationBytes == 0 ? 0 : checked(_nextAllocationOrdinal + 1);
+            long prospectiveBytes = checked(_retainedBytes + checked((long)backingBytes));
+            if (allocationBytes != 0)
+            {
+                if (NativeMemoryTestHooks.ConsumeForcedFailure())
+                {
+                    throw CreateAllocationFailure(allocationBytes, operation);
+                }
+
+                memory = NativeLargeBlocks.TryTake(backingBytes, backingBytes, _budget, out nuint keptBytes, out metricsEpoch);
+                if (memory != null)
+                {
+                    backingBytes = keptBytes;
+                    prospectiveBytes = checked(_retainedBytes + checked((long)backingBytes));
+                    recorded = true;
+                }
+                else
+                {
+                    memory = NativeMemory.AlignedAlloc(allocationBytes, SlabAlignment);
+                }
+
+                if (memory == null)
+                {
+                    throw CreateAllocationFailure(allocationBytes, operation);
+                }
+
+                _nextAllocationOrdinal = ordinal;
+                _peakRetainedBytes = Math.Max(_peakRetainedBytes, prospectiveBytes);
+                if (!recorded)
+                {
+                    metricsEpoch = NativeMemoryAccounting.RecordAllocation(backingBytes, zeroed: false);
+                    recorded = true;
+                }
+            }
+
+            int slotIndex = ReserveStandaloneSlot();
+            uint initialGen = (_genFloor & ~LeasedBit) | StandaloneBit;
+            _standalone![slotIndex] = new StandaloneSlot
+            {
+                Pointer = memory == null ? ZeroSlotPointer(slotIndex) : (nint)memory,
+                AllocationBytes = backingBytes,
+                ElementCapacity = capacity,
+                Gen = initialGen,
+                MetricsEpoch = metricsEpoch,
+                Ordinal = ordinal,
+                IsReservation = isReservation,
+                Retired = false
+            };
+
+            _retainedBytes = prospectiveBytes;
+            if (allocationBytes != 0)
+            {
+                IncrementHistory(ref _freshSegmentAllocationCount);
+            }
+
+            _budget?.Commit(backingBytes, Id, allocationOrdinal: ordinal);
+            acquired = true;
+            return slotIndex;
+        }
+        catch (OutOfMemoryException exception)
+        {
+            throw new NativeAllocationFailedException(allocationBytes, OwnerKind, 0, operation, _lifecycle, exception);
+        }
+        finally
+        {
+            if (!acquired)
+            {
+                if (memory != null)
+                {
+                    NativeMemory.AlignedFree(memory);
+                    if (recorded)
+                    {
+                        NativeMemoryAccounting.RecordFree(backingBytes, detached: false, metricsEpoch);
+                    }
+                }
+
+                _budget?.Cancel(backingBytes, Id);
+            }
+        }
+    }
+
+    private int ReserveStandaloneSlot()
+    {
+        StandaloneSlot[]? table = _standalone;
+        if (table is null)
+        {
+            _standalone = new StandaloneSlot[4];
+            _standalone[0].Retired = true;
+            _standaloneCount = 1;
+            return 0;
+        }
+
+        Span<StandaloneSlot> active = table.AsSpan(0, _standaloneCount);
+        for (int i = 0; i < active.Length; i++)
+        {
+            if (active[i].Retired && active[i].AllocationBytes == 0 && active[i].Pointer == 0)
+            {
+                return i;
+            }
+        }
+
+        if (_standaloneCount == table.Length)
+        {
+            Array.Resize(ref _standalone, checked(table.Length * 2));
+        }
+
+        int index = _standaloneCount++;
+        _standalone![index].Retired = true;
+        return index;
+    }
+
+    private int TakeOrAddZeroLengthSlot()
+    {
+        StandaloneSlot[]? table = _standalone;
+        if (table is not null)
+        {
+            Span<StandaloneSlot> active = table.AsSpan(0, _standaloneCount);
+            for (int i = 0; i < active.Length; i++)
+            {
+                ref StandaloneSlot s = ref active[i];
+                if (!s.Retired
+                    && s.AllocationBytes == 0
+                    && s.Pointer != 0
+                    && (s.Gen & (LeasedBit | BorrowBit)) == 0
+                    && (s.Gen & GenMask) < RetireGen - 1)
+                {
+                    return i;
+                }
+            }
+        }
+
+        int slotIndex = ReserveStandaloneSlot();
+        uint initialGen = (_genFloor & ~LeasedBit) | StandaloneBit;
+        _standalone![slotIndex] = new StandaloneSlot
+        {
+            Pointer = ZeroSlotPointer(slotIndex),
+            AllocationBytes = 0,
+            ElementCapacity = 0,
+            Gen = initialGen,
+            Retired = false
+        };
+        return slotIndex;
+    }
+
+    private int TryTakeFreeStandalone(int length)
+    {
+        StandaloneSlot[]? table = _standalone;
+        if (table is null)
+        {
+            return -1;
+        }
+
+        int best = -1;
+        int bestCap = int.MaxValue;
+        int roundedCeiling = RoundCapacity(length);
+        Span<StandaloneSlot> active = table.AsSpan(0, _standaloneCount);
+        for (int i = 0; i < active.Length; i++)
+        {
+            ref StandaloneSlot s = ref active[i];
+            if (!s.Retired
+                && s.AllocationBytes != 0
+                && (s.Gen & (LeasedBit | BorrowBit)) == 0
+                && s.ElementCapacity >= length
+                && (s.IsReservation || s.ElementCapacity <= roundedCeiling)
+                && s.ElementCapacity < bestCap)
+            {
+                best = i;
+                bestCap = s.ElementCapacity;
+                if (bestCap == length)
+                {
+                    break;
+                }
+            }
+        }
+
+        return best;
+    }
+
+    private static nint ZeroSlotPointer(int index) => (nint)((index + 1) << 6);
+
+    private int FindStandaloneSlot(nint pointer, int length)
+    {
+        if (length == 0 && pointer > 0)
+        {
+            int idx = (int)(pointer >> 6) - 1;
+            return (uint)idx < (uint)_standaloneCount && _standalone![idx].Pointer == pointer ? idx : -1;
+        }
+
+        return FindStandaloneSlotByPointer(pointer);
+    }
+
+    private int FindStandaloneSlotByPointer(nint pointer)
+    {
+        StandaloneSlot[]? table = _standalone;
+        if (table is null || pointer == 0)
+        {
+            return -1;
+        }
+
+        Span<StandaloneSlot> active = table.AsSpan(0, _standaloneCount);
+        for (int i = 0; i < active.Length; i++)
+        {
+            if (!active[i].Retired && active[i].Pointer == pointer)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private bool IsLiveChunk(NativeBlockChunkHeader* target)
+    {
+        for (nint c = _chunks; c != 0; c = ((NativeBlockChunkHeader*)c)->Next)
+        {
+            if (c == (nint)target)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool TryGetLiveChunkGenSlot(NativeBlockChunkHeader* h, nint pointer, out uint* genSlot)
+    {
+        genSlot = null;
+        if (!IsLiveChunk(h))
+        {
+            return false;
+        }
+
+        nint rel = pointer - (nint)h - h->FirstOffset;
+        if (rel < 0)
+        {
+            return false;
+        }
+
+        int shift = h->Shift;
+        if (((nuint)rel & (((nuint)1 << shift) - 1)) != 0)
+        {
+            return false;
+        }
+
+        nuint slot = (nuint)rel >> shift;
+        if (slot >= (nuint)h->BlockCount)
+        {
+            return false;
+        }
+
+        genSlot = (uint*)(h + 1) + slot;
+        return true;
+    }
+
+    private void FreeChunk(NativeBlockChunkHeader* h)
+    {
+        uint maxGen = 0;
+        uint* gens = (uint*)(h + 1);
+        for (int i = 0; i < h->BlockCount; i++)
+        {
+            uint g = gens[i] & GenMask;
+            if (g > maxGen)
+            {
+                maxGen = g;
+            }
+        }
+
+        if (maxGen + 2 <= RetireGen)
+        {
+            _genFloor = Math.Max(_genFloor, (maxGen + 2) & ~LeasedBit);
+        }
+
+        nint prev = h->Prev;
+        nint next = h->Next;
+        if (prev != 0)
+        {
+            ((NativeBlockChunkHeader*)prev)->Next = next;
+        }
+        else
+        {
+            _chunks = next;
+        }
+
+        if (next != 0)
+        {
+            ((NativeBlockChunkHeader*)next)->Prev = prev;
+        }
+
+        long epoch = h->Epoch;
+        long ordinal = h->Ordinal;
+        if (h->ChunkId != NoEntry)
+        {
+            ReleaseEntry(h->ChunkId);
+        }
+
+        NativeMemory.AlignedFree(h);
+        _budget?.Release(ChunkBytes, Id, allocationOrdinal: ordinal);
+        NativeMemoryAccounting.RecordFree(ChunkBytes, detached: false, epoch);
+        _chunkCount--;
+        _retainedBytes -= ChunkBytes;
+        _fastGate |= GateFreedChunk;
+    }
+
+    private void FreeStandaloneSlot(ref StandaloneSlot slot)
+    {
+        uint g = slot.Gen & GenMask;
+        if (g + 2 <= RetireGen)
+        {
+            _genFloor = Math.Max(_genFloor, (g + 2) & ~LeasedBit);
+        }
+
+        if (slot.AllocationBytes != 0 && slot.Pointer != 0)
+        {
+            nuint bytes = slot.AllocationBytes;
+            long epoch = slot.MetricsEpoch;
+            long ordinal = slot.Ordinal;
+            NativeMemory.AlignedFree((void*)slot.Pointer);
+            _budget?.Release(bytes, Id, allocationOrdinal: ordinal);
+            NativeMemoryAccounting.RecordFree(bytes, detached: false, epoch);
+            _retainedBytes -= checked((long)bytes);
+        }
+
+        slot.Pointer = 0;
+        slot.AllocationBytes = 0;
+        slot.ElementCapacity = 0;
+        slot.Retired = true;
+    }
+
+    private void UnlinkFreeBlocksOfChunk(NativeBlockChunkHeader* target)
+    {
+        int ec = target->Class;
+        ref nint head = ref Head(ec);
+        nint cur = head;
+        nint newHead = 0;
+        nint tail = 0;
+        while (cur != 0)
+        {
+            nint next = *(nint*)cur;
+            if ((cur & ~(nint)ChunkMask) != (nint)target)
+            {
+                *(nint*)cur = 0;
+                if (newHead == 0)
+                {
+                    newHead = cur;
+                }
+                else
+                {
+                    *(nint*)tail = cur;
+                }
+
+                tail = cur;
+            }
+
+            cur = next;
+        }
+
+        head = newHead;
+    }
+
+    private NativeBlockChunkEntry* Entry(uint id) =>
+        (NativeBlockChunkEntry*)_chunkDirectory[id >> PageShift] + (id & PageMask);
+
+    private uint AllocEntry(nint chunk, out uint epoch)
+    {
+        uint id;
+        NativeBlockChunkEntry* e;
+        if (_entryFree != NoEntry)
+        {
+            id = _entryFree;
+            e = Entry(id);
+            _entryFree = e->NextFree;
+        }
+        else
+        {
+            id = _entryCount;
+            if (id >= (uint)PageCount << PageShift)
+            {
+                throw CreateAllocationFailure(ChunkBytes, "chunk table");
+            }
+
+            if (_chunkDirectory == null)
+            {
+                _chunkDirectory = (nint*)NativeMemory.AllocZeroed(PageCount, (nuint)sizeof(nint));
+            }
+
+            if (_chunkDirectory[id >> PageShift] == 0)
+            {
+                void* page = NativeMemory.AlignedAlloc((nuint)(sizeof(NativeBlockChunkEntry) << PageShift), 64);
+                if (page == null)
+                {
+                    throw CreateAllocationFailure(ChunkBytes, "chunk table");
+                }
+
+                NativeMemory.Clear(page, (nuint)(sizeof(NativeBlockChunkEntry) << PageShift));
+                _chunkDirectory[id >> PageShift] = (nint)page;
+            }
+
+            e = Entry(id);
+            e->Epoch = _epochFloor;
+            _entryCount = id + 1;
+        }
+
+        e->Chunk = chunk;
+        e->Epoch++;
+        epoch = e->Epoch;
+        return id;
+    }
+
+    private void ReleaseEntry(uint id)
+    {
+        NativeBlockChunkEntry* e = Entry(id);
+        e->Chunk = 0;
+        e->Epoch++;
+        if (e->Epoch < 0xFFFFFFFEu)
+        {
+            e->NextFree = _entryFree;
+            _entryFree = id;
+        }
+    }
+
+    internal void GetOrAssignChunkEntry(NativeBlockChunkHeader* h, out uint chunkId, out uint tableEpoch)
+    {
+        if (h->ChunkId == NoEntry)
+        {
+            h->ChunkId = AllocEntry((nint)h, out uint epoch);
+            h->TableEpoch = epoch;
+        }
+
+        chunkId = h->ChunkId;
+        tableEpoch = h->TableEpoch;
+    }
+
+    // Table-first resolution for non-owning handles (NativeRef<T>): never touches
+    // chunk memory until chunkId and tableEpoch match an active chunk entry.
+    internal bool TryResolveChunkSlot(uint chunkId, uint tableEpoch, uint slot, uint gen, out nint pointer)
+    {
+        pointer = 0;
+        if (_lifecycle != NativeOwnerLifecycle.Active || chunkId >= _entryCount)
+        {
+            return false;
+        }
+
+        NativeBlockChunkEntry* e = Entry(chunkId);
+        if (e->Epoch != tableEpoch || (tableEpoch & 1u) == 0)
+        {
+            return false;
+        }
+
+        NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)e->Chunk;
+        if (slot >= (uint)h->BlockCount)
+        {
+            return false;
+        }
+
+        uint* g = (uint*)(h + 1) + slot;
+        if ((*g & ~BorrowBit) != gen || (gen & LeasedBit) == 0)
+        {
+            return false;
+        }
+
+        pointer = (nint)h + h->FirstOffset + ((nint)slot << h->Shift);
+        return true;
     }
 
     /// <summary>Reads the current typed slab state.</summary>
     public NativeOwnerStatistics GetStatistics()
     {
         ValidateOwner(nameof(GetStatistics));
-        SettleDeferredReturn();
         var counts = GetStorageCounts();
 
         return new NativeOwnerStatistics(
@@ -567,7 +1763,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             Model = NativeOwnerModel.ThreadConfinedPool,
             HistoryOverflowed = _historyOverflowed,
             OutstandingNativeBytes = _retainedBytes,
-            // A disposed pool kept its slabs for reuse or freed them.
             DetachedNativeBytes = 0,
             PeakOutstandingNativeBytes = _peakRetainedBytes,
             UsableCapacityBytes = counts.UsableBytes
@@ -576,13 +1771,13 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     internal NativeOwnerDiagnosticSnapshot GetDiagnosticSnapshot()
     {
-        ValidateThread(nameof(NativePool<T>.CaptureDiagnosticSnapshot));
-        SettleDeferredReturn();
+        ValidateThread(nameof(CaptureDiagnosticSnapshot));
         var counts = GetStorageCounts();
+        int traversal = _lifecycle == NativeOwnerLifecycle.Active && counts.Available > 0 ? 0 : -1;
         NativeOwnerDiagnosticSnapshot snapshot = new(
             _lifecycle, 0, 0, NativeMemoryAccounting.CurrentMetricsEpoch,
             _liveLeaseCount, 0, 0,
-            _lifecycle == NativeOwnerLifecycle.Active ? _returnedSlabIndex : -1,
+            traversal,
             -1, counts.Retained,
             _lifecycle == NativeOwnerLifecycle.Active ? counts.Available : 0,
             0, 0, 0, 0, 0, false)
@@ -591,7 +1786,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             Model = NativeOwnerModel.ThreadConfinedPool,
             HistoryOverflowed = _historyOverflowed,
             OutstandingNativeBytes = _retainedBytes,
-            // A disposed pool kept its slabs for reuse or freed them.
             DetachedNativeBytes = 0,
             PeakOutstandingNativeBytes = _peakRetainedBytes
         };
@@ -604,17 +1798,85 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         int retained = 0;
         int available = 0;
         long usableBytes = 0;
-        foreach (ref readonly Slab slab in _slabs.AsSpan(0, _slabCount))
+        int elemSize = Unsafe.SizeOf<T>();
+
+        for (nint c = _chunks; c != 0; c = ((NativeBlockChunkHeader*)c)->Next)
         {
-            if (slab.State == SlabState.Unused || slab.AllocationBytes == 0)
-            {
-                continue;
-            }
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)c;
             retained++;
-            available += slab.State == SlabState.Free ? 1 : 0;
-            usableBytes = checked(usableBytes + (long)slab.Capacity * Unsafe.SizeOf<T>());
+            if (h->Live == 0)
+            {
+                available++;
+            }
+
+            long perBlockUsable = (1L << h->Class) * elemSize;
+            usableBytes = checked(usableBytes + (h->BlockCount - h->Retired) * perBlockUsable);
         }
+
+        if (_standalone is not null)
+        {
+            foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            {
+                if (s.Retired || s.AllocationBytes == 0)
+                {
+                    continue;
+                }
+
+                retained++;
+                if ((s.Gen & (LeasedBit | BorrowBit)) == 0)
+                {
+                    available++;
+                }
+
+                usableBytes = checked(usableBytes + (long)s.ElementCapacity * elemSize);
+            }
+        }
+
         return (retained, available, usableBytes);
+    }
+
+    internal int TotalSlotCapacityForTest()
+    {
+        int slots = 0;
+        for (nint c = _chunks; c != 0; c = ((NativeBlockChunkHeader*)c)->Next)
+        {
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)c;
+            slots += h->BlockCount - h->Retired;
+        }
+
+        if (_standalone is not null)
+        {
+            foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            {
+                if (!s.Retired && s.AllocationBytes != 0)
+                {
+                    slots++;
+                }
+            }
+        }
+
+        return slots;
+    }
+
+    internal nint FirstSegmentPointerForTest()
+    {
+        if (_chunks != 0)
+        {
+            return _chunks;
+        }
+
+        if (_standalone is not null)
+        {
+            foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            {
+                if (!s.Retired && s.AllocationBytes != 0)
+                {
+                    return s.Pointer;
+                }
+            }
+        }
+
+        return 0;
     }
 
     /// <summary>Frees all idle slabs.</summary>
@@ -623,34 +1885,49 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     internal nuint TrimRetainedMemory(nuint byteBudget)
     {
-        ValidateOwner(nameof(NativePool<T>.TrimRetainedMemory));
+        ValidateOwner(nameof(TrimRetainedMemory));
         IncrementHistory(ref _trimCallCount);
         nuint released = 0;
-        RebuildFreeListsWithoutFreedSlabs();
-        for (int index = 0; index < _slabCount; index++)
+
+        nint c = _chunks;
+        while (c != 0 && released < byteBudget)
         {
-            Slab slab = _slabs[index];
-            if (slab.State != SlabState.Free
-                || released >= byteBudget)
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)c;
+            nint next = h->Next;
+            if (h->Live == 0)
             {
-                continue;
+                UnlinkFreeBlocksOfChunk(h);
+                FreeChunk(h);
+                released = checked(released + ChunkBytes);
             }
 
-            nuint bytes = slab.AllocationBytes;
-            FreeSlab(slab);
-            slab.State = SlabState.Unused;
-            slab.Next = _unusedHead;
-            _unusedHead = index;
-            released = checked(released + bytes);
+            c = next;
+        }
+
+        if (_standalone is not null)
+        {
+            foreach (ref StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            {
+                if (released >= byteBudget)
+                {
+                    break;
+                }
+
+                if (!s.Retired
+                    && s.AllocationBytes != 0
+                    && (s.Gen & (LeasedBit | BorrowBit)) == 0)
+                {
+                    nuint bytes = s.AllocationBytes;
+                    FreeStandaloneSlot(ref s);
+                    released = checked(released + bytes);
+                }
+            }
         }
 
         NativeOwnerHistory.Add(ref _trimmedBytes, checked((long)released), ref _historyOverflowed);
-        RebuildFreeListsWithoutFreedSlabs();
         return released;
     }
 
-    // A shared pool that leaves Active on its own thread is dropped from the thread's slot, so the
-    // Shared getter needs no lifecycle compare: a non-null slot is an active pool.
     private void ForgetShared()
     {
         if (_isShared)
@@ -662,14 +1939,14 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     /// <summary>Ends worker-thread use and converts this pool into cleanup-only authority.</summary>
     public void Retire()
     {
-        ValidateOwner(nameof(NativePool<T>.Retire));
-        SettleDeferredReturn();
-        if (_liveLeaseCount != 0 || HasInFlightSlab())
+        ValidateOwner(nameof(Retire));
+        if (_liveLeaseCount != 0 || _activeBorrowCount != 0 || _initializingCount != 0)
         {
             ThrowLiveRetirementState();
         }
 
         _lifecycle = NativeOwnerLifecycle.Returned;
+        _fastGate |= GateNonActive;
         ForgetShared();
         Volatile.Write(ref _retirementState, 1);
     }
@@ -677,16 +1954,14 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     /// <summary>Releases one retired pool from a coordinator thread.</summary>
     public void ReleaseRetiredStorage()
     {
-        int prior = Interlocked.CompareExchange(
-            ref _retirementState,
-            2,
-            1);
+        int prior = Interlocked.CompareExchange(ref _retirementState, 2, 1);
         if (prior != 1)
         {
             ThrowInvalidRetiredCleanup(prior);
         }
 
         _lifecycle = NativeOwnerLifecycle.Disposed;
+        _fastGate |= GateNonActive;
         FreeAll();
         ReleaseGuard();
     }
@@ -694,7 +1969,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     /// <summary>Closes the pool after all leases return.</summary>
     public void Dispose()
     {
-        // The thread check also yields the thread's reuse slot and spare guard.
         NativeThreadState thread = NativeThreadState.Current;
         if (thread.Serial != _owner.Serial)
         {
@@ -711,13 +1985,13 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return;
         }
 
-        SettleDeferredReturn();
-        if (_liveLeaseCount != 0)
+        if (_liveLeaseCount != 0 || _activeBorrowCount != 0 || _initializingCount != 0)
         {
             ThrowLiveLease();
         }
 
         _lifecycle = NativeOwnerLifecycle.Disposed;
+        _fastGate |= GateNonActive;
         ForgetShared();
         if (_returnMemoryOnDispose == NativeMemoryReturn.Free)
         {
@@ -726,11 +2000,9 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return;
         }
 
-        // Large slabs go to NativeLargeBlocks first, so a pool that grew past
-        // the reuse limit can still be kept with the rest.
         if (_budget?.TraceEnabled != true && _retainedBytes > ReuseLimitBytes)
         {
-            KeepLargeSlabs();
+            KeepLargeStandaloneBlocks();
         }
 
         if (TryRetainForReuse(thread))
@@ -738,49 +2010,42 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return;
         }
 
-        // What is not kept is freed now, not detached for finalization, as a
-        // region's is: disposal refused live leases, so no lease can reach
-        // these slabs. A budgeted pool is not kept when its budget traces.
-        // Without a budget, large slabs go to NativeLargeBlocks first.
         if (_budget?.TraceEnabled != true)
         {
-            KeepLargeSlabs();
+            KeepLargeStandaloneBlocks();
         }
 
         FreeAll();
         ReleaseGuard(thread);
     }
 
-    // Disposal refused live leases, so no lease can reach these slabs.
-    private void KeepLargeSlabs()
+    private void KeepLargeStandaloneBlocks()
     {
-        bool kept = false;
-#pragma warning disable HLQ013 // The slab's index joins the unused list.
-        for (int index = 0; index < _slabCount; index++)
+        if (_standalone is null)
         {
-            Slab slab = _slabs[index];
-            nuint bytes = slab.AllocationBytes;
-            if (slab.State != SlabState.Free
-                || !NativeLargeBlocks.TryKeep((void*)slab.Pointer, bytes, slab.MetricsEpoch, _budget, Id, slab.Ordinal))
+            return;
+        }
+
+        foreach (ref StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+        {
+            if (s.Retired
+                || s.AllocationBytes == 0
+                || (s.Gen & (LeasedBit | BorrowBit)) != 0)
             {
                 continue;
             }
 
-            _retainedBytes -= checked((long)bytes);
-            slab.Reset();
-            slab.Next = _unusedHead;
-            _unusedHead = index;
-            kept = true;
-        }
-#pragma warning restore HLQ013
-
-        if (kept)
-        {
-            RebuildFreeListsWithoutFreedSlabs();
+            if (NativeLargeBlocks.TryKeep((void*)s.Pointer, s.AllocationBytes, s.MetricsEpoch, _budget, Id, s.Ordinal))
+            {
+                _retainedBytes -= checked((long)s.AllocationBytes);
+                s.Pointer = 0;
+                s.AllocationBytes = 0;
+                s.ElementCapacity = 0;
+                s.Retired = true;
+            }
         }
     }
 
-    // Every slab is free: disposal refused live leases.
     private bool TryRetainForReuse(NativeThreadState thread)
     {
         if (_budget is not null)
@@ -788,8 +2053,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return TryKeepBudgeted(thread);
         }
 
-        // A pool that never rented is kept too: the next pool takes its slab
-        // table and guard instead of allocating them.
         if (_retainedBytes > ReuseLimitBytes)
         {
             return false;
@@ -803,7 +2066,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return true;
         }
 
-        // A nested scope's pool waits behind the slot.
         NativeReuseStack<NativePool<T>> more = reuse.More ??= new();
         if (!more.HasRoom(_retainedBytes))
         {
@@ -815,11 +2077,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         return true;
     }
 
-    // A budgeted pool keeps its slabs, within the reuse limit, in its
-    // thread's budgeted slot for the next pool with the same budget, as a
-    // budgeted region does (see NativeRegionKernel); they stay charged to the
-    // budget until reused or taken back for it. Its own handles stay disposed:
-    // the next pool is a new object that adopts the slabs.
     private bool TryKeepBudgeted(NativeThreadState thread)
     {
         if (_budget!.TraceEnabled)
@@ -829,7 +2086,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
         if (_retainedBytes > ReuseLimitBytes)
         {
-            FreeSlabsOverReuseLimit();
+            FreeStorageOverReuseLimit();
         }
 
         ReusablePools reuse = thread.GetTyped<ReusablePools>(s_reuseSlot) ?? CreateReusablePools(thread);
@@ -838,36 +2095,42 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         return true;
     }
 
-    // Frees idle slabs, largest first, until the rest fits the reuse limit;
-    // their charges return to the budget.
-    private void FreeSlabsOverReuseLimit()
+    private void FreeStorageOverReuseLimit()
     {
         while (_retainedBytes > ReuseLimitBytes)
         {
-            int largest = -1;
-            for (int index = 0; index < _slabCount; index++)
+            int largestStandalone = -1;
+            nuint largestBytes = 0;
+            if (_standalone is not null)
             {
-                Slab slab = _slabs[index];
-                if (slab.State == SlabState.Free
-                    && slab.AllocationBytes != 0
-                    && (largest < 0 || slab.AllocationBytes > _slabs[largest].AllocationBytes))
+                Span<StandaloneSlot> active = _standalone.AsSpan(0, _standaloneCount);
+                for (int i = 0; i < active.Length; i++)
                 {
-                    largest = index;
+                    ref readonly StandaloneSlot s = ref active[i];
+                    if (!s.Retired && s.AllocationBytes > largestBytes && (s.Gen & (LeasedBit | BorrowBit)) == 0)
+                    {
+                        largestBytes = s.AllocationBytes;
+                        largestStandalone = i;
+                    }
                 }
             }
 
-            if (largest < 0)
+            if (largestStandalone >= 0 && (largestBytes >= ChunkBytes || _chunks == 0))
             {
-                break;
+                FreeStandaloneSlot(ref _standalone![largestStandalone]);
+                continue;
             }
 
-            Slab chosen = _slabs[largest];
-            FreeSlab(chosen);
-            chosen.Next = _unusedHead;
-            _unusedHead = largest;
-        }
+            if (_chunks != 0)
+            {
+                NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)_chunks;
+                UnlinkFreeBlocksOfChunk(h);
+                FreeChunk(h);
+                continue;
+            }
 
-        RebuildFreeListsWithoutFreedSlabs();
+            break;
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -878,9 +2141,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         return reuse;
     }
 
-    // Takes the slab table of this thread's retained pool, unless it is from
-    // an older reuse or measurement epoch; such a donor frees its slabs.
-    private bool TryAdoptRetainedSlabs(NativeThreadState thread)
+    private bool TryAdoptRetainedStorage(NativeThreadState thread)
     {
         ReusablePools? reuse = thread.GetTyped<ReusablePools>(s_reuseSlot);
         if (reuse is null)
@@ -902,21 +2163,18 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             }
         }
 
-        if (donor._retainEpoch != thread.ReuseEpoch || !donor.SlabsInCurrentMetricsEpoch())
+        if (donor._retainEpoch != thread.ReuseEpoch || !donor.StorageInCurrentMetricsEpoch())
         {
-            // Freed, as a disposed pool's unkept slabs are.
             donor.FreeAll();
             donor.ReleaseGuard(thread);
             return false;
         }
 
-        AdoptSlabs(donor);
+        AdoptStorage(donor);
         return true;
     }
 
-    // The slabs a budgeted pool of this thread kept for the next pool with
-    // the same budget, unless another thread's refused admission took them.
-    private bool TryAdoptKeptBudgetedSlabs(NativeThreadState thread, NativeMemoryBudget budget)
+    private bool TryAdoptKeptBudgetedStorage(NativeThreadState thread, NativeMemoryBudget budget)
     {
         ReusablePools? reuse = thread.GetTyped<ReusablePools>(s_reuseSlot);
         NativePool<T>? donor = reuse is null ? null : NativeKeptStorage.Take(ref reuse.Budgeted, budget);
@@ -925,468 +2183,195 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return false;
         }
 
-        if (donor._retainEpoch != thread.ReuseEpoch || !donor.SlabsInCurrentMetricsEpoch())
+        if (donor._retainEpoch != thread.ReuseEpoch || !donor.StorageInCurrentMetricsEpoch())
         {
-            donor.ReleaseKeptSlabs();
+            donor.ReleaseKeptStorage();
             return false;
         }
 
-        AdoptSlabs(donor);
+        AdoptStorage(donor);
         return true;
     }
 
-    private void AdoptSlabs(NativePool<T> donor)
+    private void AdoptStorage(NativePool<T> donor)
     {
-        _slabs = donor._slabs;
-        _slabCount = donor._slabCount;
-        _freeHeads = donor._freeHeads;
-        _nonEmptyFreeClasses = donor._nonEmptyFreeClasses;
-        _unusedHead = donor._unusedHead;
-        _returnedSlabIndex = donor._returnedSlabIndex;
-        _returnedLow = donor._returnedLow;
-        _returnedSpan = donor._returnedSpan;
+        _heads = donor._heads;
+        _chunks = donor._chunks;
+        _chunkCount = donor._chunkCount;
+        _genFloor = donor._genFloor;
+        _chunkDirectory = donor._chunkDirectory;
+        _entryCount = donor._entryCount;
+        _entryFree = donor._entryFree;
+        _epochFloor = donor._epochFloor;
+        _standalone = donor._standalone;
+        _standaloneCount = donor._standaloneCount;
         _retainedBytes = donor._retainedBytes;
         _peakRetainedBytes = _retainedBytes;
         _nextAllocationOrdinal = donor._nextAllocationOrdinal;
-        _leaseTokenCounter = donor._leaseTokenCounter;
-        // Null, not an empty table: storing null needs no write barrier. The
-        // donor is disposed, and with no slabs counted nothing indexes it.
-        donor._slabs = null!;
-        donor._slabCount = 0;
-        donor._freeHeads = [];
-        donor._nonEmptyFreeClasses = 0;
-        donor._unusedHead = -1;
-        donor._returnedSlabIndex = -1;
-        donor._returnedSpan = 0;
+        // Every handle created for this new pool has _kernel == this, and none of
+        // this pool's chunks have been freed yet during this pool's lifetime.
+        _fastGate = 0;
+
+        donor._heads = default;
+        donor._chunks = 0;
+        donor._chunkCount = 0;
+        donor._chunkDirectory = null;
+        donor._entryCount = 0;
+        donor._entryFree = NoEntry;
+        donor._standalone = null;
+        donor._standaloneCount = 0;
         donor._retainedBytes = 0;
-        // The donor's guard, still registered, becomes this pool's.
+
         _guard = donor._guard;
         donor._guard = null;
         _guard!.Target = this;
     }
 
-    private bool SlabsInCurrentMetricsEpoch()
+    private bool StorageInCurrentMetricsEpoch()
     {
         long epoch = NativeMemoryAccounting.CurrentMetricsEpoch;
-        foreach (ref readonly Slab slab in _slabs.AsSpan(0, _slabCount))
+        for (nint c = _chunks; c != 0; c = ((NativeBlockChunkHeader*)c)->Next)
         {
-            if (slab.AllocationBytes != 0 && slab.MetricsEpoch != epoch)
+            if (((NativeBlockChunkHeader*)c)->Epoch != epoch)
             {
                 return false;
+            }
+        }
+
+        if (_standalone is not null)
+        {
+            foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            {
+                if (!s.Retired && s.AllocationBytes != 0 && s.MetricsEpoch != epoch)
+                {
+                    return false;
+                }
             }
         }
 
         return true;
     }
 
-    private bool HasInFlightSlab()
+    private void FreeAll()
     {
-#pragma warning disable HLQ013 // The slab's writable ref and active prefix are required.
-        for (int index = 0; index < _slabCount; index++)
+        nint c = _chunks;
+        while (c != 0)
         {
-            Slab slab = _slabs[index];
-            if (slab.BorrowCount != 0
-                || slab.State is SlabState.Initializing
-                    or SlabState.Leased
-                    or SlabState.Processing)
+            NativeBlockChunkHeader* h = (NativeBlockChunkHeader*)c;
+            nint next = h->Next;
+            long epoch = h->Epoch;
+            long ordinal = h->Ordinal;
+            NativeMemory.AlignedFree(h);
+            _budget?.Release(ChunkBytes, Id, allocationOrdinal: ordinal);
+            NativeMemoryAccounting.RecordFree(ChunkBytes, detached: false, epoch);
+            c = next;
+        }
+
+        _chunks = 0;
+        _chunkCount = 0;
+        _heads = default;
+
+        if (_chunkDirectory != null)
+        {
+            for (int i = 0; i < PageCount; i++)
             {
-                return true;
+                if (_chunkDirectory[i] != 0)
+                {
+                    NativeBlockChunkEntry* page = (NativeBlockChunkEntry*)_chunkDirectory[i];
+                    for (int j = 0; j < (1 << PageShift); j++)
+                    {
+                        _epochFloor = Math.Max(_epochFloor, (page[j].Epoch + 1) & ~1u);
+                    }
+
+                    NativeMemory.AlignedFree(page);
+                }
+            }
+
+            NativeMemory.Free(_chunkDirectory);
+            _chunkDirectory = null;
+        }
+
+        _entryCount = 0;
+        _entryFree = NoEntry;
+
+        if (_standalone is not null)
+        {
+            foreach (ref StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            {
+                if (!s.Retired && s.AllocationBytes != 0 && s.Pointer != 0)
+                {
+                    nuint bytes = s.AllocationBytes;
+                    long epoch = s.MetricsEpoch;
+                    long ordinal = s.Ordinal;
+                    NativeMemory.AlignedFree((void*)s.Pointer);
+                    _budget?.Release(bytes, Id, allocationOrdinal: ordinal);
+                    NativeMemoryAccounting.RecordFree(bytes, detached: false, epoch);
+                }
+
+                s = default;
+                s.Retired = true;
             }
         }
-#pragma warning restore HLQ013
 
-        return false;
+        _retainedBytes = 0;
+        _budget = null;
     }
 
-    // The slab returned last serves any length of its own size class that
-    // it holds, as a fresh slab (rounded up to a power of two) would; lengths
-    // changing between rents within a class stay on this path. Other lengths
-    // take a slab from the free lists.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int TakeOrAddSlab(int length)
+    internal long[] GetSegmentOrdinals()
     {
-        if ((uint)(length - _returnedLow) < (uint)_returnedSpan)
+        ValidateThread(nameof(GetSegmentOrdinals));
+        long[] result = new long[GetStorageCounts().Retained];
+        int index = 0;
+        for (nint c = _chunks; c != 0; c = ((NativeBlockChunkHeader*)c)->Next)
         {
-            int slabIndex = _returnedSlabIndex;
-            _returnedSlabIndex = -1;
-            _returnedSpan = 0;
-            return slabIndex;
+            result[index++] = ((NativeBlockChunkHeader*)c)->Ordinal;
         }
 
-        return TakeOrAddSlabSlow(length);
+        if (_standalone is not null)
+        {
+            foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            {
+                if (!s.Retired && s.AllocationBytes != 0)
+                {
+                    result[index++] = s.Ordinal;
+                }
+            }
+        }
+
+        Array.Sort(result);
+        GC.KeepAlive(this);
+        return result;
     }
 
-    // A length of another class first takes the first free slab of its own
-    // class, while the slab returned last stays cached for its class: rents
-    // cycling through a few sizes then pop one slab and return one, as
-    // ArrayPool's buckets do. They used to push the cached slab and search
-    // the classes each time (16, 100, 1,000 and 5,000 ints through
-    // NativePool<int>.Shared: 20.4 ns a rent and return, now 16.5-18;
-    // ArrayPool 8.8-10.4).
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private int TakeOrAddSlabSlow(int length)
+    private void IncrementNestedBorrow(nint pointer)
     {
-        int sizeClass = GetSizeClass(length);
-        int[] heads = _freeHeads;
-        if ((uint)sizeClass < (uint)heads.Length)
-        {
-            int head = heads[sizeClass];
-            if (head >= 0)
-            {
-                Slab slab = _slabs[head];
-                if (slab.Capacity >= length)
-                {
-                    int next = slab.Next;
-                    heads[sizeClass] = next;
-                    if (next < 0)
-                    {
-                        _nonEmptyFreeClasses &= ~(1u << sizeClass);
-                    }
-
-                    slab.Next = -1;
-                    return head;
-                }
-            }
-        }
-
-        if (_returnedSlabIndex >= 0)
-        {
-            int slabIndex = _returnedSlabIndex;
-            if (_nonEmptyFreeClasses == 0)
-            {
-                if (_slabs[slabIndex].Capacity >= length)
-                {
-                    _returnedSlabIndex = -1;
-                    _returnedSpan = 0;
-                    return slabIndex;
-                }
-                // Keep the only available slab reachable if growth fails.
-            }
-            else
-            {
-                _returnedSlabIndex = -1;
-                _returnedSpan = 0;
-                PushFreeList(slabIndex);
-            }
-        }
-
-        int selectedSlab = TakeFreeSlow(length);
-        if (selectedSlab >= 0)
-        {
-            return selectedSlab;
-        }
-
-
-        int capacity = RoundCapacity(length);
-        return AddSlab(
-            capacity,
-            CalculateByteLength(capacity),
-            "rent growth");
+        Dictionary<nint, int> map = _nestedBorrows ??= [];
+        map.TryGetValue(pointer, out int extra);
+        map[pointer] = extra + 1;
     }
 
-    // Inlined into its one caller, already out of line: one call per rent
-    // whose length changes size class.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int TakeFreeSlow(int length)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool DecrementNestedBorrow(nint pointer)
     {
-        int firstClass = GetSizeClass(length);
-        uint eligibleClasses = _nonEmptyFreeClasses
-            & (uint.MaxValue << firstClass);
-        while (eligibleClasses != 0)
+        Dictionary<nint, int> map = _nestedBorrows!;
+        if (!map.TryGetValue(pointer, out int extra) || extra <= 0)
         {
-            int sizeClass = BitOperations.TrailingZeroCount(
-                eligibleClasses);
-            int previous = -1;
-            int current = _freeHeads[sizeClass];
-            while (current >= 0)
-            {
-                Slab slab = _slabs[current];
-                int next = slab.Next;
-                if (slab.Capacity >= length)
-                {
-                    if (previous < 0)
-                    {
-                        _freeHeads[sizeClass] = next;
-                        if (next < 0)
-                        {
-                            _nonEmptyFreeClasses &=
-                                ~(1u << sizeClass);
-                        }
-                    }
-                    else
-                    {
-                        _slabs[previous].Next = next;
-                    }
-
-                    slab.Next = -1;
-                    return current;
-                }
-
-                previous = current;
-                current = next;
-            }
-
-            eligibleClasses &= ~(1u << sizeClass);
+            return false;
         }
 
-        return -1;
-    }
-
-    private int AddSlab(
-        int capacity,
-        nuint allocationBytes,
-        string operation)
-    {
-        nuint backingBytes = NativeAlignedAllocation.GetBackingByteLength(allocationBytes);
-        long ordinal = allocationBytes == 0 ? 0 : checked(_nextAllocationOrdinal + 1);
-        _budget?.Reserve(backingBytes, Id);
-        int index = -1;
-        void* memory = null;
-        long metricsEpoch = 0;
-        bool recorded = false;
-        bool acquired = false;
-        try
+        if (extra == 1)
         {
-            long prospectiveBytes = checked(_retainedBytes + checked((long)backingBytes));
-            index = ReserveSlabSlot();
-            if (allocationBytes != 0)
-            {
-                _nextAllocationOrdinal = ordinal;
-                if (NativeMemoryTestHooks.ConsumeForcedFailure())
-                {
-                    throw CreateAllocationFailure(
-                        allocationBytes,
-                        operation);
-                }
-
-                nuint keptBytes = 0;
-                memory = NativeLargeBlocks.TryTake(backingBytes, backingBytes, _budget, out keptBytes, out metricsEpoch);
-                if (memory != null)
-                {
-                    // Still counted from when it was kept.
-                    backingBytes = keptBytes;
-                    prospectiveBytes = checked(_retainedBytes + checked((long)backingBytes));
-                    recorded = true;
-                }
-                else
-                {
-                    memory = NativeMemory.AlignedAlloc(
-                        allocationBytes,
-                        SlabAlignment);
-                }
-
-                if (memory == null)
-                {
-                    throw CreateAllocationFailure(
-                        allocationBytes,
-                        operation);
-                }
-
-                _peakRetainedBytes = Math.Max(_peakRetainedBytes, prospectiveBytes);
-                if (!recorded)
-                {
-                    metricsEpoch = NativeMemoryAccounting.RecordAllocation(
-                        backingBytes,
-                        zeroed: false);
-                    recorded = true;
-                }
-            }
-
-            int floor = capacity <= 1 ? 0 : (int)(BitOperations.RoundUpToPowerOf2((uint)capacity) >> 1);
-            _slabs[index] = new Slab
-            {
-                Pointer = (IntPtr)memory,
-                AllocationBytes = backingBytes,
-                Capacity = capacity,
-                ClassLow = floor + 1,
-                ClassSpan = capacity - floor,
-                SizeClass = GetSizeClass(capacity),
-                Next = -1,
-                Token = 0,
-                State = SlabState.Free,
-                MetricsEpoch = metricsEpoch,
-                Ordinal = ordinal,
-                Index = index
-            };
-            _retainedBytes = prospectiveBytes;
-            if (allocationBytes != 0)
-            {
-                IncrementHistory(ref _freshSegmentAllocationCount);
-            }
-            _budget?.Commit(backingBytes, Id, allocationOrdinal: ordinal);
-            acquired = true;
-            return index;
-        }
-        catch (OutOfMemoryException exception)
-        {
-            throw new NativeAllocationFailedException(
-                allocationBytes,
-                OwnerKind,
-                generation: 0,
-                operation,
-                _lifecycle,
-                exception);
-        }
-        finally
-        {
-            if (!acquired)
-            {
-                if (memory != null)
-                {
-                    NativeMemory.AlignedFree(memory);
-                    // Epochs start at zero, so only the flag tells whether the
-                    // allocation was recorded.
-                    if (recorded)
-                    {
-                        NativeMemoryAccounting.RecordFree(backingBytes, detached: false, metricsEpoch);
-                    }
-                }
-
-                if (index >= 0)
-                {
-                    ReleaseReservedSlot(index);
-                }
-                _budget?.Cancel(backingBytes, Id);
-            }
-        }
-    }
-
-    private int ReserveSlabSlot()
-    {
-        if (_unusedHead >= 0)
-        {
-            int index = _unusedHead;
-            _unusedHead = _slabs[index].Next;
-            return index;
-        }
-
-        if (_slabCount != 0 && _freeHeads.Length == 0)
-        {
-            // A second record can displace a returned slab. Prepare its class
-            // table before publication, never during return or rollback.
-            int[] heads = new int[SizeClassCount];
-            Array.Fill(heads, -1);
-            _freeHeads = heads;
-        }
-
-        if (_slabCount == _slabs.Length)
-        {
-            Array.Resize(ref _slabs, checked(_slabs.Length * 2));
-        }
-
-        return _slabCount++;
-    }
-
-    private void ReleaseReservedSlot(int index)
-    {
-        if (index == _slabCount - 1)
-        {
-            _slabCount--;
-            return;
-        }
-
-        _slabs[index] = new Slab
-        {
-            State = SlabState.Unused,
-            Next = _unusedHead,
-            Index = index
-        };
-        _unusedHead = index;
-    }
-
-    // A rent's live count and payload bytes. A deferred return gives this
-    // lease its place: the count stands, and the bytes change by the
-    // difference, so a rent of the size returned last changes neither. The byte
-    // count of a rented length fits a long, so the conversions here and in
-    // DeferReturn are unchecked: a checked one costs a branch.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void AccountRent(int length)
-    {
-        long bytes = (long)CalculateByteLength(length);
-        long deferred = _deferredReturn;
-        if (deferred == bytes + 1)
-        {
-            _deferredReturn = 0;
-            return;
-        }
-
-        AccountChangedRent(bytes, deferred);
-    }
-
-    // A rent of another size than the deferred return, or with none.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void AccountChangedRent(long bytes, long deferred)
-    {
-        if (deferred != 0)
-        {
-            _deferredReturn = 0;
-            bytes -= deferred - 1;
+            map.Remove(pointer);
         }
         else
         {
-            _liveLeaseCount++;
+            map[pointer] = extra - 1;
         }
 
-        _requestedBytes += bytes;
+        return true;
     }
 
-    // Leaves a returned lease counted for the next rent to replace (see
-    // AccountRent). One deferred earlier, by a second return with no rent
-    // between them, leaves the totals now.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void DeferReturn(int length)
-    {
-        long previous = _deferredReturn;
-        _deferredReturn = (long)CalculateByteLength(length) + 1;
-        if (previous != 0)
-        {
-            _liveLeaseCount--;
-            _requestedBytes -= previous - 1;
-        }
-    }
-
-    // Takes a deferred return out of the totals before anything reads them.
-    private void SettleDeferredReturn()
-    {
-        long deferred = _deferredReturn;
-        if (deferred != 0)
-        {
-            _deferredReturn = 0;
-            _liveLeaseCount--;
-            _requestedBytes -= deferred - 1;
-        }
-    }
-
-    private void RollBackRent(int slabIndex, int length)
-    {
-        Slab slab = _slabs[slabIndex];
-        slab.State = SlabState.Free;
-        _liveLeaseCount--;
-        CacheReturnedSlab(slab);
-    }
-
-    // A lease holds its slab object, so validation reads no slot table. Tokens
-    // are never reused, and trimming or disposal resets the object to Unused,
-    // so a stale lease fails here even after its slot holds another slab.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ValidateLease(
-        Slab slab,
-        long token,
-        string operation)
-    {
-        if (slab.State != SlabState.Leased
-            || slab.Token != token)
-        {
-            ThrowStaleToken(
-                slab,
-                token,
-                operation);
-        }
-    }
-
-    // Pooled<T> is a ref struct: safe code cannot store it on the heap, capture
-    // it or carry it across an await, so every lease operation runs on the thread
-    // whose Rent passed ValidateOwner. Only the lifecycle can change since then.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ValidateLeaseOwner(string operation)
     {
@@ -1450,18 +2435,15 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
                 : "NativePool retired storage was already released.");
 
     [DoesNotReturn]
-    private void ThrowStaleToken(
-        Slab slab,
-        long token,
-        string operation) =>
+    private void ThrowStaleGen(uint expectedGen, uint currentGen, string operation) =>
         throw new NativeAllocationReturnedException(
             "The pooled lease token is stale.",
             OwnerKind,
-            generation: token,
-            currentGeneration: slab.Token,
+            generation: expectedGen & GenMask,
+            currentGeneration: currentGen & GenMask,
             operation,
-            slab.State == SlabState.Processing ? 1 : slab.BorrowCount,
-            slab.Index,
+            activeOperationCount: (currentGen & BorrowBit) != 0 ? 1 : 0,
+            allocationId: 0,
             _lifecycle);
 
     [DoesNotReturn]
@@ -1488,107 +2470,18 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             allocationId: 0,
             _lifecycle);
 
-    private void CacheReturnedSlab(int slabIndex) =>
-        CacheReturnedSlab(_slabs[slabIndex]);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void CacheReturnedSlab(Slab slab)
-    {
-        int displaced = _returnedSlabIndex;
-        _returnedSlabIndex = slab.Index;
-        _returnedLow = slab.ClassLow;
-        _returnedSpan = slab.ClassSpan;
-        slab.Next = -1;
-        if (displaced >= 0)
-        {
-            PushFreeList(displaced);
-        }
-    }
-
-    private void PushFreeList(int slabIndex)
-    {
-        Slab slab = _slabs[slabIndex];
-        int sizeClass = slab.SizeClass;
-        slab.Next = _freeHeads[sizeClass];
-        _freeHeads[sizeClass] = slabIndex;
-        _nonEmptyFreeClasses |= 1u << sizeClass;
-    }
-
-    private void RebuildFreeListsWithoutFreedSlabs()
-    {
-        Array.Fill(_freeHeads, -1);
-        _nonEmptyFreeClasses = 0;
-        _returnedSlabIndex = -1;
-        _returnedSpan = 0;
-        for (int index = 0; index < _slabCount; index++)
-        {
-            if (_slabs[index].State == SlabState.Free)
-            {
-                CacheReturnedSlab(index);
-            }
-        }
-    }
-
-    private void FreeAll()
-    {
-#pragma warning disable HLQ013 // Free only initialized slabs by writable reference.
-        for (int index = 0; index < _slabCount; index++)
-        {
-            FreeSlab(_slabs[index]);
-        }
-#pragma warning restore HLQ013
-
-        _retainedBytes = 0;
-        _budget = null;
-    }
-
-    private void FreeSlab(Slab? slab)
-    {
-        if (slab is null)
-        {
-            return;
-        }
-
-        if (slab.AllocationBytes == 0)
-        {
-            slab.Reset();
-            return;
-        }
-
-        nuint bytes = slab.AllocationBytes;
-        long metricsEpoch = slab.MetricsEpoch;
-        long ordinal = slab.Ordinal;
-        NativeMemory.AlignedFree((void*)slab.Pointer);
-        _budget?.Release(bytes, Id, allocationOrdinal: ordinal);
-        NativeMemoryAccounting.RecordFree(
-            bytes,
-            detached: false,
-            metricsEpoch);
-        _retainedBytes -= checked((long)bytes);
-        slab.Reset();
-    }
-
-    private NativeAllocationFailedException CreateAllocationFailure(
-        nuint bytes,
-        string operation) =>
-        new(
-            bytes,
-            OwnerKind,
-            generation: 0,
-            operation,
-            _lifecycle);
+    private NativeAllocationFailedException CreateAllocationFailure(nuint bytes, string operation) =>
+        new(bytes, OwnerKind, generation: 0, operation, _lifecycle);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static nuint CalculateByteLength(int length)
     {
         if (IntPtr.Size == 4)
         {
-            ulong bytes = (ulong)(uint)length
-                * (uint)Unsafe.SizeOf<T>();
+            ulong bytes = (ulong)(uint)length * (uint)Unsafe.SizeOf<T>();
             if (bytes > uint.MaxValue)
             {
-                throw new OverflowException(
-                    "The pooled byte count exceeds native addressable storage.");
+                throw new OverflowException("The pooled byte count exceeds native addressable storage.");
             }
         }
 
@@ -1604,54 +2497,20 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
 
         uint rounded = BitOperations.RoundUpToPowerOf2((uint)length);
-        return rounded == 0 || rounded > int.MaxValue
-            ? length
-            : (int)rounded;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int GetSizeClass(int capacity)
-    {
-        if (capacity <= 1)
-        {
-            return 0;
-        }
-
-        return Math.Min(
-            SizeClassCount - 1,
-            BitOperations.Log2((uint)(capacity - 1)) + 1);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private long TakeLeaseToken()
-    {
-        if (_leaseTokenCounter == long.MaxValue)
-        {
-            ThrowLeaseTokenExhausted();
-        }
-
-        return ++_leaseTokenCounter;
+        return rounded == 0 || rounded > int.MaxValue ? length : (int)rounded;
     }
 
     [DoesNotReturn]
     private static void ThrowLeaseTokenExhausted() =>
-        throw new InvalidOperationException(
-            "NativePool exhausted its lease-token authority.");
+        throw new InvalidOperationException("NativePool exhausted its lease-token authority.");
 
     [DoesNotReturn]
-    private static void ThrowIncompleteInitialization(
-        int initializedLength,
-        int requiredLength) =>
+    private static void ThrowIncompleteInitialization(int initializedLength, int requiredLength) =>
         throw new InvalidOperationException(
             $"The native lease initializer wrote {initializedLength} of {requiredLength} required elements.");
 
-    // This pool's emergency finalizer, shared through its thread; see
-    // NativeFinalizationGuard. Null once the pool returned its storage.
-    private NativeFinalizationGuard? _guard;
-
     void INativeFinalizationTarget.FinalizeNativeStorage() => FreeAll();
 
-    // After the storage is actually returned.
     private void ReleaseGuard() => ReleaseGuard(NativeThreadState.Current);
 
     private void ReleaseGuard(NativeThreadState thread)
@@ -1664,72 +2523,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
     }
 
-    // One retained slab. Leases hold the object itself, so lease checks skip
-    // the slot table; the slot index serves the free lists and diagnostics.
-    internal sealed class Slab
-    {
-        internal IntPtr Pointer;
-        internal nuint AllocationBytes;
-        internal int Capacity;
-        // The lengths of this slab's size class it holds, from ClassLow,
-        // ClassSpan of them: above half its capacity rounded up to a power of
-        // two. Kept here so a return only copies them.
-        internal int ClassLow;
-        internal int ClassSpan;
-        // The free list this slab joins.
-        internal int SizeClass;
-        internal int Next;
-        internal long Token;
-        internal int BorrowCount;
-        internal SlabState State;
-        internal int Index;
-        internal long MetricsEpoch;
-        internal long Ordinal;
-
-        // Keeps the slot index; every other field returns to an Unused slab.
-        internal void Reset()
-        {
-            Pointer = IntPtr.Zero;
-            AllocationBytes = 0;
-            Capacity = 0;
-            ClassLow = 0;
-            ClassSpan = 0;
-            SizeClass = 0;
-            Next = 0;
-            Token = 0;
-            BorrowCount = 0;
-            State = SlabState.Unused;
-            MetricsEpoch = 0;
-            Ordinal = 0;
-        }
-    }
-
     private void IncrementHistory(ref long counter) =>
         NativeOwnerHistory.Increment(ref counter, ref _historyOverflowed);
-
-    internal long[] GetSegmentOrdinals()
-    {
-        ValidateThread(nameof(GetSegmentOrdinals));
-        long[] result = new long[GetStorageCounts().Retained];
-        int index = 0;
-        foreach (ref readonly Slab slab in _slabs.AsSpan(0, _slabCount))
-        {
-            if (slab.AllocationBytes != 0)
-            {
-                result[index++] = slab.Ordinal;
-            }
-        }
-        Array.Sort(result);
-        GC.KeepAlive(this);
-        return result;
-    }
-
-    internal enum SlabState : byte
-    {
-        Unused,
-        Free,
-        Initializing,
-        Leased,
-        Processing,
-    }
 }

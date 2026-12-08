@@ -179,7 +179,9 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                 && symbols.IsAcquisition(acquisition.TargetMethod))
             {
                 origins[target.Local] = new LeaseOrigin(
-                    SymbolOf(acquisition.Instance),
+                    acquisition.TargetMethod.IsStatic
+                        ? acquisition.TargetMethod.ContainingType.GetMembers("Shared").OfType<IPropertySymbol>().FirstOrDefault()
+                        : SymbolOf(acquisition.Instance),
                     acquisition.TargetMethod.Name.IndexOf("Scoped", StringComparison.Ordinal) >= 0);
             }
             else if (operation is IInvocationOperation tryAcquisition
@@ -617,7 +619,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
 
         internal bool IsAcquisition(IMethodSymbol method) =>
             method.Name is "Rent" or "TryRent" or "Scratch" or "ScratchScoped" or "TryScratch" or "TryScratchScoped" or "Lease"
-                or "View" or "RentUninitialized" or "LeaseUninitialized" or "ScratchUninitialized" or "ScratchScopedUninitialized"
+                or "View" or "RentUninitialized" or "RentShared" or "RentSharedUninitialized" or "LeaseUninitialized" or "ScratchUninitialized" or "ScratchScopedUninitialized"
             && IsLease(method.ReturnType is INamedTypeSymbol { SpecialType: SpecialType.System_Boolean }
                 ? method.Parameters.LastOrDefault(parameter => parameter.RefKind == RefKind.Out && IsLease(parameter.Type))?.Type
                 : method.ReturnType);

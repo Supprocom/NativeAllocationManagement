@@ -40,19 +40,25 @@ public sealed class NativePoolBulkOperationTests
         // thread; lease operations rely on Rent's owner-thread check instead.
         Assert.Throws<NativeAllocationUninitializedException>(() => Execute(default, operation));
         using NativePool<int> pool = new(4, NativeMemoryReturn.Free);
+        nint stalePtr;
+        uint staleGen;
         using (Pooled<int> original = pool.Rent(4, 42))
         {
+            stalePtr = original.PointerForTest();
+            staleGen = original.GenForTest();
             Assert.Equal(-1, original.Read(static view => view.AsSpan().IndexOfAnyExcept(42)));
         }
+        uint activeGen;
         using (Pooled<int> current = pool.Rent(4, 17))
         {
-            NativeAllocationReturnedException stale = Assert.Throws<NativeAllocationReturnedException>(() => ExecuteAlias(pool, 1, operation));
+            activeGen = current.GenForTest();
+            NativeAllocationReturnedException stale = Assert.Throws<NativeAllocationReturnedException>(() => ExecuteAlias(pool, stalePtr, staleGen, operation));
             Assert.Equal(operation, stale.Operation);
             Assert.Equal(0, stale.ActiveOperationCount);
             Assert.Equal(-1, current.Read(static view => view.AsSpan().IndexOfAnyExcept(17)));
         }
         pool.Dispose();
-        Assert.Throws<NativeAllocationDisposedException>(() => ExecuteAlias(pool, 2, operation));
+        Assert.Throws<NativeAllocationDisposedException>(() => ExecuteAlias(pool, stalePtr, activeGen, operation));
     }
 
     [Fact]
@@ -60,16 +66,18 @@ public sealed class NativePoolBulkOperationTests
     {
         using NativePool<int> pool = new(4, NativeMemoryReturn.Free);
         using Pooled<int> lease = pool.Rent(4, 42);
+        nint ptr = lease.PointerForTest();
+        uint gen = lease.GenForTest();
         long before = NativeMemoryDiagnostics.Snapshot().CopiedBytes;
         lease.Access(view =>
         {
             // Internal fixture authority reproduces an alias without capturing a ref struct.
-            Pooled<int> alias = new(pool, pool.SlabForTest(0), 1, 4, 4);
+            Pooled<int> alias = new(pool, ptr, gen, 4);
             alias.CopyFrom(view.AsSpan());
             alias.CopyTo(view.AsSpan());
             Assert.Equal(-1, view.AsSpan().IndexOfAnyExcept(42));
             Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
-            Assert.Throws<InvalidOperationException>(() => pool.Return(pool.SlabForTest(0), 1, 4));
+            Assert.Throws<InvalidOperationException>(() => pool.Return(ptr, gen, 4));
         });
         Assert.Equal(before, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
@@ -85,14 +93,16 @@ public sealed class NativePoolBulkOperationTests
         });
         using NativePool<int> pool = new(4, NativeMemoryReturn.Free);
         using Pooled<int> current = pool.Rent(4, 42);
+        nint ptr = current.PointerForTest();
+        uint gen = current.GenForTest();
         Assert.Throws<ArgumentException>(() =>
         {
-            Pooled<int> alias = new(pool, pool.SlabForTest(0), 1, 4, 4);
+            Pooled<int> alias = new(pool, ptr, gen, 4);
             alias.CopyFrom([]);
         });
         Assert.Throws<ArgumentException>(() =>
         {
-            Pooled<int> alias = new(pool, pool.SlabForTest(0), 1, 4, 4);
+            Pooled<int> alias = new(pool, ptr, gen, 4);
             alias.CopyTo([]);
         });
         Assert.Equal(-1, current.Read(static view => view.AsSpan().IndexOfAnyExcept(42)));
@@ -100,9 +110,9 @@ public sealed class NativePoolBulkOperationTests
     }
 
     [SuppressMessage("Reliability", "CA2000", Justification = "This adversarial fixture forges a non-owning stale alias. The test retains and disposes the actual owning lease; disposing the forged authority would obscure the tested rejection or return another lease.")]
-    private static void ExecuteAlias(NativePool<int> pool, long token, string operation)
+    private static void ExecuteAlias(NativePool<int> pool, nint pointer, uint gen, string operation)
     {
-        Pooled<int> alias = new(pool, pool.SlabForTest(0), token, 4, 4);
+        Pooled<int> alias = new(pool, pointer, gen, 4);
         Execute(alias, operation);
     }
 
