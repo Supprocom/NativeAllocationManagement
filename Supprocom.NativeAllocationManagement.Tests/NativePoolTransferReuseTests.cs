@@ -32,11 +32,11 @@ public sealed class NativePoolTransferReuseTests
     {
         using NativeConcurrentPool<int> pool = new();
         NativeTransfer<int> first = pool.RentTransferable(3, static writer => writer.Fill(1));
-        object control = first.ControlForTest!;
+        object control = first.ControlForTest()!;
         first.Dispose();
 
         NativeTransfer<int> second = pool.RentTransferable(2, static writer => writer.Fill(4));
-        Assert.Same(control, second.ControlForTest);
+        Assert.Same(control, second.ControlForTest());
         Assert.Equal(4, second.Read(static view => view[1]));
         Assert.Equal(2, second.Length);
         Assert.Equal(0, second.CaptureSnapshot().MoveCount);
@@ -60,11 +60,11 @@ public sealed class NativePoolTransferReuseTests
         using NativeConcurrentPool<int> left = new();
         using NativeConcurrentPool<int> right = new();
         NativeTransfer<int> first = left.RentTransferable(2, static writer => writer.Fill(1));
-        object control = first.ControlForTest!;
+        object control = first.ControlForTest()!;
         first.Dispose();
 
         NativeTransfer<int>? second = right.RentTransferable(2, static writer => writer.Fill(7));
-        Assert.Same(control, second.Value.ControlForTest);
+        Assert.Same(control, second.Value.ControlForTest());
         Assert.Equal(right.Id, second.Value.CaptureSnapshot().OwnerId);
         NativeTransfer<int> moved = NativeTransfer<int>.Move(ref second);
         Assert.Equal(1, moved.CaptureSnapshot().MoveCount);
@@ -80,7 +80,7 @@ public sealed class NativePoolTransferReuseTests
         using NativeConcurrentPool<int> pool = new();
         using NativeTransfer<int> owner = pool.RentTransferable(4, static writer => writer.Fill(2));
         long representedBytes = 0;
-        for (Type? type = owner.ControlForTest!.GetType(); type is not null && type != typeof(object); type = type.BaseType)
+        for (Type? type = owner.ControlForTest()!.GetType(); type is not null && type != typeof(object); type = type.BaseType)
         {
             foreach (FieldInfo field in type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
             {

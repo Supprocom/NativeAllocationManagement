@@ -450,7 +450,7 @@ public sealed class NativeTransferTests
             static writer => writer.Fill(31));
         NativeTransfer<int> receiver =
             NativeTransfer<int>.Move(ref source);
-        return new WeakReference(receiver.ControlForTest!);
+        return new WeakReference(receiver.ControlForTest()!);
     }
 
     private sealed class TransferHolder<T>

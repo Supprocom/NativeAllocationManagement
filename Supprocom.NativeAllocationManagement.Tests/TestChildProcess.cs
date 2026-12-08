@@ -7,7 +7,7 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 internal static class TestChildProcess
 {
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The child test runner writes the unhandled failure to stderr and returns a nonzero exit code to the parent test.")]
-    private static int Main(string[] args)
+    private static async Task<int> Main(string[] args)
     {
         if (args is not ["--child-switch", var switchName, var typeName, var methodName, .. var rawArguments])
         {
@@ -35,19 +35,19 @@ internal static class TestChildProcess
             object? result = method.Invoke(instance, arguments);
             if (result is Task task)
             {
-                task.GetAwaiter().GetResult();
+                await task.ConfigureAwait(false);
             }
 
             return 0;
         }
         catch (TargetInvocationException invocation) when (invocation.InnerException is not null)
         {
-            Console.Error.WriteLine(invocation.InnerException);
+            await Console.Error.WriteLineAsync(invocation.InnerException.ToString()).ConfigureAwait(false);
             return 1;
         }
         catch (Exception failure)
         {
-            Console.Error.WriteLine(failure);
+            await Console.Error.WriteLineAsync(failure.ToString()).ConfigureAwait(false);
             return 1;
         }
         finally

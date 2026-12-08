@@ -42,7 +42,7 @@ public sealed class NativeLayoutDiagnosticContractTests
         {
             NativeLayoutDiagnosticOracle.Verify(permission.Value.CaptureSnapshot(), expected, "aligned-pending");
             permission.Value.PrepareBacking();
-            int offset = ActualPayloadOffset(permission.Value.ControlForTest!, alignment);
+            int offset = ActualPayloadOffset(permission.Value.ControlForTest()!, alignment);
             expected = NativeLayoutDiagnosticOracle.Prepared(expected, offset);
             NativeLayoutDiagnosticOracle.Verify(permission.Value.CaptureSnapshot(), expected, "aligned-prepared");
             Assert.Equal((3, 0, 3, 1), (layout.Region(first).Length, layout.Region(first).Offset, layout.Region(first).Bytes, layout.Region(first).Alignment));
@@ -129,7 +129,7 @@ public sealed class NativeLayoutDiagnosticContractTests
             expected = expected with { Reservation = expected.Reservation with { BackingPreparationFailureCount = 1 } };
             NativeLayoutDiagnosticOracle.Verify(permission.Value.CaptureSnapshot(), expected, "backing-observation-failed");
             permission.Value.PrepareBacking();
-            expected = expected with { LayoutIsPrepared = true, PayloadOffsetBytes = ActualPayloadOffset(permission.Value.ControlForTest!, 64) };
+            expected = expected with { LayoutIsPrepared = true, PayloadOffsetBytes = ActualPayloadOffset(permission.Value.ControlForTest()!, 64) };
             NativeLayoutDiagnosticOracle.Verify(permission.Value.CaptureSnapshot(), expected, "alignment-retry");
             Assert.Equal(1, budget.CaptureStatistics().AllocationCount);
         }
@@ -166,7 +166,7 @@ public sealed class NativeLayoutDiagnosticContractTests
     {
         using NativeLayoutOwner owner = CreateByteOwner(out NativeLayoutField<byte> field, out NativeMemoryBudget budget,
             out NativeLayoutDiagnosticOracle.Statistics expected);
-        object control = owner.ControlForTest!;
+        object control = owner.ControlForTest()!;
         typeof(NativeLayoutControl).GetField("_copiedBytes", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
         typeof(NativeLayoutControl).GetField("_detachedOwners", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
         using NativeTransfer<byte> copy = owner.DetachField(field, budget);

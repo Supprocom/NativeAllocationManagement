@@ -33,7 +33,7 @@ public sealed class NativePreparedPoolOwnershipRepresentationTests
             GC.Collect();
             Assert.True(weak.TryGetTarget(out NativePreparedPool<int>? owner));
             Assert.Equal(42, lease.Read(static view => view[0]));
-            Assert.Equal(1, owner.CurrentAllocationRecordCountForTest);
+            Assert.Equal(1, owner.CurrentAllocationRecordCountForTest());
             Assert.Throws<InvalidOperationException>(owner.Dispose);
             Assert.Equal(NativeOwnerLifecycle.Active, owner.CaptureDiagnosticSnapshot().Lifecycle);
         }

@@ -137,7 +137,7 @@ public sealed class NativeSharingCustodyTests
         NativeMemoryBudget budget = new(1_024);
         using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
         NativeTransfer<int>? source = Acquire(acquisition, budget, pool);
-        object? custody = source.Value.ControlForTest;
+        object? custody = source.Value.ControlForTest();
         using NativeShared<int> shared = NativeShared<int>.Create(ref source, new(1, 1));
         Assert.Same(custody, typeof(NativeShared<int>).GetField("_payload", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(shared));
         FieldInfo[] fields = typeof(NativeTransferControl<int>).GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
@@ -196,7 +196,7 @@ public sealed class NativeSharingCustodyTests
         NativeTransfer<int> stale = source.Value;
         NativeShared<int> owner = NativeShared<int>.Create(ref source, new(1, 1));
         if (!owner.TryDowngrade(out NativeWeak<int> weak, out _)) throw new InvalidOperationException("Prepared observer refused.");
-        WeakReference custody = new(stale.ControlForTest);
+        WeakReference custody = new(stale.ControlForTest());
         GC.Collect();
         GC.WaitForPendingFinalizers();
         Assert.True(custody.IsAlive);
@@ -281,7 +281,7 @@ public sealed class NativeSharingCustodyTests
         using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
         NativeTransfer<int>? source = Acquire(1, budget, pool);
         NativeTransfer<int> stale = source.Value;
-        NativeTransferControl<int> custody = (NativeTransferControl<int>)stale.ControlForTest!;
+        NativeTransferControl<int> custody = (NativeTransferControl<int>)stale.ControlForTest()!;
         NativeMemoryTestHooks.SetBeforeOperationEntry(static operation =>
         {
             if (string.Equals(operation, "NativeShared.Pin", StringComparison.Ordinal))
@@ -340,7 +340,7 @@ public sealed class NativeSharingCustodyTests
         using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
         NativeTransfer<int>? source = Acquire(acquisition, budget, pool);
         NativeTransfer<int> stale = source.Value;
-        NativeTransferControl<int> custody = (NativeTransferControl<int>)stale.ControlForTest!;
+        NativeTransferControl<int> custody = (NativeTransferControl<int>)stale.ControlForTest()!;
         NativeShared<int> shared = NativeShared<int>.Create(ref source, new(1, 1));
         Assert.True(shared.TryDowngrade(out NativeWeak<int> weak, out _));
         bool retried = false;
@@ -396,7 +396,7 @@ public sealed class NativeSharingCustodyTests
         using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
         NativeTransfer<int>? source = Acquire(acquisition, budget, pool);
         NativeTransfer<int> stale = source.Value;
-        NativeTransferControl<int> custody = (NativeTransferControl<int>)stale.ControlForTest!;
+        NativeTransferControl<int> custody = (NativeTransferControl<int>)stale.ControlForTest()!;
         NativeShared<int> shared = NativeShared<int>.Create(ref source, new(1, 1));
         Assert.True(shared.TryDowngrade(out NativeWeak<int> weak, out _));
         FieldInfo state = typeof(NativeTransferControl<int>).GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic)!;

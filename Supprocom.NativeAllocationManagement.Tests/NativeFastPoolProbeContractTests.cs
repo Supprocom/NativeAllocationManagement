@@ -240,17 +240,17 @@ public sealed class NativeFastPoolProbeContractTests
         Assert.Equal(expected.Records, pool.CurrentAllocationRecordCountForTest);
         Assert.Equal(expected.Initializations, pool.CurrentInitializationCountForTest);
         Assert.Equal(expected.Operations, pool.CurrentGenerationActiveOperationsForTest);
-        Assert.Equal((expected.SlabCapacity, expected.SlabCapacity, 0, expected.PageCapacity), pool.CurrentBankCapacitiesForTest);
+        Assert.Equal((expected.SlabCapacity, expected.SlabCapacity, 0, expected.PageCapacity), pool.CurrentBankCapacitiesForTest());
         Assert.Equal(expected.Ordinals, pool.CurrentSegmentOrdinalsForTest);
     }
 
     private static void Verify(NativePreparedPool<int> pool, Expected expected)
     {
         Assert.Equal(expected.Lifecycle, pool.CurrentLifecycle);
-        Assert.Equal(expected.Records, pool.CurrentAllocationRecordCountForTest);
+        Assert.Equal(expected.Records, pool.CurrentAllocationRecordCountForTest());
         Assert.Equal(expected.Initializations, pool.CurrentInitializationCountForTest);
         Assert.Equal(expected.Operations, pool.CurrentGenerationActiveOperationsForTest);
-        Assert.Equal((expected.SlabCapacity, expected.SlabCapacity, 0, expected.PageCapacity), pool.CurrentBankCapacitiesForTest);
+        Assert.Equal((expected.SlabCapacity, expected.SlabCapacity, 0, expected.PageCapacity), pool.CurrentBankCapacitiesForTest());
         Assert.Equal(expected.Ordinals, pool.CurrentSegmentOrdinalsForTest);
         NativeOwnerDiagnosticSnapshot actual = pool.CaptureDiagnosticSnapshot();
         Assert.Equal(expected.Lifecycle, actual.Lifecycle);
