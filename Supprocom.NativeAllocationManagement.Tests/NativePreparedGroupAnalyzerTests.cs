@@ -14,7 +14,7 @@ public sealed class NativePreparedGroupAnalyzerTests
                     1, 1, 1, 1, static (source, a, b, c, d) =>
                     { a.Fill(source[0]); b.Fill(2); c.Fill(3); d.Fill(4); },
                     out ArenaLease<int> a, out ArenaLease<int> b, out ArenaLease<int> c, out ArenaLease<int> d)) return;
-                NativeLeaseOperations.Access(a, b, c, d, static (_, _, _, _) => { });
+                NativeLeaseOperations.Access(input, a, b, c, d, static (_, _, _, _, _) => { });
             }
             finally { arena.RecycleScoped(); }
             """);
