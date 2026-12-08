@@ -197,3 +197,33 @@ static Supprocom.NativeAllocationManagement.NativeText.operator ==(Supprocom.Nat
 Supprocom.NativeAllocationManagement.NativeTextAttribute
 Supprocom.NativeAllocationManagement.NativeTextAttribute.MaxUtf8Bytes.get -> int
 Supprocom.NativeAllocationManagement.NativeTextAttribute.NativeTextAttribute(int maxUtf8Bytes) -> void
+Supprocom.NativeAllocationManagement.NativeUtf8Id
+Supprocom.NativeAllocationManagement.NativeUtf8Id.NativeUtf8Id() -> void
+Supprocom.NativeAllocationManagement.NativeUtf8Id.Equals(Supprocom.NativeAllocationManagement.NativeUtf8Id other) -> bool
+Supprocom.NativeAllocationManagement.NativeUtf8Id.IsNull.get -> bool
+override Supprocom.NativeAllocationManagement.NativeUtf8Id.Equals(object? obj) -> bool
+override Supprocom.NativeAllocationManagement.NativeUtf8Id.GetHashCode() -> int
+override Supprocom.NativeAllocationManagement.NativeUtf8Id.ToString() -> string!
+static Supprocom.NativeAllocationManagement.NativeUtf8Id.Null.get -> Supprocom.NativeAllocationManagement.NativeUtf8Id
+static Supprocom.NativeAllocationManagement.NativeUtf8Id.operator !=(Supprocom.NativeAllocationManagement.NativeUtf8Id left, Supprocom.NativeAllocationManagement.NativeUtf8Id right) -> bool
+static Supprocom.NativeAllocationManagement.NativeUtf8Id.operator ==(Supprocom.NativeAllocationManagement.NativeUtf8Id left, Supprocom.NativeAllocationManagement.NativeUtf8Id right) -> bool
+Supprocom.NativeAllocationManagement.NativeUtf8Table
+Supprocom.NativeAllocationManagement.NativeUtf8Table.NativeUtf8Table() -> void
+Supprocom.NativeAllocationManagement.NativeUtf8Table.NativeUtf8Table(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget) -> void
+Supprocom.NativeAllocationManagement.NativeUtf8Table.NativeUtf8Table(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, int initialCapacity) -> void
+Supprocom.NativeAllocationManagement.NativeUtf8Table.NativeUtf8Table(int initialCapacity) -> void
+Supprocom.NativeAllocationManagement.NativeUtf8Table.Add(scoped System.ReadOnlySpan<byte> utf8) -> Supprocom.NativeAllocationManagement.NativeUtf8Id
+Supprocom.NativeAllocationManagement.NativeUtf8Table.Add(scoped System.ReadOnlySpan<char> text) -> Supprocom.NativeAllocationManagement.NativeUtf8Id
+Supprocom.NativeAllocationManagement.NativeUtf8Table.Contains(scoped System.ReadOnlySpan<byte> utf8) -> bool
+Supprocom.NativeAllocationManagement.NativeUtf8Table.Count.get -> int
+Supprocom.NativeAllocationManagement.NativeUtf8Table.Dispose() -> void
+Supprocom.NativeAllocationManagement.NativeUtf8Table.Equals(Supprocom.NativeAllocationManagement.NativeUtf8Id id, scoped System.ReadOnlySpan<byte> utf8) -> bool
+Supprocom.NativeAllocationManagement.NativeUtf8Table.Id.get -> long
+Supprocom.NativeAllocationManagement.NativeUtf8Table.IsDisposed.get -> bool
+Supprocom.NativeAllocationManagement.NativeUtf8Table.Reset() -> void
+Supprocom.NativeAllocationManagement.NativeUtf8Table.RetainedBytes.get -> long
+Supprocom.NativeAllocationManagement.NativeUtf8Table.ToString(Supprocom.NativeAllocationManagement.NativeUtf8Id id) -> string!
+Supprocom.NativeAllocationManagement.NativeUtf8Table.TotalUtf8Bytes.get -> long
+Supprocom.NativeAllocationManagement.NativeUtf8Table.TryGetId(scoped System.ReadOnlySpan<byte> utf8, out Supprocom.NativeAllocationManagement.NativeUtf8Id id) -> bool
+Supprocom.NativeAllocationManagement.NativeUtf8Table.TryGetId(scoped System.ReadOnlySpan<char> text, out Supprocom.NativeAllocationManagement.NativeUtf8Id id) -> bool
+Supprocom.NativeAllocationManagement.NativeUtf8Table.this[Supprocom.NativeAllocationManagement.NativeUtf8Id id].get -> System.ReadOnlySpan<byte>

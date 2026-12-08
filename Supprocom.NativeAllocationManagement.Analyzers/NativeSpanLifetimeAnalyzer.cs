@@ -334,6 +334,14 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                 return ranged;
             }
 
+            if (value is IPropertyReferenceOperation { Instance: { } tableInstance } tableProp
+                && Symbols.IsSpan(tableProp.Type)
+                && _symbols.IsUtf8Table(tableInstance.Type))
+            {
+                ISymbol? idSym = tableProp.Arguments.Length >= 1 ? SymbolOf(tableProp.Arguments[0].Value) : null;
+                return new SpanFact(idSym, SymbolOf(tableInstance), scoped: false, endedBy: null, isMemory: false);
+            }
+
             if (value is IPropertyReferenceOperation { Instance: { } propInstance } propRef
                 && (Symbols.IsSpan(propRef.Type) || propRef.Property.RefKind != RefKind.None)
                 && Derive(propInstance) is SpanFact propFact)
@@ -493,13 +501,19 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            // A using over a variable disposes through IDisposable on the captured resource.
+            // A using over a variable disposes through IDisposable on the captured or converted resource.
             bool disposesCapture = invocation.Instance is IFlowCaptureReferenceOperation;
+            ITypeSymbol? receiverType = invocation.Instance is null ? null : Unwrap(invocation.Instance).Type;
             if (string.Equals(name, "Dispose", StringComparison.Ordinal)
                 && (disposesCapture
                     || _symbols.IsLease(invocation.TargetMethod.ContainingType)
                     || _symbols.IsMemoryOwner(invocation.TargetMethod.ContainingType)
-                    || _symbols.IsPoolOwner(invocation.TargetMethod.ContainingType)))
+                    || _symbols.IsPoolOwner(invocation.TargetMethod.ContainingType)
+                    || _symbols.IsBumpOwner(invocation.TargetMethod.ContainingType)
+                    || _symbols.IsLease(receiverType)
+                    || _symbols.IsMemoryOwner(receiverType)
+                    || _symbols.IsPoolOwner(receiverType)
+                    || _symbols.IsBumpOwner(receiverType)))
             {
                 End(
                     fact => SymbolEqualityComparer.Default.Equals(fact.Lease, receiver)
@@ -654,6 +668,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         private readonly INamedTypeSymbol? _nativeObjectViewAttr;
         private readonly INamedTypeSymbol? _nativeText;
         private readonly INamedTypeSymbol? _nativeList;
+        private readonly INamedTypeSymbol? _utf8Table;
 
         internal Symbols(Compilation compilation)
         {
@@ -677,6 +692,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             _nativeObjectViewAttr = runtime.GetTypeByMetadataName(Namespace + "NativeObjectViewAttribute");
             _nativeText = runtime.GetTypeByMetadataName(Namespace + "NativeText");
             _nativeList = runtime.GetTypeByMetadataName(Namespace + "NativeList`1");
+            _utf8Table = runtime.GetTypeByMetadataName(Namespace + "NativeUtf8Table");
         }
 
         internal bool IsAvailable => _pooled is not null;
@@ -767,7 +783,10 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             (operation is IInvocationOperation inv
                 && (IsNativeObjectView(inv.Type) || IsNativeTextOrListAsSpan(inv)))
             || (operation is ISimpleAssignmentOperation { Target: ILocalReferenceOperation local }
-                && IsNativeObjectView(local.Local.Type));
+                && IsNativeObjectView(local.Local.Type))
+            || (operation is IPropertyReferenceOperation { Instance: { } inst } prop
+                && IsSpan(prop.Type)
+                && IsUtf8Table(inst.Type));
 
         internal bool IsLease(ITypeSymbol? type) =>
             Is(type, _pooled) || Is(type, _preparedPooled) || Is(type, _arenaLease) || Is(type, _local) || Is(type, _mappedView);
@@ -787,7 +806,9 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             && string.Equals(invocation.TargetMethod.Name, "AsMemory", StringComparison.Ordinal)
             && IsMemoryOwner(invocation.TargetMethod.ContainingType);
 
-        internal bool IsBumpOwner(ITypeSymbol? type) => Is(type, _arena) || Is(type, _region) || Is(type, _mappedFile);
+        internal bool IsUtf8Table(ITypeSymbol? type) => Is(type, _utf8Table);
+
+        internal bool IsBumpOwner(ITypeSymbol? type) => Is(type, _arena) || Is(type, _region) || Is(type, _mappedFile) || Is(type, _utf8Table);
 
         // Span may be visible through several reference assemblies; match its definition by name.
         internal static bool IsSpan(ITypeSymbol? type) =>

@@ -60,6 +60,16 @@ internal static class Program
             return NativeObjectsBenchmark.RunWorker(args);
         }
 
+        if (args.Length != 0 && string.Equals(args[0], "--utf8-table-bench", StringComparison.Ordinal))
+        {
+            return Utf8TableBenchmark.Run(args);
+        }
+
+        if (args.Length != 0 && string.Equals(args[0], "--utf8-table-worker", StringComparison.Ordinal))
+        {
+            return Utf8TableBenchmark.RunWorker(args);
+        }
+
         if (args is ["--stress-pool", string poolThreads, string poolSeconds, string poolScenario])
         {
             return PoolStress.Run(int.Parse(poolThreads, CultureInfo.InvariantCulture), int.Parse(poolSeconds, CultureInfo.InvariantCulture), poolScenario);
