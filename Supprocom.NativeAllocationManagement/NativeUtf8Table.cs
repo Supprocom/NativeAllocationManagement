@@ -453,6 +453,20 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void ValidateIdFast(NativeUtf8Id id, string operation)
+    {
+        uint epoch = _tableEpoch;
+        if (epoch != 0
+            && id.Epoch == epoch
+            && (uint)id.Index < (uint)_count)
+        {
+            return;
+        }
+
+        _ = GetSpanSlow(id, operation);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal uint GetCachedHash(NativeUtf8Id id, string operation)
     {
         uint epoch = _tableEpoch;

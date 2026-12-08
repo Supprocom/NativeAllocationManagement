@@ -128,6 +128,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 Namespace + "MappedView`1");
             Utf8Table = runtimeAssembly.GetTypeByMetadataName(
                 Namespace + "NativeUtf8Table");
+            NativeMap = runtimeAssembly.GetTypeByMetadataName(
+                Namespace + "NativeMap`2");
+            NativeMapUtf8Ext = runtimeAssembly.GetTypeByMetadataName(
+                Namespace + "NativeMapUtf8Extensions");
             Local = runtimeAssembly.GetTypeByMetadataName(
                 Namespace + "Local`1");
             ArenaLease = runtimeAssembly.GetTypeByMetadataName(
@@ -187,6 +191,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal INamedTypeSymbol? MappedView { get; }
 
         internal INamedTypeSymbol? Utf8Table { get; }
+
+        internal INamedTypeSymbol? NativeMap { get; }
+
+        internal INamedTypeSymbol? NativeMapUtf8Ext { get; }
 
         internal INamedTypeSymbol? Local { get; }
 
@@ -313,7 +321,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 || Is(type, Arena)
                 || Is(type, ConcurrentArena)
                 || Is(type, MappedFile)
-                || Is(type, Utf8Table);
+                || Is(type, Utf8Table)
+                || Is(type, NativeMap);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2958,7 +2967,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     operation.Property.Name);
             }
 
-            if (NativeSymbols.Is(operation.Instance?.Type, _symbols.Utf8Table)
+            if ((NativeSymbols.Is(operation.Instance?.Type, _symbols.Utf8Table)
+                    || NativeSymbols.Is(operation.Instance?.Type, _symbols.NativeMap))
                 && !string.Equals(operation.Property.Name, "Id", StringComparison.Ordinal)
                 && !string.Equals(operation.Property.Name, "IsDisposed", StringComparison.Ordinal)
                 && GetOwner(Unwrap(operation.Instance)) is OwnerState utf8Owner)
@@ -3198,6 +3208,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
                 else if (IsOwnerType(value.Type) && GetOwner(value) is OwnerState owner)
                 {
+                    if (operation.Parent is IObjectCreationOperation mapCreation
+                        && NativeSymbols.Is(mapCreation.Type, _symbols.NativeMap))
+                    {
+                        CheckOwnerActive(owner, operation.Syntax, "new NativeMap");
+                        base.VisitArgument(operation);
+                        return;
+                    }
+
                     if (operation.Parent is IInvocationOperation invocation
                         && (IsTransferFactoryInvocation(invocation)
                             || IsBuilderFactoryOperation(invocation)
@@ -3209,6 +3227,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                                 invocation.TargetMethod,
                                 operation.Parameter)))
                     {
+                        if (NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.NativeMapUtf8Ext)
+                            && operation.Parameter?.Ordinal == 0)
+                        {
+                            CheckOwnerActive(owner, operation.Syntax, invocation.TargetMethod.Name);
+                        }
+
                         base.VisitArgument(operation);
                         return;
                     }
@@ -6087,6 +6111,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
             if ((string.Equals(name, "View", StringComparison.Ordinal) && NativeSymbols.Is(owner.Type, _symbols.MappedFile))
                 || (NativeSymbols.Is(owner.Type, _symbols.Utf8Table) && name is "Add" or "TryGetId" or "Contains" or "Equals" or "ToString")
+                || (NativeSymbols.Is(owner.Type, _symbols.NativeMap)
+                    && name is "TryGetValue" or "ContainsKey" or "Add" or "TryAdd" or "GetValueRef" or "GetValueRefOrAddDefault"
+                        or "AccessValue" or "Remove" or "Clear" or "EnsureCapacity" or "GetEnumerator")
                 || AcquisitionName(name) is "Rent" or "TryRent" or "TryScratch" or "TryScratchScoped" or "Lease" or "Scratch" or "LeaseScoped" or "ScratchScoped"
                 || (string.Equals(name, "Process", StringComparison.Ordinal) && NativeSymbols.Is(owner.Type, _symbols.Pool)))
             {
@@ -7646,8 +7673,18 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return IsApprovedBorrowedOwnerInvocation(invocation);
             }
 
-            if (current.Parent is not IArgumentOperation argument
-                || argument.Parent is not IInvocationOperation call)
+            if (current.Parent is not IArgumentOperation argument)
+            {
+                return false;
+            }
+
+            if (argument.Parent is IObjectCreationOperation mapCtor
+                && NativeSymbols.Is(mapCtor.Type, _symbols.NativeMap))
+            {
+                return true;
+            }
+
+            if (argument.Parent is not IInvocationOperation call)
             {
                 return false;
             }
@@ -7715,7 +7752,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (string.Equals(containing.ContainingNamespace?.ToDisplayString(), "Supprocom.NativeAllocationManagement", StringComparison.Ordinal))
             {
-                if (containing.MetadataName is "NativeText" or "NativeList`1" or "INativeObject`1")
+                if (containing.MetadataName is "NativeText" or "NativeList`1" or "INativeObject`1" or "NativeMap`2" or "NativeMapUtf8Extensions")
                 {
                     return true;
                 }
@@ -8152,6 +8189,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return true;
             }
 
+            if (NativeSymbols.Is(operation.Type, _symbols.NativeMap))
+            {
+                return !operation.Arguments.Any(a => IsNativeArena(a.Parameter?.Type));
+            }
+
             if ((NativeSymbols.Is(operation.Type, _symbols.Pool)
                     || NativeSymbols.Is(operation.Type, _symbols.PreparedPool))
                 && operation.Constructor?.Parameters.Length == 2
@@ -8456,7 +8498,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 || NativeSymbols.Is(type, _symbols.PreparedPool)
                 || NativeSymbols.Is(type, _symbols.ConcurrentPool)
                 || NativeSymbols.Is(type, _symbols.MappedFile)
-                || NativeSymbols.Is(type, _symbols.Utf8Table);
+                || NativeSymbols.Is(type, _symbols.Utf8Table)
+                || NativeSymbols.Is(type, _symbols.NativeMap);
         }
 
         private bool IsNativeRegion(ITypeSymbol? type)
