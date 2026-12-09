@@ -147,7 +147,7 @@ public sealed class NativeWorkspaceTests
             Assert.IsType<NativeWorkspace<int>>(
                 workspace);
 
-        Exception? exception = RunOnThread(state.Reset);
+        Exception? exception = RunOnThread(() => _ = state.GetStatistics());
         InvalidOperationException invalid =
             Assert.IsType<InvalidOperationException>(exception);
         Assert.Contains("owning thread", invalid.Message, StringComparison.Ordinal);

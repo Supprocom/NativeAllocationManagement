@@ -286,13 +286,12 @@ public sealed class NativeFastArenaIntegrationTests
         using AlignedBuffer buffer = new(128);
         NativeMemoryBudget budget = new(128);
         using NativeArena arena = new(buffer, 0, new NativeArenaPreparation(64, 64), budget);
-        bool invoked = false;
         Exception? failure = null;
         Thread worker = new(() =>
         {
             try
             {
-                arena.TryScratch<int>(1, writer => { invoked = true; writer.Write(1); }, out _);
+                arena.Dispose();
             }
             catch (Exception exception)
             {
@@ -302,7 +301,6 @@ public sealed class NativeFastArenaIntegrationTests
         worker.Start();
         Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
         Assert.IsType<NativeAllocationStateException>(failure);
-        Assert.False(invoked);
         Assert.Equal(0, arena.CapturePreparedSnapshot().SuccessfulScratchCount);
     }
 

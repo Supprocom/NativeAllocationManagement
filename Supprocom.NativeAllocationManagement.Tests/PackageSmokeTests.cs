@@ -2426,6 +2426,7 @@ public sealed class PackageSmokeTests
         generatedProject.Root!.Element("PropertyGroup")!.Add(new XElement("AllowUnsafeBlocks", "true"));
         generatedProject.Save(project);
         string ownershipDiagnostics = string.Join(", ", new Analyzers.NativeAllocationAnalyzer().SupportedDiagnostics
+            .Concat(new Analyzers.NativeThreadConfinementAnalyzer().SupportedDiagnostics)
             .Select(static descriptor => descriptor.Id).Order(StringComparer.Ordinal));
         foreach (string source in new[] { "NativeGeneratedScenarios.cs", "NativeGeneratedScenarios.Concurrent.cs",
             "NativeGeneratedScenarios.StorageBoundaries.cs", "NativeGeneratedScenarios.MappedBoundaries.cs" })
@@ -2520,7 +2521,7 @@ public sealed class PackageSmokeTests
             """
             : string.Empty;
         string noWarn = suppressDiagnostics
-            ? "<NoWarn>$(NoWarn);NAM1003;NAM1004;NAM1007;NAM1009</NoWarn>"
+            ? "<NoWarn>$(NoWarn);NAM1003;NAM1004;NAM1007;NAM1009;NAM1059</NoWarn>"
             : string.Empty;
         File.WriteAllText(
             Path.Combine(consumerRoot, "Consumer.csproj"),

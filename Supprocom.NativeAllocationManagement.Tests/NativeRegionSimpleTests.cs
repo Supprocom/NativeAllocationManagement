@@ -194,7 +194,7 @@ public sealed class NativeRegionSimpleTests
         {
             try
             {
-                kernel.ValidateActive("cross-thread test");
+                _ = kernel.GetDiagnosticSnapshot();
             }
             catch (Exception exception)
             {

@@ -1057,8 +1057,7 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     {
         if (_fastActive != 0
             && (_arenaKernel is null || _arenaKernel._viewStamp == _arenaStamp)
-            && (_pool is null || _pool.CurrentLifecycle == NativeOwnerLifecycle.Active)
-            && _owner.IsCurrent())
+            && (_pool is null || _pool.CurrentLifecycle == NativeOwnerLifecycle.Active))
         {
             return;
         }
@@ -1072,8 +1071,7 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
         if (_fastActive != 0
             && _activeBorrowCount == 0
             && (_arenaKernel is null || _arenaKernel._viewStamp == _arenaStamp)
-            && (_pool is null || _pool.CurrentLifecycle == NativeOwnerLifecycle.Active)
-            && _owner.IsCurrent())
+            && (_pool is null || _pool.CurrentLifecycle == NativeOwnerLifecycle.Active))
         {
             return;
         }
@@ -1084,11 +1082,6 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ValidateActiveExtended(string operation)
     {
-        if (!_owner.IsCurrent())
-        {
-            ThrowWrongThread(operation);
-        }
-
         if (_lifecycle == NativeOwnerLifecycle.Disposed)
         {
             throw new NativeAllocationDisposedException(

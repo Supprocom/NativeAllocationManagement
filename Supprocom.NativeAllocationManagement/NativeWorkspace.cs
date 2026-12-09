@@ -353,7 +353,6 @@ public sealed class NativeWorkspace<T> : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ValidateAvailable(string operation)
     {
-        ValidateOwnerThread(operation);
         if (_state != Active)
         {
             ThrowDisposed();

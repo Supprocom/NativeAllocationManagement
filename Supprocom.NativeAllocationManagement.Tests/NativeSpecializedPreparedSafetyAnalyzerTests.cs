@@ -83,6 +83,7 @@ public sealed class NativeSpecializedPreparedSafetyAnalyzerTests
         string source = $$"""
             using System;
             using Supprocom.NativeAllocationManagement;
+            [NativeThreadConfined]
             public sealed class Sample : IDisposable
             {
                 private readonly NativePreparedPool<int> _pool = new(new NativePoolPreparation(1, 1, 1), null);

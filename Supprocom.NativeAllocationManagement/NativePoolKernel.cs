@@ -1739,6 +1739,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     /// <summary>Reads the current typed slab state.</summary>
     public NativeOwnerStatistics GetStatistics()
     {
+        ValidateThread(nameof(GetStatistics));
         ValidateOwner(nameof(GetStatistics));
         var counts = GetStorageCounts();
 
@@ -1896,6 +1897,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     internal nuint TrimRetainedMemory(nuint byteBudget)
     {
+        ValidateThread(nameof(TrimRetainedMemory));
         ValidateOwner(nameof(TrimRetainedMemory));
         IncrementHistory(ref _trimCallCount);
         nuint released = 0;
@@ -1968,6 +1970,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     /// <summary>Ends worker-thread use and converts this pool into cleanup-only authority.</summary>
     public void Retire()
     {
+        ValidateThread(nameof(Retire));
         ValidateOwner(nameof(Retire));
         if (_liveLeaseCount != 0 || _activeBorrowCount != 0 || _initializingCount != 0)
         {
@@ -2434,7 +2437,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ValidateOwner(string operation)
     {
-        ValidateThread(operation);
         if (_lifecycle != NativeOwnerLifecycle.Active)
         {
             ThrowDisposed(operation);
@@ -2634,8 +2636,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         if (ChunkClassCount() > 0
             && _lifecycle == NativeOwnerLifecycle.Active
             && (uint)(a >> 32) == _expectedRefHigh32
-            && (gen & (StandaloneBit | LeasedBit)) == LeasedBit
-            && _owner.IsCurrent())
+            && (gen & (StandaloneBit | LeasedBit)) == LeasedBit)
         {
             NativeHandleBits.UnpackPoolChunked(a, b, out uint chunkId, out uint chunkEpoch, out uint slot, out _);
             int shift = ByteShiftForClass(0);

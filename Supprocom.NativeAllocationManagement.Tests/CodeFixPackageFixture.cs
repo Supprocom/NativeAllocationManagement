@@ -89,7 +89,7 @@ internal static class CodeFixPackageFixture
             }
 
             private static Task<ImmutableArray<Diagnostic>> Analyze(Compilation compilation) => compilation
-                .WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new NativeAllocationAnalyzer())).GetAnalyzerDiagnosticsAsync();
+                .WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new NativeAllocationAnalyzer(), new NativeThreadConfinementAnalyzer())).GetAnalyzerDiagnosticsAsync();
 
             private static void Verify(Assembly assembly, string expected)
             {

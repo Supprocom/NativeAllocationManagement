@@ -75,6 +75,7 @@ public abstract unsafe class NativePreparedPoolBase
 
     private protected NativeOwnerStatistics GetStatisticsCore(int elementSize)
     {
+        ValidateThread("GetStatistics");
         ValidateOwner("GetStatistics");
         var counts = GetStorageCounts(elementSize);
 
@@ -144,6 +145,7 @@ public abstract unsafe class NativePreparedPoolBase
 
     private protected nuint TrimRetainedMemoryCore(nuint byteBudget)
     {
+        ValidateThread("TrimRetainedMemory");
         ValidateOwner("TrimRetainedMemory");
         IncrementHistory(ref _trimCallCount);
         nuint released = 0;
@@ -182,6 +184,7 @@ public abstract unsafe class NativePreparedPoolBase
 
     private protected void RetireCore()
     {
+        ValidateThread("Retire");
         ValidateOwner("Retire");
         // Initializing and borrowed slots are included in the live count. Return
         // cannot decrement it while borrowed, so no redundant slot scan is needed.
@@ -231,7 +234,6 @@ public abstract unsafe class NativePreparedPoolBase
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private protected void ValidateOwner(string operation)
     {
-        ValidateThread(operation);
         if (_lifecycle != NativeOwnerLifecycle.Active)
         {
             ThrowDisposed(operation);

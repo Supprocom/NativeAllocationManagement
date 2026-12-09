@@ -3,6 +3,10 @@ Supprocom.NativeAllocationManagement.Analyzers.NativeObjectUsageAnalyzer
 Supprocom.NativeAllocationManagement.Analyzers.NativeObjectUsageAnalyzer.NativeObjectUsageAnalyzer() -> void
 override Supprocom.NativeAllocationManagement.Analyzers.NativeObjectUsageAnalyzer.Initialize(Microsoft.CodeAnalysis.Diagnostics.AnalysisContext! context) -> void
 override Supprocom.NativeAllocationManagement.Analyzers.NativeObjectUsageAnalyzer.SupportedDiagnostics.get -> System.Collections.Immutable.ImmutableArray<Microsoft.CodeAnalysis.DiagnosticDescriptor!>
+Supprocom.NativeAllocationManagement.Analyzers.NativeThreadConfinementAnalyzer
+Supprocom.NativeAllocationManagement.Analyzers.NativeThreadConfinementAnalyzer.NativeThreadConfinementAnalyzer() -> void
+override Supprocom.NativeAllocationManagement.Analyzers.NativeThreadConfinementAnalyzer.Initialize(Microsoft.CodeAnalysis.Diagnostics.AnalysisContext! context) -> void
+override Supprocom.NativeAllocationManagement.Analyzers.NativeThreadConfinementAnalyzer.SupportedDiagnostics.get -> System.Collections.Immutable.ImmutableArray<Microsoft.CodeAnalysis.DiagnosticDescriptor!>
 *REMOVED*override Supprocom.NativeAllocationManagement.Analyzers.NativeLeaseStateAnalyzer.Initialize(Microsoft.CodeAnalysis.Diagnostics.AnalysisContext! context) -> void
 *REMOVED*override Supprocom.NativeAllocationManagement.Analyzers.NativeLeaseStateAnalyzer.SupportedDiagnostics.get -> System.Collections.Immutable.ImmutableArray<Microsoft.CodeAnalysis.DiagnosticDescriptor!>
 *REMOVED*Supprocom.NativeAllocationManagement.Analyzers.NativeLeaseStateAnalyzer

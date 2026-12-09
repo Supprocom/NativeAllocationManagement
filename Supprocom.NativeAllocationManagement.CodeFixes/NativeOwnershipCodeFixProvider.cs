@@ -16,7 +16,7 @@ namespace Supprocom.NativeAllocationManagement.CodeFixes;
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(NativeOwnershipCodeFixProvider)), Shared]
 public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
 {
-    private static readonly ImmutableArray<string> DiagnosticIds = ImmutableArray.Create("NAM1006", "NAM1025", "NAM1031", "NAM1038");
+    private static readonly ImmutableArray<string> DiagnosticIds = ImmutableArray.Create("NAM1006", "NAM1025", "NAM1031", "NAM1038", "NAM1058");
     /// <inheritdoc />
     public override ImmutableArray<string> FixableDiagnosticIds => DiagnosticIds;
     /// <summary>Batch fixing is deliberately unsupported: each ownership transformation needs independent semantic proof.</summary>
@@ -33,6 +33,17 @@ public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
         {
             cancellationToken.ThrowIfCancellationRequested();
             SyntaxNode node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
+            if (string.Equals(diagnostic.Id, "NAM1058", StringComparison.Ordinal))
+            {
+                TypeDeclarationSyntax? typeDeclaration = node.FirstAncestorOrSelf<TypeDeclarationSyntax>();
+                if (typeDeclaration is null || !TryBuildThreadConfinedDeclaration(root, typeDeclaration, model, cancellationToken, out TypeDeclarationSyntax? annotatedType)) continue;
+                Document annotatedCandidate = context.Document.WithSyntaxRoot(root.ReplaceNode(typeDeclaration, annotatedType!));
+                if (!await ProvesCorrectionAsync(context.Document, annotatedCandidate, diagnostic.Id, cancellationToken).ConfigureAwait(false)) continue;
+                context.RegisterCodeFix(CodeAction.Create("Mark [NativeThreadConfined]", _ => Task.FromResult(annotatedCandidate),
+                    equivalenceKey: "NAM.MarkThreadConfined"), diagnostic);
+                continue;
+            }
+
             LocalDeclarationStatementSyntax? declaration = node.FirstAncestorOrSelf<LocalDeclarationStatementSyntax>();
             if (declaration is null || !CanAddUsing(declaration, model, cancellationToken)) continue;
             LocalDeclarationStatementSyntax replacement = declaration
@@ -109,7 +120,62 @@ public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
 
     private static string Key(Diagnostic diagnostic) => diagnostic.Id + ":" + diagnostic.GetMessage(CultureInfo.InvariantCulture);
 
+    private static bool TryBuildThreadConfinedDeclaration(
+        SyntaxNode root,
+        TypeDeclarationSyntax typeDeclaration,
+        SemanticModel model,
+        CancellationToken cancellationToken,
+        out TypeDeclarationSyntax? replacement)
+    {
+        replacement = null;
+        if (typeDeclaration is InterfaceDeclarationSyntax) return false;
+        INamedTypeSymbol? attrType = model.Compilation.GetTypeByMetadataName("Supprocom.NativeAllocationManagement.NativeThreadConfinedAttribute");
+        IAssemblySymbol? runtime = model.Compilation.GetTypeByMetadataName("Supprocom.NativeAllocationManagement.NativePool`1")?.ContainingAssembly;
+        if (attrType is null || runtime is null
+            || !SymbolEqualityComparer.Default.Equals(attrType.ContainingAssembly, runtime)
+            || SymbolEqualityComparer.Default.Equals(runtime, model.Compilation.Assembly))
+        {
+            return false;
+        }
+
+        if (model.GetDeclaredSymbol(typeDeclaration, cancellationToken) is not INamedTypeSymbol symbol || symbol.IsRefLikeType) return false;
+        if (typeDeclaration.Modifiers.Any(SyntaxKind.AbstractKeyword) || typeDeclaration.Modifiers.Any(SyntaxKind.StaticKeyword)) return false;
+        if (typeDeclaration.Members.OfType<DestructorDeclarationSyntax>().Any()) return false;
+
+        bool hasUsing = root.DescendantNodes().OfType<UsingDirectiveSyntax>()
+            .Any(static u => u.Alias is null && u.StaticKeyword.IsKind(SyntaxKind.None)
+                && string.Equals(u.Name?.ToString(), "Supprocom.NativeAllocationManagement", StringComparison.Ordinal));
+        NameSyntax attrName = SyntaxFactory.ParseName(hasUsing
+            ? "NativeThreadConfined"
+            : "Supprocom.NativeAllocationManagement.NativeThreadConfined");
+
+        TypeDeclarationSyntax updated = typeDeclaration;
+        bool alreadyHasAttr = symbol.GetAttributes().Any(a => SymbolEqualityComparer.Default.Equals(a.AttributeClass, attrType));
+        if (!alreadyHasAttr)
+        {
+            AttributeListSyntax attributeList = SyntaxFactory.AttributeList(
+                SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Attribute(attrName)));
+            updated = updated.AddAttributeLists(attributeList);
+        }
+
+        if (!symbol.IsValueType && !updated.Modifiers.Any(SyntaxKind.SealedKeyword))
+        {
+            int insertIndex = updated.Modifiers.IndexOf(SyntaxKind.PartialKeyword);
+            SyntaxToken sealedToken = SyntaxFactory.Token(SyntaxKind.SealedKeyword).WithTrailingTrivia(SyntaxFactory.Space);
+            SyntaxTokenList modifiers = insertIndex >= 0
+                ? updated.Modifiers.Insert(insertIndex, sealedToken)
+                : updated.Modifiers.Add(sealedToken);
+            updated = updated.WithModifiers(modifiers);
+        }
+
+        if (updated == typeDeclaration) return false;
+        replacement = updated.WithAdditionalAnnotations(Formatter.Annotation);
+        return true;
+    }
+
     private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(Compilation compilation, CancellationToken cancellationToken) =>
-        await compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new NativeAllocationAnalyzer()))
+        await compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(
+                new NativeAllocationAnalyzer(),
+                new NativeThreadConfinementAnalyzer()))
             .GetAnalyzerDiagnosticsAsync(cancellationToken).ConfigureAwait(false);
 }

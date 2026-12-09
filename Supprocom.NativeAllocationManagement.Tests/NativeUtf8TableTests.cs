@@ -171,7 +171,7 @@ public sealed class NativeUtf8TableTests
             {
                 try
                 {
-                    _ = a.Add("X"u8);
+                    a.Dispose();
                 }
                 catch (NativeAllocationStateException ex)
                 {
