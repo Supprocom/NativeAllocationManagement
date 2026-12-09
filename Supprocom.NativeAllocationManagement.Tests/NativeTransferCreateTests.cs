@@ -32,6 +32,43 @@ public sealed class NativeTransferCreateTests
         Assert.Equal(0, empty.Length);
         empty.Dispose();
         Assert.Throws<ArgumentOutOfRangeException>(static () => NativeTransfer<int>.Create(-1, 0));
+
+        NativeMemoryBudget budget = new(64);
+        Assert.Throws<ArgumentNullException>(static () => NativeTransfer<int>.Create(null!, [1, 2]));
+        Assert.Throws<ArgumentNullException>(static () => NativeTransfer<int>.Create(null!, 4, 0));
+        Assert.Throws<ArgumentNullException>(static () => NativeTransfer<int>.CreateUninitialized(null!, 4));
+        Assert.Throws<ArgumentOutOfRangeException>(() => NativeTransfer<int>.Create(budget, -1, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => NativeTransfer<int>.CreateUninitialized(budget, -1));
+
+        NativeTransfer<int> budgetedEmptySpan = NativeTransfer<int>.Create(budget, []);
+        NativeTransfer<int> budgetedEmptyFill = NativeTransfer<int>.Create(budget, 0, 1);
+        NativeTransfer<int> budgetedEmptyUninit = NativeTransfer<int>.CreateUninitialized(budget, 0);
+        Assert.Equal(0, budgetedEmptySpan.Length);
+        Assert.Equal(0, budgetedEmptyFill.Length);
+        Assert.Equal(0, budgetedEmptyUninit.Length);
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+        budgetedEmptySpan.Dispose();
+        budgetedEmptyFill.Dispose();
+        budgetedEmptyUninit.Dispose();
+    }
+
+    [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1861", Justification = "One-shot expected arrays stay local to the assertions.")]
+    public void BudgetedCreateCopiesFillsAndEnforcesCeiling()
+    {
+        NativeMemoryBudget budget = new(32);
+        NativeTransfer<int> copied = NativeTransfer<int>.Create(budget, [3, 1, 4, 1]);
+        NativeTransfer<int> uninit = NativeTransfer<int>.CreateUninitialized(budget, 4);
+        uninit.Access(static view => view.AsSpan().Fill(7));
+        Assert.Equal(32, budget.CaptureStatistics().CommittedBytes);
+        Assert.Throws<NativeMemoryBudgetExceededException>(() => NativeTransfer<int>.Create(budget, 1, 5));
+        Assert.Throws<NativeMemoryBudgetExceededException>(() => NativeTransfer<int>.Create(budget, [5]));
+        Assert.Throws<NativeMemoryBudgetExceededException>(() => NativeTransfer<int>.CreateUninitialized(budget, 1));
+        Assert.Equal(new[] { 3, 1, 4, 1 }, copied.Read(static view => view.AsSpan().ToArray()));
+        Assert.Equal(new[] { 7, 7, 7, 7 }, uninit.Read(static view => view.AsSpan().ToArray()));
+        copied.Dispose();
+        uninit.Dispose();
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 
     [Fact]
@@ -67,8 +104,17 @@ public sealed class NativeTransferCreateTests
 
     [Theory]
     [InlineData("NativeTransfer<int> t = NativeTransfer<int>.Create(4, 0);", "NAM1025")]
+    [InlineData("NativeTransfer<int> t = NativeTransfer<int>.CreateUninitialized(4);", "NAM1025")]
+    [InlineData("NativeMemoryBudget b = new(64); NativeTransfer<int> t = NativeTransfer<int>.Create(b, [1, 2]);", "NAM1025")]
+    [InlineData("NativeMemoryBudget b = new(64); NativeTransfer<int> t = NativeTransfer<int>.Create(b, 4, 0);", "NAM1025")]
+    [InlineData("NativeMemoryBudget b = new(64); NativeTransfer<int> t = NativeTransfer<int>.CreateUninitialized(b, 4);", "NAM1025")]
     [InlineData("NativeTransfer<int> t = NativeTransfer<int>.Create(4, 0); NativeTransfer<int> u = t; u.Dispose();", "NAM1021")]
+    [InlineData("NativeMemoryBudget b = new(64); NativeTransfer<int> t = NativeTransfer<int>.CreateUninitialized(b, 4); NativeTransfer<int> u = t; u.Dispose();", "NAM1021")]
     [InlineData("_ = NativeTransfer<int>.Create(4, 0);", "NAM1026")]
+    [InlineData("_ = NativeTransfer<int>.CreateUninitialized(4);", "NAM1026")]
+    [InlineData("NativeMemoryBudget b = new(64); _ = NativeTransfer<int>.Create(b, [1, 2]);", "NAM1026")]
+    [InlineData("NativeMemoryBudget b = new(64); _ = NativeTransfer<int>.Create(b, 4, 0);", "NAM1026")]
+    [InlineData("NativeMemoryBudget b = new(64); _ = NativeTransfer<int>.CreateUninitialized(b, 4);", "NAM1026")]
     public async Task AnalyzerTracksCreateLikeOtherAcquisitions(string body, string expected)
     {
         Assert.Contains(expected, await NativeIdsAsync(body), StringComparer.Ordinal);
@@ -76,8 +122,13 @@ public sealed class NativeTransferCreateTests
 
     [Theory]
     [InlineData("NativeTransfer<int> t = NativeTransfer<int>.Create(4, 0); t.Dispose();")]
+    [InlineData("NativeTransfer<int> t = NativeTransfer<int>.CreateUninitialized(4); t.Dispose();")]
+    [InlineData("NativeMemoryBudget b = new(64); NativeTransfer<int> t = NativeTransfer<int>.Create(b, [1, 2]); t.Dispose();")]
+    [InlineData("NativeMemoryBudget b = new(64); NativeTransfer<int> t = NativeTransfer<int>.Create(b, 4, 0); t.Dispose();")]
+    [InlineData("NativeMemoryBudget b = new(64); NativeTransfer<int> t = NativeTransfer<int>.CreateUninitialized(b, 4); t.Dispose();")]
     [InlineData("NativeTransfer<int> t = NativeTransfer<int>.Create([1, 2]); try { _ = t.Read(static v => v[0]); } finally { t.Dispose(); }")]
     [InlineData("NativeTransfer<int>? t = NativeTransfer<int>.Create(4, 0); NativeTransfer<int> u = NativeTransfer<int>.Move(ref t); u.Dispose();")]
+    [InlineData("NativeMemoryBudget b = new(64); NativeTransfer<int>? t = NativeTransfer<int>.CreateUninitialized(b, 4); NativeTransfer<int> u = NativeTransfer<int>.Move(ref t); u.Dispose();")]
     public async Task AnalyzerAcceptsDisposedOrMovedCreate(string body)
     {
         Assert.Empty(await NativeIdsAsync(body));

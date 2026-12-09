@@ -69,19 +69,27 @@ public sealed class NativeBuilderBenchmarkTests
         ];
         foreach ((NativeBuilderLifecyclePhaseEvidence phase, long packets) in phases)
         {
-            if (implementation == NativeBuilderBenchmarkImplementation.NativeBuilder)
+            if (nativeOwnersPerPacket != 0)
             {
-                // An unbudgeted builder takes a block NAM kept for reuse when
-                // one fits, which records no allocation, so its invocations
-                // show in its copies: each packet appends every element once.
+                // Native builders (unbudgeted and budgeted under A2) reuse parked
+                // blocks when one fits (exact length when budgeted), recording no
+                // new C-runtime allocation.
                 Assert.InRange(NativeAcquisitions(phase), 0, nativeOwnersPerPacket * packets);
-                Assert.Equal(
-                    packets * options.ElementCount * sizeof(uint),
-                    phase.After.Native.CopiedBytes - phase.Before.Native.CopiedBytes);
+                if (implementation == NativeBuilderBenchmarkImplementation.NativeBuilder)
+                {
+                    Assert.Equal(
+                        packets * options.ElementCount * sizeof(uint),
+                        phase.After.Native.CopiedBytes - phase.Before.Native.CopiedBytes);
+                }
+                else
+                {
+                    long budgetAllocations = phase.After.Budget!.Value.AllocationCount - (phase.Before.Budget?.AllocationCount ?? 0);
+                    Assert.Equal(nativeOwnersPerPacket * packets, budgetAllocations);
+                }
             }
             else
             {
-                Assert.Equal(nativeOwnersPerPacket * packets, NativeAcquisitions(phase));
+                Assert.Equal(0, NativeAcquisitions(phase));
             }
         }
         NativeBuilderWorkerEvidence restored = JsonSerializer.Deserialize<NativeBuilderWorkerEvidence>(JsonSerializer.Serialize(evidence))!;
@@ -321,7 +329,10 @@ public sealed class NativeBuilderBenchmarkTests
         AssertNoBuilderCopies(lifecycle.SeparatePhaseProbe);
         long expectedAllocations = elements < 4 ? 1 : 2;
         Assert.Equal(expectedAllocations, prepared.AllocationCount);
-        Assert.Equal(expectedAllocations * 3, NativeAcquisitions(lifecycle.MeasuredBatch));
+        Assert.InRange(NativeAcquisitions(lifecycle.MeasuredBatch), 0, expectedAllocations * 3);
+        Assert.Equal(
+            expectedAllocations * 3,
+            lifecycle.MeasuredBatch.After.Budget!.Value.AllocationCount - lifecycle.Warmup.After.Budget!.Value.AllocationCount);
         Assert.Equal(lifecycle, NativeBuilderBenchmark.DeserializeWorkerEvidence(JsonSerializer.Serialize(evidence)).LifecycleEvidence);
     }
 
@@ -360,21 +371,27 @@ public sealed class NativeBuilderBenchmarkTests
         NativeBuilderBenchmarkOptions options = CreateOptions() with { ElementCount = 17, BatchSize = 4 };
         NativeMemoryBudget budget = new(capacity);
         Settle();
+        (int keptBefore, long keptBytesBefore) = KeptStorage.InCurrentEpoch<uint>();
         NativeMemoryStatistics before = NativeMemoryDiagnostics.Snapshot();
         NativeMemoryBudgetExceededException failure = await Assert.ThrowsAsync<NativeMemoryBudgetExceededException>(
             () => NativeBuilderBenchmark.RunNativeBatchAsync(options, 2, budget,
                 NativeBuilderBenchmarkImplementation.NativeBuilderBudgetedDirect));
         Settle();
+        (int keptAfter, long keptBytesAfter) = KeptStorage.InCurrentEpoch<uint>();
         NativeMemoryStatistics after = NativeMemoryDiagnostics.Snapshot();
         NativeMemoryBudgetStatistics ended = budget.CaptureStatistics();
         Assert.Equal((nuint)refusedBytes, failure.RequestedBytes);
-        // Process-wide totals: while the batch awaits, another thread's ended state can be released (a new thread
-        // registering does it), which only lowers them; a leak here would raise them. The budget's counts below are exact.
-        Assert.True(after.OutstandingNativeBytes <= before.OutstandingNativeBytes, $"{after.OutstandingNativeBytes} > {before.OutstandingNativeBytes}");
+        // Process-wide totals: disposed budgeted blocks may park for reuse in KeptStorage,
+        // and an ended thread's state can release during the batch; subtracting kept storage
+        // proves zero live leak while the budget's counts below are exact.
+        long liveBefore = before.OutstandingNativeBytes - keptBytesBefore;
+        long liveAfter = after.OutstandingNativeBytes - keptBytesAfter;
+        Assert.True(liveAfter <= liveBefore, $"{liveAfter} > {liveBefore}");
         Assert.True(after.DetachedNativeBytes <= before.DetachedNativeBytes, $"{after.DetachedNativeBytes} > {before.DetachedNativeBytes}");
         Assert.True(after.RetiredNativeBytes <= before.RetiredNativeBytes, $"{after.RetiredNativeBytes} > {before.RetiredNativeBytes}");
-        Assert.Equal(allocatedOwners, after.AllocationCount - before.AllocationCount);
-        Assert.True(after.FreeCount - before.FreeCount >= allocatedOwners);
+        long physicalAllocs = after.AllocationCount - before.AllocationCount;
+        Assert.InRange(physicalAllocs, 0, allocatedOwners);
+        Assert.True((after.FreeCount - before.FreeCount) + (keptAfter - keptBefore) >= physicalAllocs);
         Assert.Equal(0, ended.CommittedBytes);
         Assert.Equal(0, ended.ReservedBytes);
         Assert.Equal(0, ended.ActiveAllocationCount);
@@ -461,19 +478,23 @@ public sealed class NativeBuilderBenchmarkTests
             NativeBudgetCapacityBytes = 16
         };
         Settle();
+        (int keptBefore, long keptBytesBefore) = KeptStorage.InCurrentEpoch<uint>();
         NativeMemoryStatistics before = NativeMemoryDiagnostics.Snapshot();
         NativeMemoryBudgetExceededException failure = await Assert.ThrowsAsync<NativeMemoryBudgetExceededException>(
             () => NativeBuilderBenchmark.RunWorkerAsync(NativeBuilderBenchmarkImplementation.NativeBuilderBudgeted, options));
+        Settle();
+        (int keptAfter, long keptBytesAfter) = KeptStorage.InCurrentEpoch<uint>();
         NativeMemoryStatistics after = NativeMemoryDiagnostics.Snapshot();
         Assert.True(failure.BudgetId > 0);
         Assert.Equal(16, failure.CapacityBytes);
         Assert.Equal((nuint)16, failure.RequestedBytes);
         Assert.Equal(0, failure.AvailableBytes);
-        Assert.Equal(before.OutstandingNativeBytes, after.OutstandingNativeBytes);
+        Assert.Equal(before.OutstandingNativeBytes - keptBytesBefore, after.OutstandingNativeBytes - keptBytesAfter);
         Assert.Equal(before.DetachedNativeBytes, after.DetachedNativeBytes);
         Assert.Equal(before.RetiredNativeBytes, after.RetiredNativeBytes);
-        Assert.Equal(1, after.AllocationCount - before.AllocationCount);
-        Assert.Equal(1, after.FreeCount - before.FreeCount);
+        long physicalAllocs = after.AllocationCount - before.AllocationCount;
+        Assert.InRange(physicalAllocs, 0, 1);
+        Assert.Equal(physicalAllocs, (after.FreeCount - before.FreeCount) + (keptAfter - keptBefore));
     }
 
     [Theory]
@@ -632,15 +653,20 @@ public sealed class NativeBuilderBenchmarkTests
         NativeBuilderBenchmarkOptions options = CreateOptions() with { ElementCount = 17, PreLease = preLease, BatchSize = 4 };
         NativeMemoryBudget budget = new(capacity);
         Settle();
+        (int keptBefore, long keptBytesBefore) = KeptStorage.InCurrentEpoch<uint>();
         NativeMemoryStatistics before = NativeMemoryDiagnostics.Snapshot();
         await Assert.ThrowsAsync<NativeMemoryBudgetExceededException>(
             () => NativeBuilderBenchmark.RunNativeBatchAsync(options, 2, budget));
+        Settle();
+        (int keptAfter, long keptBytesAfter) = KeptStorage.InCurrentEpoch<uint>();
         NativeMemoryStatistics after = NativeMemoryDiagnostics.Snapshot();
         NativeMemoryBudgetStatistics ended = budget.CaptureStatistics();
-        Assert.Equal(before.OutstandingNativeBytes, after.OutstandingNativeBytes);
+        Assert.Equal(before.OutstandingNativeBytes - keptBytesBefore, after.OutstandingNativeBytes - keptBytesAfter);
         Assert.Equal(before.DetachedNativeBytes, after.DetachedNativeBytes);
         Assert.Equal(before.RetiredNativeBytes, after.RetiredNativeBytes);
-        Assert.Equal(after.AllocationCount - before.AllocationCount, after.FreeCount - before.FreeCount);
+        Assert.Equal(
+            after.AllocationCount - before.AllocationCount,
+            (after.FreeCount - before.FreeCount) + (keptAfter - keptBefore));
         Assert.Equal(0, ended.CommittedBytes);
         Assert.Equal(0, ended.ReservedBytes);
         Assert.Equal(0, ended.ActiveAllocationCount);

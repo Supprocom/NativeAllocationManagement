@@ -4919,7 +4919,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.LayoutOwner)
                 || HasMarker(invocation.TargetMethod, _symbols.TransferFactory)
                 || invocation.TargetMethod.IsStatic
-                    && string.Equals(invocation.TargetMethod.Name, "Create", StringComparison.Ordinal)
+                    && invocation.TargetMethod.Name is "Create" or "CreateUninitialized"
                     && IsNativeTransfer(invocation.TargetMethod.ContainingType));
 
         private bool IsBuilderFactoryOperation(IOperation operation) =>

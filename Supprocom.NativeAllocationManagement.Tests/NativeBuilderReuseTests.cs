@@ -49,17 +49,36 @@ public sealed class NativeBuilderReuseTests
     }
 
     [Fact]
-    public void BudgetedBuildersNeverReuseAParkedControl()
+    public void BudgetedBuildersAndTransfersReuseExactLengthParkedControlsAndReleaseBudgetOnPark()
     {
         NativeTransfer<int> unbudgeted = Build([1], preLease: 4);
         object parked = unbudgeted.ControlForTest()!;
         unbudgeted.Dispose();
+
+        NativeMemoryBudget traced = new(1024, traceCapacity: 16);
+        using (NativeBuilder<int> tracedBuilder = new(traced, 4))
+        {
+            tracedBuilder.Append(9);
+            using NativeTransfer<int> tracedTransfer = tracedBuilder.Complete();
+            Assert.NotSame(parked, tracedTransfer.ControlForTest());
+            Assert.Equal(16, traced.CaptureStatistics().CommittedBytes);
+        }
+
+        Assert.Equal(0, traced.CaptureStatistics().CommittedBytes);
+
         NativeMemoryBudget budget = new(1024);
         using NativeBuilder<int> budgeted = new(budget, 4);
         budgeted.Append(2);
         NativeTransfer<int> transfer = budgeted.Complete();
-        Assert.NotSame(parked, transfer.ControlForTest());
+        Assert.Same(parked, transfer.ControlForTest());
+        Assert.Equal(16, budget.CaptureStatistics().CommittedBytes);
         transfer.Dispose();
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+
+        NativeTransfer<int> direct = NativeTransfer<int>.Create(budget, 4, 7);
+        Assert.Same(parked, direct.ControlForTest());
+        Assert.Equal(16, budget.CaptureStatistics().CommittedBytes);
+        direct.Dispose();
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 
@@ -209,19 +228,10 @@ public sealed class NativeBuilderReuseTests
         GC.KeepAlive(second);
     }
 
-    // High memory load frees every block the shared partitions hold.
+    // High memory load frees every block the depot holds, even on the first trim.
     [Fact]
     public void HighMemoryLoadFreesEverySharedBlock()
     {
-        if (!NativeBuilderDepotForTest.Disabled)
-        {
-            TestChildProcess.RunWithSwitch(
-                NativeBuilderDepotForTest.Switch,
-                typeof(NativeBuilderReuseTests),
-                nameof(HighMemoryLoadFreesEverySharedBlock));
-            return;
-        }
-
         NativeMemoryTestHooks.Reset();
         NativeTransfer<LoadProbe>[] transfers = new NativeTransfer<LoadProbe>[16];
         for (int index = 0; index < transfers.Length; index++)
@@ -231,8 +241,7 @@ public sealed class NativeBuilderReuseTests
 
         NativeThreadState worker = TestThread.Run(() =>
         {
-            // Without the depot, what the stack cannot hold goes to the shared
-            // partitions.
+            // Eight fill the stack; the next eight spill the first magazine to the depot.
             foreach (NativeTransfer<LoadProbe> transfer in transfers)
             {
                 transfer.Dispose();
@@ -354,50 +363,108 @@ public sealed class NativeBuilderReuseTests
     [Fact]
     public void DisposeLeavesAControlAloneOnceAnotherThreadReusedIt()
     {
-        // Without the depot, a full stack sends the next return to a shared partition.
-        if (!NativeBuilderDepotForTest.Disabled)
-        {
-            TestChildProcess.RunWithSwitch(
-                NativeBuilderDepotForTest.Switch,
-                typeof(NativeBuilderReuseTests),
-                nameof(DisposeLeavesAControlAloneOnceAnotherThreadReusedIt));
-            return;
-        }
-
-        // Fill this thread's stack so the next return overflows into a shared partition.
-        NativeTransfer<int>[] fillers = new NativeTransfer<int>[8];
+        NativeTransfer<HandOffProbe>[] fillers = new NativeTransfer<HandOffProbe>[7];
         for (int index = 0; index < fillers.Length; index++)
         {
-            fillers[index] = NativeTransfer<int>.Create(4, index);
+            fillers[index] = NativeTransfer<HandOffProbe>.Create(4, new HandOffProbe(index));
         }
 
-        NativeTransfer<int> overflow = NativeTransfer<int>.Create(4, 99);
-        object control = overflow.ControlForTest()!;
-        foreach (NativeTransfer<int> filler in fillers)
+        NativeTransfer<HandOffProbe> eighth = NativeTransfer<HandOffProbe>.Create(4, new HandOffProbe(99));
+        NativeTransfer<HandOffProbe> speller = NativeTransfer<HandOffProbe>.Create(4, new HandOffProbe(100));
+        object control = eighth.ControlForTest()!;
+        foreach (NativeTransfer<HandOffProbe> filler in fillers)
         {
             filler.Dispose();
         }
 
-        NativeTransfer<int>? reused = null;
-        NativeBuilderControl<int>.AfterSharedHandOffForTest = () => RunOnNewThread(() =>
+        NativeTransfer<HandOffProbe>? reused = null;
+        NativeBuilderControl<HandOffProbe>.AfterSharedHandOffForTest = () =>
         {
-            reused = NativeTransfer<int>.Create(4, 7);
-        });
+            NativeBuilderControl<HandOffProbe>.AfterSharedHandOffForTest = null;
+            // Spills the full 8-item stack (with eighth on top) to the depot,
+            // then another thread takes and reuses eighth before eighth.Dispose returns.
+            speller.Dispose();
+            RunOnNewThread(() =>
+            {
+                reused = NativeTransfer<HandOffProbe>.Create(4, new HandOffProbe(7));
+            });
+        };
         try
         {
-            overflow.Dispose();
+            eighth.Dispose();
         }
         finally
         {
-            NativeBuilderControl<int>.AfterSharedHandOffForTest = null;
+            NativeBuilderControl<HandOffProbe>.AfterSharedHandOffForTest = null;
         }
 
-        NativeTransfer<int> current = reused!.Value;
+        NativeTransfer<HandOffProbe> current = reused!.Value;
         Assert.Same(control, current.ControlForTest());
-        Assert.Equal(7, current.Read(static view => view[0]));
-        Assert.ThrowsAny<InvalidOperationException>(() => overflow.Read(static view => view[0]));
+        Assert.Equal(7, current.Read(static view => view[0].Value));
+        Assert.ThrowsAny<InvalidOperationException>(() => eighth.Read(static view => view[0].Value));
         current.Dispose();
     }
+
+    private readonly record struct HandOffProbe(int Value);
+
+    [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The worker failure is rethrown on the test thread.")]
+    public void MidSizeTransfersBetween64KiBAnd256KiBFlowAcrossThreadsThroughTheDepot()
+    {
+        NativeMemoryTestHooks.Reset();
+        const int BlockElements = 100 * 1024;
+        const int TotalTransfers = 64;
+        using System.Collections.Concurrent.BlockingCollection<NativeTransfer<MidSizeProbe>> queue = new(boundedCapacity: 8);
+
+        Exception? producerFailure = null;
+        NativeThreadState? producerState = null;
+        Thread producerThread = new(() =>
+        {
+            try
+            {
+                for (int i = 0; i < TotalTransfers; i++)
+                {
+                    NativeTransfer<MidSizeProbe>? created = NativeTransfer<MidSizeProbe>.Create(BlockElements, new MidSizeProbe(0x5A));
+                    producerState ??= NativeThreadState.Current;
+                    queue.Add(NativeTransfer<MidSizeProbe>.Move(ref created));
+                }
+            }
+            catch (Exception exception)
+            {
+                producerFailure = exception;
+            }
+            finally
+            {
+                queue.CompleteAdding();
+            }
+        });
+        producerThread.Start();
+
+        NativeThreadState consumer = TestThread.Run(() =>
+        {
+            foreach (NativeTransfer<MidSizeProbe> item in queue.GetConsumingEnumerable())
+            {
+                Assert.Equal((byte)0x5A, item.Read(static view => view[0].Value));
+                item.Dispose();
+            }
+        });
+
+        Assert.True(producerThread.Join(TimeSpan.FromSeconds(30)));
+        if (producerFailure is not null)
+        {
+            throw new InvalidOperationException("Producer failed.", producerFailure);
+        }
+
+        long allocations = NativeMemoryTestHooks.Snapshot().AllocationCount;
+        Assert.True(allocations <= 24, $"Expected cross-thread depot reuse at 100 KiB (<= 24 allocations for {TotalTransfers} transfers), observed {allocations}.");
+        NativeEndedThreads.ReleaseEndedForTest();
+        NativeBuilderControl<MidSizeProbe>.TrimShared(highLoad: true);
+        KeptStorage.AssertBalanced<MidSizeProbe>(NativeMemoryTestHooks.Snapshot());
+        GC.KeepAlive(producerState);
+        GC.KeepAlive(consumer);
+    }
+
+    private readonly record struct MidSizeProbe(byte Value);
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The worker failure is rethrown on the test thread.")]
     private static void RunOnNewThread(Action action)

@@ -210,7 +210,7 @@ public sealed class NativeMemoryBudgetTests
             Assert.Equal(0, snapshot.ReallocationCount);
             Assert.Equal(1, snapshot.FreeCount);
             Assert.Equal(1, snapshot.FailedAllocationCount);
-            Assert.Equal(0, NativeMemoryTestHooks.Snapshot().OutstandingNativeBytes);
+            KeptStorage.AssertBalanced<int>(NativeMemoryTestHooks.Snapshot());
         }
         finally
         {
