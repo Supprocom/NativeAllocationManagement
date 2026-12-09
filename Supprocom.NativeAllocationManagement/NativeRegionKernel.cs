@@ -462,13 +462,6 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         {
             throw CreateDisposed(operation);
         }
-
-        if (!_owner.IsCurrent())
-        {
-            throw CreateState(
-                operation,
-                "NativeRegion is confined to its construction thread.");
-        }
     }
 
     // NativeRegion and Local<T> are ref structs: safe code cannot move them off
@@ -545,6 +538,12 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     internal NativeOwnerStatistics GetStatistics()
     {
         ValidateActive(nameof(GetStatistics));
+        if (!_owner.IsCurrent())
+        {
+            throw CreateState(
+                nameof(GetStatistics),
+                "NativeRegion is confined to its construction thread.");
+        }
         long usableCapacityBytes = 0;
         for (RegionSegmentHeader* segment = _firstSegment; segment != null; segment = segment->Next)
         {

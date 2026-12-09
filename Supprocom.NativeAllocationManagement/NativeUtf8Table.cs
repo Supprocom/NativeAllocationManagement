@@ -246,8 +246,7 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
             int index = id.Index;
             if (epoch != 0
                 && id.Epoch == epoch
-                && (uint)index < (uint)_count
-                && _owner.IsCurrent())
+                && (uint)index < (uint)_count)
             {
                 Entry* e = _entries + index;
                 return new ReadOnlySpan<byte>(e->Pointer, e->Length);
@@ -261,7 +260,7 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public NativeUtf8Id Add(scoped ReadOnlySpan<byte> utf8)
     {
-        if (_tableEpoch == 0 || !_owner.IsCurrent())
+        if (_tableEpoch == 0)
         {
             ValidateActiveSlow(nameof(Add));
         }
@@ -310,7 +309,7 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetId(scoped ReadOnlySpan<byte> utf8, out NativeUtf8Id id)
     {
-        if (_tableEpoch == 0 || !_owner.IsCurrent())
+        if (_tableEpoch == 0)
         {
             ValidateActiveSlow(nameof(TryGetId));
         }
@@ -373,8 +372,7 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
         int index = id.Index;
         if (epoch != 0
             && id.Epoch == epoch
-            && (uint)index < (uint)_count
-            && _owner.IsCurrent())
+            && (uint)index < (uint)_count)
         {
             Entry* e = _entries + index;
             return e->Length == utf8.Length
@@ -446,7 +444,7 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ValidateActiveOwner(string operation)
     {
-        if (_tableEpoch == 0 || !_owner.IsCurrent())
+        if (_tableEpoch == 0)
         {
             ValidateActiveSlow(operation);
         }
@@ -473,8 +471,7 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
         int index = id.Index;
         if (epoch != 0
             && id.Epoch == epoch
-            && (uint)index < (uint)_count
-            && _owner.IsCurrent())
+            && (uint)index < (uint)_count)
         {
             return _entries[index].Hash;
         }
@@ -860,8 +857,7 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
         int index = id.Index;
         if (epoch != 0
             && id.Epoch == epoch
-            && (uint)index < (uint)_count
-            && _owner.IsCurrent())
+            && (uint)index < (uint)_count)
         {
             Entry* e = _entries + index;
             return new ReadOnlySpan<byte>(e->Pointer, e->Length);
@@ -899,11 +895,6 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ValidateActiveSlow(string operation)
     {
-        if (!_owner.IsCurrent())
-        {
-            ThrowWrongThread(operation);
-        }
-
         if (_lifecycle == NativeOwnerLifecycle.Disposed)
         {
             throw new NativeAllocationDisposedException(

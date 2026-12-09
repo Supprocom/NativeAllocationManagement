@@ -315,11 +315,11 @@ public sealed class NativeObjectStressTests
         Assert.Throws<NativeAllocationStateException>(() => _ = poolA.Get(rArena));
         Assert.Throws<NativeAllocationStateException>(() => _ = arenaB.Get(rArena));
 
-        // Wrong-thread rejection.
+        // Cold-path wrong-thread rejection (hot-path confinement is analyzer-enforced).
         _ = TestThread.Run(() =>
         {
-            Assert.Throws<NativeAllocationStateException>(() => _ = poolA.Get(rPool));
-            Assert.Throws<NativeAllocationStateException>(() => _ = arenaA.Get(rArena));
+            Assert.Throws<NativeAllocationStateException>(poolA.Dispose);
+            Assert.Throws<NativeAllocationStateException>(arenaA.Dispose);
         });
         NativeEndedThreads.ReleaseEndedForTest();
 

@@ -170,7 +170,7 @@ public sealed class NativePoolProcessTests
     {
         using NativePool<int> pool = new(2, NativeMemoryReturn.Free);
         Exception? failure = null;
-        Thread worker = new(() => failure = Record.Exception(() => pool.Process(2, 7, 0, static (_, _) => 1)));
+        Thread worker = new(() => failure = Record.Exception(pool.Dispose));
         worker.Start();
         Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
         Assert.IsType<NativeAllocationStateException>(failure);
@@ -261,7 +261,7 @@ public sealed class NativePoolProcessTests
         Assert.DoesNotContain(AnalyzerContractTests.Compile(source), static item => item.Severity == DiagnosticSeverity.Error);
         var diagnostics = await AnalyzerContractTests.AnalyzeAsync(source);
         Assert.DoesNotContain(diagnostics, static item => string.Equals(item.Id, "AD0001", StringComparison.Ordinal));
-        Assert.Equal(["NAM1007"], AnalyzerContractTests.NativeDiagnostics(diagnostics));
+        Assert.Equal(["NAM1007", "NAM1059"], AnalyzerContractTests.NativeDiagnostics(diagnostics));
     }
 
     [Theory]

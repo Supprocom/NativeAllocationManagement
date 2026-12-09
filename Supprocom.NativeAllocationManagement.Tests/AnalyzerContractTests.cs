@@ -536,6 +536,7 @@ public sealed class AnalyzerContractTests
             using Supprocom.NativeAllocationManagement;
             using System;
 
+            [NativeThreadConfined]
             public sealed class Sample : IDisposable
             {
                 private readonly NativePool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
@@ -1642,6 +1643,7 @@ public sealed class AnalyzerContractTests
             using System;
             using Supprocom.NativeAllocationManagement;
 
+            [NativeThreadConfined]
             public sealed class Delegated : IDisposable
             {
                 private readonly NativePool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
@@ -1649,6 +1651,7 @@ public sealed class AnalyzerContractTests
                 private void Release() => _pool.Dispose();
             }
 
+            [NativeThreadConfined]
             public sealed class Explicit : IDisposable
             {
                 private readonly NativePool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
@@ -1810,7 +1813,8 @@ public sealed class AnalyzerContractTests
             }
             """);
 
-        Assert.Empty(NativeDiagnostics(diagnostics));
+        Assert.DoesNotContain("NAM1015", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+        Assert.Contains("NAM1058", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
     }
 
     [Fact]
@@ -1841,7 +1845,8 @@ public sealed class AnalyzerContractTests
             }
             """);
 
-        Assert.Empty(NativeDiagnostics(diagnostics));
+        Assert.DoesNotContain("NAM1015", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+        Assert.Contains("NAM1058", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
     }
 
     [Fact]
@@ -2119,7 +2124,8 @@ public sealed class AnalyzerContractTests
                 new NativeAllocationAnalyzer(),
                 new NativeBuilderWriteAnalyzer(),
                 new NativeSpanLifetimeAnalyzer(),
-                new NativeObjectUsageAnalyzer()));
+                new NativeObjectUsageAnalyzer(),
+                new NativeThreadConfinementAnalyzer()));
         return treatWarningsAsErrors
             ? await analyzed.GetAllDiagnosticsAsync().ConfigureAwait(true)
             : await analyzed.GetAnalyzerDiagnosticsAsync().ConfigureAwait(true);

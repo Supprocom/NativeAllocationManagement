@@ -462,6 +462,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     /// <summary>Gets the current Arena storage statistics.</summary>
     internal NativeOwnerStatistics GetStatistics()
     {
+        ValidateThread(nameof(GetStatistics));
         ValidateActive(nameof(GetStatistics));
         long requestedBytes = checked(
             CountUsedBytes(_ordinary)
@@ -542,6 +543,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
 
     internal nuint TrimRetainedMemory(nuint byteBudget)
     {
+        ValidateThread(nameof(NativeArena.TrimRetainedMemory));
         ValidateBoundary(nameof(NativeArena.TrimRetainedMemory));
         NativeOwnerHistory.Increment(ref _trimCallCount, ref _historyOverflowed);
         if (_prepared)
@@ -1241,7 +1243,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ValidateActive(string operation)
     {
-        ValidateThread(operation);
         if (_lifecycle != NativeOwnerLifecycle.Active)
         {
             ThrowDisposed(operation);
@@ -1551,14 +1552,12 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ValidateObjectGeneration(ulong rawGeneration, string operation)
     {
-        ValidateThread(operation);
         ValidateHandle(rawGeneration, scopeEpoch: 0, scoped: false, operation);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void EnterObjectBorrow(ulong rawGeneration, string operation)
     {
-        ValidateThread(operation);
         _ = EnterBorrow(IntPtr.Zero, 0, rawGeneration, scopeEpoch: 0, scoped: false, operation);
     }
 
@@ -1570,7 +1569,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         nuint size = (nuint)Unsafe.SizeOf<TData>();
         nuint alignment = CalculateAlignment<TData>();
         if (_lifecycle == NativeOwnerLifecycle.Active
-            && _owner.IsCurrent()
             && !_prepared
             && _initializerActive == 0
             && _ordinarySlotCount == 0
@@ -1622,8 +1620,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         nuint size = (nuint)Unsafe.SizeOf<TData>();
         if (handle._a == _expectedArenaRefA
             && limit >= size
-            && handle._b <= limit - size
-            && _owner.IsCurrent())
+            && handle._b <= limit - size)
         {
             return ref Unsafe.AsRef<TData>(_ordinaryFirstDataStart + (nuint)handle._b);
         }

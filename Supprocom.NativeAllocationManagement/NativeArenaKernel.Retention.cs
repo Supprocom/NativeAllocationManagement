@@ -85,6 +85,7 @@ internal sealed unsafe partial class NativeArenaKernel
     /// <remarks>Rejects unconfigured owners and entered borrows or initializers before release.</remarks>
     internal nuint MaintainRetention()
     {
+        ValidateThread(nameof(NativeArena.MaintainRetention));
         ValidateBoundary(nameof(NativeArena.MaintainRetention));
         if (!_retentionEnabled)
         {

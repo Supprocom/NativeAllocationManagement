@@ -13,6 +13,7 @@ public sealed class PersistentFieldPoolAnalyzerTests
             using System;
             using Supprocom.NativeAllocationManagement;
 
+            [NativeThreadConfined]
             public sealed class Worker : IDisposable
             {
                 private readonly NativePool<int> _pool = new(preLease: 64);
@@ -253,6 +254,7 @@ public sealed class PersistentFieldPoolAnalyzerTests
             using System.Threading;
             using Supprocom.NativeAllocationManagement;
 
+            [NativeThreadConfined]
             public sealed class Worker : IDisposable
             {
                 private readonly NativePool<short> pool = new(
@@ -282,17 +284,14 @@ public sealed class PersistentFieldPoolAnalyzerTests
                     pool.ReleaseRetiredStorage();
             }
 
-            public static class Coordinator
+            public static class Runner
             {
-                public static void Release(
-                    ThreadLocal<Worker> workers)
+                public static int Execute()
                 {
-                    foreach (Worker worker in workers.Values)
-                    {
-                        worker.Dispose();
-                    }
-
-                    workers.Dispose();
+                    using Worker worker = new();
+                    int value = worker.Build();
+                    worker.Retire();
+                    return value;
                 }
             }
             """);

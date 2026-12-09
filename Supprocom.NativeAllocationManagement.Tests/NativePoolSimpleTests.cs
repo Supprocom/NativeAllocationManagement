@@ -314,9 +314,7 @@ public sealed class NativePoolSimpleTests
         {
             try
             {
-                pool.Rent(
-                    2,
-                    static writer => writer.Fill(4));
+                pool.Dispose();
             }
             catch (Exception exception)
             {

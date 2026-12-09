@@ -174,13 +174,10 @@ public sealed class NativePreparedFilledRentTests
         using NativePreparedPool<int> pool = new(new NativePoolPreparation(1, 2, 1), null);
         NativePreparedPoolStatistics before = pool.CapturePreparedSnapshot();
         Exception? failure = null;
-        Thread worker = new(() => failure = Record.Exception(() =>
-        {
-            using PreparedPooled<int> invalid = pool.Rent(2, 42);
-        }));
+        Thread worker = new(() => failure = Record.Exception(pool.Dispose));
         worker.Start();
         Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
-        Assert.Equal(nameof(NativePreparedPool<int>.Rent), Assert.IsType<NativeAllocationStateException>(failure).Operation);
+        Assert.Equal(nameof(NativePreparedPool<int>.Dispose), Assert.IsType<NativeAllocationStateException>(failure).Operation);
         Assert.Equal(before, pool.CapturePreparedSnapshot());
         Assert.Equal((nuint)8, pool.TrimRetainedMemory());
         Assert.False(pool.TryRent(2, 42, out _, out NativePoolExhaustionReason reason));

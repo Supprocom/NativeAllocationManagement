@@ -46,8 +46,8 @@ public sealed class NativeOwnerThreadTests
         TestThread.Run(() =>
         {
             passed = Check(box);
-            poolFailure = Record.Exception(() => pool.Rent(4, 1).Dispose());
-            arenaFailure = Record.Exception(() => arena.Scratch<int>(4, 1));
+            poolFailure = Record.Exception(pool.Dispose);
+            arenaFailure = Record.Exception(arena.Dispose);
         });
 
         Assert.False(passed);
@@ -75,8 +75,8 @@ public sealed class NativeOwnerThreadTests
         int theirValue = 0;
         TestThread.Run(() =>
         {
-            ownFailure = Record.Exception(() => own.Rent(4, 1).Dispose());
-            sharedFailure = Record.Exception(() => mine.Rent(4, 1).Dispose());
+            ownFailure = Record.Exception(own.Dispose);
+            sharedFailure = Record.Exception(mine.Dispose);
             theirs = NativePool<int>.Shared;
             theirValue = RentOne(theirs, 5);
         });

@@ -614,6 +614,7 @@ public sealed class NativeWorkspaceAnalyzerTests
             using System;
             using Supprocom.NativeAllocationManagement;
 
+            [NativeThreadConfined]
             public sealed class Worker : IDisposable
             {
                 private readonly NativeWorkspace<int> workspace = new(

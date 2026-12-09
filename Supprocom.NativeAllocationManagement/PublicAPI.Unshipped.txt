@@ -6,6 +6,8 @@ Supprocom.NativeAllocationManagement.NativeMemoryReturn.Reuse = 0 -> Supprocom.N
 Supprocom.NativeAllocationManagement.NativeObjectAction<TData, TState>
 Supprocom.NativeAllocationManagement.NativeObjectAttribute
 Supprocom.NativeAllocationManagement.NativeObjectAttribute.NativeObjectAttribute() -> void
+Supprocom.NativeAllocationManagement.NativeThreadConfinedAttribute
+Supprocom.NativeAllocationManagement.NativeThreadConfinedAttribute.NativeThreadConfinedAttribute() -> void
 virtual Supprocom.NativeAllocationManagement.NativeObjectAction<TData, TState>.Invoke(scoped ref TData data, scoped TState state) -> void
 Supprocom.NativeAllocationManagement.MappedView<T>
 Supprocom.NativeAllocationManagement.MappedView<T>.AsReadOnlySpan(long start) -> System.ReadOnlySpan<T>

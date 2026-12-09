@@ -397,6 +397,7 @@ internal static class NativeWorkspaceWorkerRegression
         return true;
     }
 
+    [NativeThreadConfined]
     private sealed class PersistentWorkspaceWorker : IDisposable
     {
         private readonly NativeWorkspace<int> _workspace = new(

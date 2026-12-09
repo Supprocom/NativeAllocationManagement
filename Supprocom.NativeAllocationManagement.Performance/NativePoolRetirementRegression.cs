@@ -462,6 +462,7 @@ internal static class NativePoolRetirementRegression
                 ^ (uint)values[^1];
         }
 
+        [NativeThreadConfined]
         private sealed class PersistentPoolWorker : IDisposable
         {
             // Retirement transfers cleanup to ReleaseRetiredStorage in Dispose().

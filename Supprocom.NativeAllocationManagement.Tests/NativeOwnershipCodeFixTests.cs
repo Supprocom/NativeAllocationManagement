@@ -125,7 +125,9 @@ public sealed class NativeOwnershipCodeFixTests
     private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(Document document)
     {
         Compilation compilation = (await document.Project.GetCompilationAsync(CancellationToken.None).ConfigureAwait(false))!;
-        return await compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new NativeAllocationAnalyzer()))
+        return await compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(
+                new NativeAllocationAnalyzer(),
+                new NativeThreadConfinementAnalyzer()))
             .GetAnalyzerDiagnosticsAsync(CancellationToken.None).ConfigureAwait(false);
     }
 

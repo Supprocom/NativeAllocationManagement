@@ -119,8 +119,7 @@ public sealed class NativePooledMoveTests
         {
             try
             {
-                Pooled<int> foreign = kernel.Rent(2, static writer => writer.Fill(7));
-                foreign.Dispose();
+                kernel.Dispose();
             }
             catch (Exception exception)
             {
@@ -129,7 +128,7 @@ public sealed class NativePooledMoveTests
         });
         worker.Start();
         Assert.True(worker.Join(TimeSpan.FromSeconds(5)));
-        Assert.Equal("Rent", Assert.IsType<NativeAllocationStateException>(failure).Operation);
+        Assert.Equal("Dispose", Assert.IsType<NativeAllocationStateException>(failure).Operation);
         Pooled<int> destination = Pooled<int>.Move(ref source);
         Assert.Equal(84, destination.Read(static view => view[0] + view[1]));
         destination.Dispose();

@@ -136,10 +136,7 @@ public sealed class NativePoolFilledRentTests
     {
         using NativePool<int> pool = new(2, NativeMemoryReturn.Free);
         Exception? failure = null;
-        Thread worker = new(() => failure = Record.Exception(() =>
-        {
-            using Pooled<int> invalid = pool.Rent(2, 42);
-        }));
+        Thread worker = new(() => failure = Record.Exception(pool.Dispose));
         worker.Start();
         Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
         Assert.IsType<NativeAllocationStateException>(failure);
