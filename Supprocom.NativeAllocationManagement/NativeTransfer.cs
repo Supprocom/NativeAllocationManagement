@@ -61,6 +61,42 @@ public readonly struct NativeTransfer<T> : IDisposable
         return NativeBuilderControl<T>.CreateUninitializedTransfer(length);
     }
 
+    /// <summary>[wording: Creates a budgeted transfer that owns a native copy of the values.]</summary>
+    /// <param name="budget">The shared native extent domain.</param>
+    /// <param name="values">The values copied into the new native range.</param>
+    /// <returns>The unique owning binding; dispose it or move it to the next owner.</returns>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "The factory creates the exact element type, like Move.")]
+    public static NativeTransfer<T> Create(NativeMemoryBudget budget, scoped ReadOnlySpan<T> values)
+    {
+        ArgumentNullException.ThrowIfNull(budget);
+        return NativeBuilderControl<T>.CreateTransfer(values, budget);
+    }
+
+    /// <summary>[wording: Creates a budgeted transfer of length elements, each set to value.]</summary>
+    /// <param name="budget">The shared native extent domain.</param>
+    /// <param name="length">The element count.</param>
+    /// <param name="value">The value written to every element before publication.</param>
+    /// <returns>The unique owning binding; dispose it or move it to the next owner.</returns>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "The factory creates the exact element type, like Move.")]
+    public static NativeTransfer<T> Create(NativeMemoryBudget budget, int length, T value)
+    {
+        ArgumentNullException.ThrowIfNull(budget);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        return NativeBuilderControl<T>.CreateTransfer(length, value, budget);
+    }
+
+    /// <summary>[wording: Creates a budgeted transfer of length elements without writing them.]</summary>
+    /// <param name="budget">The shared native extent domain.</param>
+    /// <param name="length">The element count.</param>
+    /// <returns>The unique owning binding; dispose it or move it to the next owner.</returns>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "The factory creates the exact element type, like Move.")]
+    public static NativeTransfer<T> CreateUninitialized(NativeMemoryBudget budget, int length)
+    {
+        ArgumentNullException.ThrowIfNull(budget);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        return NativeBuilderControl<T>.CreateUninitializedTransfer(length, budget);
+    }
+
     /// <summary>Moves unique authority without allocating and clears the source binding.</summary>
     /// <remarks>
     /// Copies of the previous capability become stale. The binding is consumed even

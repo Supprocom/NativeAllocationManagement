@@ -7,14 +7,15 @@ namespace Supprocom.NativeAllocationManagement;
 // builder writes, and Complete publishes it as the transfer control instead of
 // acquiring a second finalizable control.
 //
-// Unbudgeted controls are reused: returning one (transfer Dispose, or builder
-// Dispose before Complete) parks it with its block on a small per-thread
-// stack, and the next unbudgeted builder or transfer of the same element type
-// on that thread takes both. A full stack overflows into a few locked shared
-// partitions, from which threads with an empty stack take, so values created
-// on one thread and returned on another are reused too. Diagnostics count a
-// parked block as returned and a reused one as a new allocation, the way
-// malloc's own free lists are invisible to its callers.
+// Controls and blocks up to ParkLimitBytes are reused (except under tracing
+// budgets or injected faults): returning one (transfer Dispose, or builder
+// Dispose before Complete) releases any budget charge and parks the control
+// with its block unbudgeted on a small per-thread stack. The next unbudgeted
+// builder or transfer of the same element type takes a fitting block, and a
+// budgeted one takes an exact-length block after reserving capacity. A full
+// stack overflows as one magazine into the shared depot, from which other
+// threads take, so values created on one thread and returned on another are
+// reused too.
 internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     where T : unmanaged
 {
@@ -26,13 +27,11 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
     private static readonly int s_parkedSlot = NativeThreadState.AllocateTypedSlot();
 
-    private static readonly SharedPartition[] s_shared = SharedPartition.CreateAll();
-
-    // The depot and the shared partitions keep returned blocks for any thread,
-    // bounded per element type. Each full collection frees those no thread
-    // reused since the previous one, as NativeLargeBlocks does, and all of them
-    // under high memory load: kept storage is released in the end. A block is
-    // stamped with the count of full collections when it parks there.
+    // The depot keeps returned magazines for any thread, bounded per element
+    // type. Each full collection frees magazines no thread reused since the
+    // previous one, as NativeLargeBlocks does, and all of them under high
+    // memory load: kept storage is released in the end. A magazine is stamped
+    // with the count of full collections when it spills into the depot.
     private static int s_collections;
     private static int s_trimmerStarted;
 
@@ -59,49 +58,87 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         NativeMemoryBudget? budget,
         long ownerId)
     {
-        if (budget is null
-            && !NativeMemoryTestHooks.FaultInjectionPending
-            && ((thread.GetTyped<ParkedControls>(s_parkedSlot) is { Count: > 0 } stack
-                ? stack.TakeCurrent(thread, byteLength)
-                : null) ?? TakeFromOtherThreads(thread, byteLength)) is NativeBuilderControl<T> parked)
+        if (budget is null)
         {
-            parked.BeginLifetime(parked.TakeSpare(byteLength, ownerId), ownerId);
-            return parked;
+            if (!NativeMemoryTestHooks.FaultInjectionPending
+                && ((thread.GetTyped<ParkedControls>(s_parkedSlot) is { Count: > 0 } stack
+                    ? stack.TakeCurrent(thread, byteLength, exactLength: false)
+                    : null) ?? TakeFromOtherThreads(thread, byteLength, exactLength: false)) is NativeBuilderControl<T> parked)
+            {
+                bool unusedReserved = false;
+                parked.BeginLifetime(parked.TakeSpare(byteLength, budget: null, ownerId, ref unusedReserved), ownerId);
+                return parked;
+            }
+
+            return AcquireNew(byteLength, budget: null, ownerId, alreadyReserved: false);
         }
 
-        return AcquireNew(byteLength, budget, ownerId);
+        if (budget.TraceEnabled || NativeMemoryTestHooks.FaultInjectionPending)
+        {
+            return AcquireNew(byteLength, budget, ownerId, alreadyReserved: false);
+        }
+
+        NativeBlockAllocator.ValidateMetricsLength(byteLength);
+        bool reserved = false;
+        if (byteLength != 0)
+        {
+            budget.Reserve(byteLength, ownerId);
+            reserved = true;
+        }
+
+        try
+        {
+            if (((thread.GetTyped<ParkedControls>(s_parkedSlot) is { Count: > 0 } budgetedStack
+                ? budgetedStack.TakeCurrent(thread, byteLength, exactLength: true)
+                : null) ?? TakeFromOtherThreads(thread, byteLength, exactLength: true)) is NativeBuilderControl<T> budgetedParked)
+            {
+                NativeBlock block = budgetedParked.TakeSpare(byteLength, budget, ownerId, ref reserved);
+                budgetedParked.BeginLifetime(block, ownerId);
+                return budgetedParked;
+            }
+
+            bool alreadyReserved = reserved;
+            reserved = false;
+            return AcquireNew(byteLength, budget, ownerId, alreadyReserved);
+        }
+        finally
+        {
+            if (reserved)
+            {
+                budget.Cancel(byteLength, ownerId);
+            }
+        }
     }
 
-    // An empty stack takes a whole magazine of another thread's returns, then
-    // the single-control overflow.
+    // An empty stack takes a whole magazine of another thread's returns; a
+    // non-empty stack whose parked blocks did not fit takes one matching item.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeBuilderControl<T>? TakeFromOtherThreads(NativeThreadState thread, nuint byteLength)
+    private static NativeBuilderControl<T>? TakeFromOtherThreads(NativeThreadState thread, nuint byteLength, bool exactLength)
     {
         ParkedControls stack = thread.GetTyped<ParkedControls>(s_parkedSlot) ?? CreateParkedControls(thread);
         if (Depot.HasFull && !NativeBuilderDepotForTest.Disabled)
         {
             if (stack.Count == 0 && Depot.TryRefill(thread, stack)
-                && stack.TakeCurrent(thread, byteLength) is NativeBuilderControl<T> refilled)
+                && stack.TakeCurrent(thread, byteLength, exactLength) is NativeBuilderControl<T> refilled)
             {
                 return refilled;
             }
 
-            if (Depot.TryTakeOne(byteLength) is NativeBuilderControl<T> single)
+            if (Depot.TryTakeOne(byteLength, exactLength) is NativeBuilderControl<T> single)
             {
                 return single;
             }
         }
 
-        return (stack.Count == 0 || !NativeBuilderDepotForTest.Disabled)
-            ? SharedPartition.TryTake(s_shared, byteLength)
-            : null;
+        return null;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static NativeBuilderControl<T> AcquireNew(
         nuint byteLength,
         NativeMemoryBudget? budget,
-        long ownerId)
+        long ownerId,
+        bool alreadyReserved)
     {
         NativeBlock block = budget is null
             ? NativeBlockAllocator.AllocateReusable(
@@ -114,7 +151,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 nameof(NativeBuilder<T>),
                 "NativeBuilder.Constructor",
                 budget,
-                ownerId: ownerId);
+                ownerId: ownerId,
+                alreadyReserved: alreadyReserved);
         try
         {
             return new NativeBuilderControl<T>(block);
@@ -128,13 +166,13 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
     // A direct transfer runs no user code before publication: the copy or fill
     // cannot fail, so the acquired control publishes without a builder.
-    internal static unsafe NativeTransfer<T> CreateTransfer(scoped ReadOnlySpan<T> values)
+    internal static unsafe NativeTransfer<T> CreateTransfer(scoped ReadOnlySpan<T> values, NativeMemoryBudget? budget = null)
     {
         NativeThreadState thread = PrepareThread();
         NativeBuilderControl<T> control = Acquire(
             thread,
             (nuint)values.Length * (nuint)Unsafe.SizeOf<T>(),
-            budget: null,
+            budget,
             NativeOwnerIdentity.Next(thread));
         Span<T> destination = new((void*)control.Pointer, values.Length);
         values.CopyTo(destination);
@@ -142,25 +180,25 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         return control.PublishInstalled(values.Length);
     }
 
-    internal static unsafe NativeTransfer<T> CreateTransfer(int length, T value)
+    internal static unsafe NativeTransfer<T> CreateTransfer(int length, T value, NativeMemoryBudget? budget = null)
     {
         NativeThreadState thread = PrepareThread();
         NativeBuilderControl<T> control = Acquire(
             thread,
             checked((nuint)length * (nuint)Unsafe.SizeOf<T>()),
-            budget: null,
+            budget,
             NativeOwnerIdentity.Next(thread));
         new Span<T>((void*)control.Pointer, length).Fill(value);
         return control.PublishInstalled(length);
     }
 
-    internal static NativeTransfer<T> CreateUninitializedTransfer(int length)
+    internal static NativeTransfer<T> CreateUninitializedTransfer(int length, NativeMemoryBudget? budget = null)
     {
         NativeThreadState thread = PrepareThread();
         NativeBuilderControl<T> control = Acquire(
             thread,
             checked((nuint)length * (nuint)Unsafe.SizeOf<T>()),
-            budget: null,
+            budget,
             NativeOwnerIdentity.Next(thread));
         return control.PublishInstalled(length);
     }
@@ -246,7 +284,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     }
 
     private static bool CanPark(NativeBlock block) =>
-        block.Budget is null
+        block.Budget?.TraceEnabled != true
         && block.ByteLength <= ParkLimitBytes
         && !NativeMemoryTestHooks.FaultInjectionPending;
 
@@ -287,20 +325,15 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         {
             BecomeParked(block);
             stack.Push(this, block.ByteLength);
+            AfterSharedHandOffForTest?.Invoke();
             return true;
         }
 
-        if (!SharedPartition.TryPark(s_shared, this, block))
-        {
-            return false;
-        }
-
-        AfterSharedHandOffForTest?.Invoke();
-        return true;
+        return false;
     }
 
-    // Runs after a control became visible to other threads and before the
-    // returning call completes, so a test can reuse it inside that window.
+    // Runs after a control parked and before the returning call completes, so a
+    // test can spill and reuse it on another thread inside that window.
     internal static Action? AfterSharedHandOffForTest { get; set; }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -312,16 +345,12 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         }
     }
 
-    // Removes under each lock and frees outside it, as NativeLargeBlocks does:
-    // recording a free can register the calling thread.
+    // Removes under the depot lock and frees outside it, as NativeLargeBlocks
+    // does: recording a free can register the calling thread.
     internal static void TrimShared(bool highLoad)
     {
         int previous = Interlocked.Increment(ref s_collections) - 1;
         Depot.Trim(previous, highLoad);
-        foreach (SharedPartition partition in s_shared)
-        {
-            partition.Trim(previous, highLoad);
-        }
     }
 
     private sealed class Trimmer
@@ -353,12 +382,18 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
     // Everything the returning thread writes happens here, before the control
     // becomes visible in a reuse slot; it keeps its finalizer registration.
-    // The parked block stays counted as outstanding, as all storage NAM keeps
-    // for reuse does: parking and reusing it record nothing, and a free is
-    // recorded when it is freed.
+    // A budgeted block releases its budget charge as it parks, so no parked
+    // block is charged to a budget. The parked block stays counted as
+    // outstanding, as all storage NAM keeps for reuse does: parking and reusing
+    // it record nothing, and a free is recorded when it is freed.
     private void BecomeParked(NativeBlock block)
     {
-        _spare.Set(block);
+        if (block.Pointer != IntPtr.Zero)
+        {
+            block.Budget?.Release(block.ByteLength, block.OwnerId, allocationOrdinal: 1);
+        }
+
+        _spare.Set(block with { Budget = null });
         CompleteStorageReturn();
         _parked = true;
         PublishControlState(Disposed);
@@ -379,21 +414,14 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         thread.GetTyped<ParkedControls>(s_parkedSlot)?.CurrentEpochForTest() ?? (0, 0);
 
     // Every block of T kept for reuse in the current measurement epoch:
-    // parked on any registered thread, live or ended, in the depot or in a
-    // shared partition, and every block in the large-block cache. It stays
-    // counted as outstanding, and no free is recorded for it until NAM frees
-    // it. The threads' stacks are read without synchronization: call this
-    // once the threads that park are quiescent.
+    // parked on any registered thread, live or ended, in the depot, and every
+    // block in the large-block cache. It stays counted as outstanding, and no
+    // free is recorded for it until NAM frees it. The threads' stacks are read
+    // without synchronization: call this once the threads that park are
+    // quiescent.
     internal static (int Count, long Bytes) KeptInCurrentEpochForTest()
     {
         (int count, long bytes) = Depot.CurrentEpochForTest();
-        foreach (SharedPartition partition in s_shared)
-        {
-            (int partitionCount, long partitionBytes) = partition.CurrentEpochForTest();
-            count += partitionCount;
-            bytes += partitionBytes;
-        }
-
         foreach (ref NativeThreadState state in CollectionsMarshal.AsSpan(NativeEndedThreads.StatesForTest()))
         {
             (int parked, long parkedBytes) = ParkedInCurrentEpochForTest(state);
@@ -433,34 +461,57 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         _spare.Clear();
     }
 
-    // Reuse only a block that fits without pinning far more than requested.
-    private static bool Fits(nuint spareBytes, nuint byteLength) =>
-        spareBytes >= byteLength
-        && spareBytes <= Math.Max(byteLength * 4, SmallReuseBytes);
+    // Reuse only a block that fits without pinning far more than requested;
+    // budgeted acquisitions take only an exact match so committed bytes match
+    // what the owner requested.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Fits(nuint spareBytes, nuint byteLength, bool exactLength) =>
+        exactLength
+            ? spareBytes == byteLength
+            : spareBytes >= byteLength && spareBytes <= Math.Max(byteLength * 4, SmallReuseBytes);
 
     // A parked spare is still counted, so reusing it records nothing. One from
     // an earlier measurement epoch would hide its next owner from the current
     // epoch, so it goes like one that does not fit: kept if large, or freed.
-    private NativeBlock TakeSpare(nuint byteLength, long ownerId)
+    private NativeBlock TakeSpare(nuint byteLength, NativeMemoryBudget? budget, long ownerId, ref bool reserved)
     {
         NativeBlock spare = _spare.Value;
         _spare.Clear();
         if (spare.Pointer != IntPtr.Zero)
         {
-            if (Fits(spare.ByteLength, byteLength)
+            if (Fits(spare.ByteLength, byteLength, exactLength: budget is not null)
                 && spare.MetricsEpoch == NativeMemoryAccounting.CurrentMetricsEpoch)
             {
-                return new NativeBlock(spare.Pointer, spare.ByteLength, spare.MetricsEpoch, Budget: null, ownerId);
+                if (reserved)
+                {
+                    budget!.Commit(byteLength, ownerId, allocationOrdinal: 1);
+                    reserved = false;
+                }
+
+                return new NativeBlock(spare.Pointer, spare.ByteLength, spare.MetricsEpoch, budget, ownerId);
             }
 
             NativeBlockAllocator.FreeOrKeep(spare);
         }
 
-        return NativeBlockAllocator.AllocateReusable(
+        if (budget is null)
+        {
+            return NativeBlockAllocator.AllocateReusable(
+                byteLength,
+                nameof(NativeBuilder<T>),
+                "NativeBuilder.Constructor",
+                ownerId);
+        }
+
+        bool alreadyReserved = reserved;
+        reserved = false;
+        return NativeBlockAllocator.Allocate(
             byteLength,
             nameof(NativeBuilder<T>),
             "NativeBuilder.Constructor",
-            ownerId);
+            budget,
+            ownerId,
+            alreadyReserved: alreadyReserved);
     }
 
     private void BeginLifetime(NativeBlock block, long ownerId)
@@ -485,7 +536,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     private static class Depot
     {
         private const int MagazineLimit = 512;
-        private const nuint LimitBytes = 512 * 1024;
+        private const nuint LimitBytes = 4 * 1024 * 1024;
         private static readonly Lock s_gate = new();
         private static readonly Magazine?[] s_full = new Magazine?[MagazineLimit];
         private static readonly Magazine?[] s_empty = new Magazine?[MagazineLimit];
@@ -607,7 +658,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             }
         }
 
-        internal static NativeBuilderControl<T>? TryTakeOne(nuint byteLength)
+        internal static NativeBuilderControl<T>? TryTakeOne(nuint byteLength, bool exactLength)
         {
             lock (s_gate)
             {
@@ -619,7 +670,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                     {
                         NativeBuilderControl<T> candidate = magazine.Items[itemIndex]!;
                         nuint bytes = candidate._spare.ByteLength;
-                        if (!Fits(bytes, byteLength))
+                        if (!Fits(bytes, byteLength, exactLength))
                         {
                             continue;
                         }
@@ -760,7 +811,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         // that cycles through a few sizes ends with a block for each; a full
         // stack reuses its most recent control with a new block.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal NativeBuilderControl<T>? TakeCurrent(NativeThreadState thread, nuint byteLength)
+        internal NativeBuilderControl<T>? TakeCurrent(NativeThreadState thread, nuint byteLength, bool exactLength)
         {
             if (_epoch != thread.ReuseEpoch)
             {
@@ -771,9 +822,9 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             int top = Count - 1;
             NativeBuilderControl<T> control = _items[top]!;
             nuint bytes = control._spare.ByteLength;
-            if (!Fits(bytes, byteLength))
+            if (!Fits(bytes, byteLength, exactLength))
             {
-                return TakeSearched(byteLength);
+                return TakeSearched(byteLength, exactLength);
             }
 
             _items[top] = null;
@@ -783,12 +834,12 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private NativeBuilderControl<T>? TakeSearched(nuint byteLength)
+        private NativeBuilderControl<T>? TakeSearched(nuint byteLength, bool exactLength)
         {
             int index = -1;
             for (int candidate = Count - 2; candidate >= 0; candidate--)
             {
-                if (Fits(_items[candidate]!._spare.ByteLength, byteLength))
+                if (Fits(_items[candidate]!._spare.ByteLength, byteLength, exactLength))
                 {
                     index = candidate;
                     break;
@@ -840,182 +891,6 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             Count = 0;
             _bytes = 0;
             _epoch = thread.ReuseEpoch;
-        }
-    }
-
-    // Overflow shared between threads, one partition per processor up to eight,
-    // each holding at most sixteen controls and 128 KiB of spare blocks. Empty or
-    // full partitions are skipped without taking their lock.
-    private sealed class SharedPartition
-    {
-        private const int Capacity = 16;
-        private const nuint LimitBytes = 128 * 1024;
-        private readonly Lock _gate = new();
-        private readonly NativeBuilderControl<T>?[] _items = new NativeBuilderControl<T>?[Capacity];
-        // The count of full collections when each item parked here.
-        private readonly int[] _stamps = new int[Capacity];
-        private nuint _bytes;
-        private int _epoch = NativeStorageReuse.SharedEpoch;
-        private int _count;
-
-        internal static SharedPartition[] CreateAll()
-        {
-            SharedPartition[] partitions = new SharedPartition[Math.Clamp(Environment.ProcessorCount, 1, 8)];
-            foreach (ref SharedPartition partition in partitions.AsSpan())
-            {
-                partition = new SharedPartition();
-            }
-
-            return partitions;
-        }
-
-        internal static NativeBuilderControl<T>? TryTake(SharedPartition[] partitions, nuint byteLength)
-        {
-            int start = Thread.GetCurrentProcessorId();
-            for (int offset = 0; offset < partitions.Length; offset++)
-            {
-                SharedPartition partition = partitions[(start + offset) % partitions.Length];
-                if (Volatile.Read(ref partition._count) != 0
-                    && partition.TryTake(byteLength) is NativeBuilderControl<T> control)
-                {
-                    return control;
-                }
-            }
-
-            return null;
-        }
-
-        internal static bool TryPark(SharedPartition[] partitions, NativeBuilderControl<T> control, NativeBlock block)
-        {
-            int start = Thread.GetCurrentProcessorId();
-            for (int offset = 0; offset < partitions.Length; offset++)
-            {
-                SharedPartition partition = partitions[(start + offset) % partitions.Length];
-                if (Volatile.Read(ref partition._count) != Capacity
-                    && partition.TryPark(control, block))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private NativeBuilderControl<T>? TryTake(nuint byteLength)
-        {
-            lock (_gate)
-            {
-                DiscardIfStale();
-                if (_count == 0)
-                {
-                    return null;
-                }
-
-                int index = _count - 1;
-                for (int candidate = index; candidate >= 0; candidate--)
-                {
-                    if (Fits(_items[candidate]!._spare.ByteLength, byteLength))
-                    {
-                        index = candidate;
-                        break;
-                    }
-                }
-
-                NativeBuilderControl<T> control = _items[index]!;
-                int last = _count - 1;
-                _items[index] = _items[last];
-                _stamps[index] = _stamps[last];
-                _items[last] = null;
-                _bytes -= control._spare.ByteLength;
-                Volatile.Write(ref _count, last);
-                return control;
-            }
-        }
-
-        internal (int Count, long Bytes) CurrentEpochForTest()
-        {
-            lock (_gate)
-            {
-                return CountCurrentEpoch(_items.AsSpan(0, _count));
-            }
-        }
-
-        private bool TryPark(NativeBuilderControl<T> control, NativeBlock block)
-        {
-            lock (_gate)
-            {
-                DiscardIfStale();
-                if (_count == Capacity || _bytes + block.ByteLength > LimitBytes)
-                {
-                    return false;
-                }
-
-                control.BecomeParked(block);
-                _items[_count] = control;
-                _stamps[_count] = Volatile.Read(ref s_collections);
-                _bytes += block.ByteLength;
-                Volatile.Write(ref _count, _count + 1);
-            }
-
-            if (Volatile.Read(ref s_trimmerStarted) == 0)
-            {
-                StartTrimmer();
-            }
-
-            return true;
-        }
-
-        internal void Trim(int previous, bool highLoad)
-        {
-            Span<NativeBuilderControl<T>?> removed = new NativeBuilderControl<T>?[Capacity];
-            int count = 0;
-            lock (_gate)
-            {
-                DiscardIfStale();
-                int kept = 0;
-                for (int index = 0; index < _count; index++)
-                {
-                    NativeBuilderControl<T> control = _items[index]!;
-                    if (highLoad || _stamps[index] < previous)
-                    {
-                        removed[count++] = control;
-                        _bytes -= control._spare.ByteLength;
-                    }
-                    else
-                    {
-                        _items[kept] = control;
-                        _stamps[kept] = _stamps[index];
-                        kept++;
-                    }
-                }
-
-                Array.Clear(_items, kept, _count - kept);
-                Volatile.Write(ref _count, kept);
-            }
-
-            foreach (ref NativeBuilderControl<T>? control in removed[..count])
-            {
-                control!.DiscardSpare();
-            }
-        }
-
-        private void DiscardIfStale()
-        {
-            int epoch = NativeStorageReuse.SharedEpoch;
-            if (_epoch == epoch)
-            {
-                return;
-            }
-
-            foreach (ref readonly NativeBuilderControl<T>? parked in _items.AsSpan(0, _count))
-            {
-                parked!.DiscardSpare();
-            }
-
-            Array.Clear(_items);
-            _bytes = 0;
-            _epoch = epoch;
-            Volatile.Write(ref _count, 0);
         }
     }
 

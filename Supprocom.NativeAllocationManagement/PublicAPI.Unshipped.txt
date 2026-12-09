@@ -47,6 +47,9 @@ Supprocom.NativeAllocationManagement.NativeMemoryBudget.TryReserve<T>(int length
 Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCount.get -> long
 Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCount.init -> void
 Supprocom.NativeAllocationManagement.NativeTransfer<T>.AsMemory() -> System.Memory<T>
+static Supprocom.NativeAllocationManagement.NativeTransfer<T>.Create(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, int length, T value) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
+static Supprocom.NativeAllocationManagement.NativeTransfer<T>.Create(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, scoped System.ReadOnlySpan<T> values) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
+static Supprocom.NativeAllocationManagement.NativeTransfer<T>.CreateUninitialized(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, int length) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
 Supprocom.NativeAllocationManagement.NativeShared<T>.AsMemory() -> System.ReadOnlyMemory<T>
 *REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.BeginSequentialRange(int start, int length) -> Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>
 *REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.InitializeRemaining(Supprocom.NativeAllocationManagement.NativeSpanInitializer<T>! initializer) -> void

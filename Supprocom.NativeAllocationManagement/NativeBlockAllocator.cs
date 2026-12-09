@@ -312,7 +312,7 @@ internal static unsafe class NativeBlockAllocator
             NativeOwnerLifecycle.Active,
             innerException);
 
-    private static void ValidateMetricsLength(nuint byteLength)
+    internal static void ValidateMetricsLength(nuint byteLength)
     {
         if (byteLength > long.MaxValue)
         {
