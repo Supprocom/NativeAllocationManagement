@@ -2,32 +2,6 @@ using System.Runtime.CompilerServices;
 
 namespace Supprocom.NativeAllocationManagement;
 
-/// <summary>Adds transferable leases to synchronized typed owners.</summary>
-public static class NativeTransferPoolExtensions
-{
-    /// <summary>Rents an initialized unmanaged range for destructive ownership transfer.</summary>
-    [NativeReceiverBorrow]
-    [NativeTransferFactory]
-    public static NativeTransfer<T> RentTransferable<T>(
-        this NativeConcurrentPool<T> pool,
-        int length,
-        NativeLeaseInitializer<T> initializer)
-        where T : unmanaged
-    {
-        ArgumentNullException.ThrowIfNull(pool);
-        NativeOwnerKernel kernel = pool.KernelForTransfer;
-        NativePoolLease lease = kernel.RentInitialized(
-            length,
-            scoped: false,
-            initializer,
-            transferable: true);
-        return NativePoolTransferControl<T>.Publish(
-            kernel,
-            lease,
-            "NativeConcurrentPool.RentTransferable");
-    }
-}
-
 /// <summary>A heap-storable value capability with destructive unique ownership.</summary>
 /// <typeparam name="T">The unmanaged element type in the native range.</typeparam>
 [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
@@ -147,9 +121,6 @@ public readonly struct NativeTransfer<T> : IDisposable
     internal NativeTransferControl<T> CustodyForSharing => GetControl("NativeShared.Adopt");
     internal long SharingAuthorityVersion => _authorityVersion;
 
-    internal static NativeTransfer<T> Create(NativeOwnerKernel kernel, NativeRegionAllocation allocation, string operation) =>
-        new(NativeTransferControl<T>.Create(kernel, allocation, operation), authorityVersion: 1);
-
     internal static NativeTransfer<T> CreateOwnedBlock(NativeBlock block, int length, int capacity) =>
         new(NativeTransferControl<T>.CreateOwnedBlock(block, length, capacity), authorityVersion: 1);
 
@@ -173,14 +144,8 @@ internal partial class NativeTransferControl<T>
     private protected const int Finalized = 7;
     private const int Shared = 10;
 
-    private NativeOwnerKernel? _kernel;
     private NativeSharedControl<T>? _sharingControl;
-    private NativeAllocation? _allocationState;
     private long _ownerId;
-    private bool _borrowedBacking;
-    // Direct custody uses the descriptor's epoch/owner as allocation metadata.
-    // Kernel custody has no direct block: the same two scalar slots hold its
-    // captured generation/allocation identity instead of duplicate fields.
     private NativeBlockSlot _block;
     private int _length;
     private int _capacity;
@@ -196,39 +161,6 @@ internal partial class NativeTransferControl<T>
     private int _payloadReturned;
     private long _returnFailures;
     private bool _historyOverflowed;
-    private bool _sharingAllocationEntered;
-    private bool _sharingGenerationEntered;
-
-    private protected NativeTransferControl(
-        NativeOwnerKernel kernel,
-        NativeAllocation allocationState,
-        long generation,
-        long allocationId)
-    {
-        _kernel = kernel;
-        _allocationState = allocationState;
-        _ownerId = kernel.Id;
-        _block.Set(KernelBlock(kernel, allocationState, generation, allocationId, out _borrowedBacking));
-        _length = allocationState.Length;
-        _capacity = allocationState.Capacity;
-        _state = Active;
-    }
-
-    // A closed kernel no longer roots its domain. The existing block slot
-    // keeps identity and still-pending trace custody until real return.
-    private static NativeBlock KernelBlock(
-        NativeOwnerKernel kernel,
-        NativeAllocation allocationState,
-        long generation,
-        long allocationId,
-        out bool borrowedBacking)
-    {
-        NativeSegment? segment = allocationState.Segment;
-        borrowedBacking = segment is { AllocationByteLength: 0 };
-        nuint backingBytes = borrowedBacking ? segment!.ByteLength : segment?.AllocationByteLength ?? 0;
-        _ = checked((long)backingBytes);
-        return new NativeBlock(IntPtr.Zero, backingBytes, generation, kernel.BudgetForSharing, allocationId);
-    }
 
     private protected NativeTransferControl(
         NativeBlock block,
@@ -254,15 +186,8 @@ internal partial class NativeTransferControl<T>
         if (state == Active && _sharingControl is not null) state = Shared;
         long authority = Volatile.Read(ref _authorityVersion);
         bool returned = Volatile.Read(ref _payloadReturned) != 0;
-        NativeOwnerKernel? kernel = Volatile.Read(ref _kernel);
-        NativeAllocation? allocation = _allocationState;
-        NativeGeneration? generation = allocation?.GenerationState;
-        bool allocationActive = kernel is null || (generation is not null && allocation is not null
-            && kernel.TransferAuthorityIsActive(generation, allocation, _block.MetricsEpoch, _block.OwnerId));
-        bool bindingActive = !returned && state == Active && authority == bindingVersion && allocationActive;
+        bool bindingActive = !returned && state == Active && authority == bindingVersion;
         int borrows = ActiveBorrows;
-        bool backingPresent = !returned && (kernel is null
-            || (allocation?.Segment is { } segment && segment.Pointer != IntPtr.Zero));
         return new()
         {
             OwnerId = _ownerId,
@@ -272,7 +197,7 @@ internal partial class NativeTransferControl<T>
             BindingIsActive = bindingActive,
             Lifecycle = state switch
             {
-                Active => allocationActive ? NativeTransferLifecycle.Active : NativeTransferLifecycle.Invalidated,
+                Active => NativeTransferLifecycle.Active,
                 Moving => NativeTransferLifecycle.Moving,
                 Disposing => NativeTransferLifecycle.Returning,
                 Retiring => NativeTransferLifecycle.Retiring,
@@ -284,15 +209,15 @@ internal partial class NativeTransferControl<T>
             ActiveBorrowCount = borrows,
             PeakBorrowCount = Math.Max(Volatile.Read(ref _peakBorrows), Volatile.Read(ref _borrowed) ? 1 : 0),
             MoveCount = authority - 1,
-            LiveUniqueOwnerCount = !returned && state == Active && allocationActive ? 1 : 0,
+            LiveUniqueOwnerCount = !returned && state == Active ? 1 : 0,
             HasReturnObligation = !returned,
-            OwnedBackingBytes = !backingPresent || _borrowedBacking ? 0 : (long)_block.ByteLength,
-            BorrowedBackingBytes = !backingPresent || !_borrowedBacking ? 0 : (long)_block.ByteLength,
-            PeakOwnedBackingBytes = _borrowedBacking ? 0 : (long)_block.ByteLength,
+            OwnedBackingBytes = returned ? 0 : (long)_block.ByteLength,
+            BorrowedBackingBytes = 0,
+            PeakOwnedBackingBytes = (long)_block.ByteLength,
             PayloadReturnCount = returned ? 1 : 0,
             PayloadReturnFailureCount = Volatile.Read(ref _returnFailures),
             HistoryOverflowed = Volatile.Read(ref _historyOverflowed),
-            ControlFieldBytes = 5L * IntPtr.Size + 3L * sizeof(long) + 8L * sizeof(int) + 5L * sizeof(bool) + Unsafe.SizeOf<NativeBlockSlot>()
+            ControlFieldBytes = 3L * IntPtr.Size + 3L * sizeof(long) + 8L * sizeof(int) + 2L * sizeof(bool) + Unsafe.SizeOf<NativeBlockSlot>()
         };
     }
 
@@ -318,9 +243,17 @@ internal partial class NativeTransferControl<T>
         }
     }
 
-    internal int GetLength(long authorityVersion) => Validate(authorityVersion, nameof(NativeTransfer<T>.Length)).Length;
+    internal int GetLength(long authorityVersion)
+    {
+        EnsureActive(authorityVersion, nameof(NativeTransfer<T>.Length));
+        return _length;
+    }
 
-    internal int GetCapacity(long authorityVersion) => Validate(authorityVersion, nameof(NativeTransfer<T>.Capacity)).Capacity;
+    internal int GetCapacity(long authorityVersion)
+    {
+        EnsureActive(authorityVersion, nameof(NativeTransfer<T>.Capacity));
+        return _capacity;
+    }
 
     internal bool StorageHasBeenReturned => Volatile.Read(ref _payloadReturned) != 0;
 
@@ -331,52 +264,12 @@ internal partial class NativeTransferControl<T>
         bool lone = EnterTransferOperation(authorityVersion, nameof(Access));
         try
         {
-            if (_kernel is null)
-            {
-                action(new NativeLeaseView<T>(
-                    _block.Pointer,
-                    _length));
-            }
-            else
-            {
-                AccessKernelLease(_kernel, action);
-            }
+            action(new NativeLeaseView<T>(_block.Pointer, _length));
         }
         finally
         {
             ExitTransferOperation(lone);
             GC.KeepAlive(this);
-        }
-    }
-
-    // Out of line, as ReadKernelLease, so a direct transfer's Access stays small.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void AccessKernelLease(NativeOwnerKernel kernel, NativeLeaseAction<T> action)
-    {
-        NativeAllocation allocation = _allocationState!;
-        if (kernel.TryEnterCachedTransferOperation(allocation, _block.MetricsEpoch, _block.OwnerId, out NativePoolThreadCache? cache, out int epoch))
-        {
-            try
-            {
-                action(new NativeLeaseView<T>(allocation));
-            }
-            finally
-            {
-                kernel.ExitCacheCountedOperation(allocation.GenerationState, cache, epoch);
-            }
-
-            return;
-        }
-
-        NativeOperationToken token =
-            EnterKernelOperation(nameof(Access));
-        try
-        {
-            action(token.GetView<T>());
-        }
-        finally
-        {
-            token.Dispose();
         }
     }
 
@@ -387,50 +280,12 @@ internal partial class NativeTransferControl<T>
         bool lone = EnterTransferOperation(authorityVersion, nameof(Read));
         try
         {
-            if (_kernel is null)
-            {
-                return action(new NativeLeaseView<T>(
-                    _block.Pointer,
-                    _length));
-            }
-
-            return ReadKernelLease(_kernel, action);
+            return action(new NativeLeaseView<T>(_block.Pointer, _length));
         }
         finally
         {
             ExitTransferOperation(lone);
             GC.KeepAlive(this);
-        }
-    }
-
-    // Out of line, so a direct transfer's Read stays small: a lease cached on
-    // this thread is read in one counted operation (21 ns down to 17), any
-    // other through a token.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private TResult ReadKernelLease<TResult>(NativeOwnerKernel kernel, NativeLeaseFunc<T, TResult> action)
-    {
-        NativeAllocation allocation = _allocationState!;
-        if (kernel.TryEnterCachedTransferOperation(allocation, _block.MetricsEpoch, _block.OwnerId, out NativePoolThreadCache? cache, out int epoch))
-        {
-            try
-            {
-                return action(new NativeLeaseView<T>(allocation));
-            }
-            finally
-            {
-                kernel.ExitCacheCountedOperation(allocation.GenerationState, cache, epoch);
-            }
-        }
-
-        NativeOperationToken token =
-            EnterKernelOperation(nameof(Read));
-        try
-        {
-            return action(token.GetView<T>());
-        }
-        finally
-        {
-            token.Dispose();
         }
     }
 
@@ -439,73 +294,15 @@ internal partial class NativeTransferControl<T>
         where TProcessor : struct, INativeSpanProcessor<T, TState, TResult>
     {
         bool lone = EnterTransferOperation(authorityVersion, nameof(NativeTransfer<T>.Process));
-
-        // A direct block and a lease cached on this thread share one call of
-        // the processor, so a caller inlining this method inlines the processor
-        // once; any other lease takes the token path out of line. Nothing
-        // between the entry above and the protected region can throw, and one
-        // region with a small finally lets the JIT run its exit inline instead
-        // of calling a finally funclet.
-        NativeOwnerKernel? kernel = _kernel;
-        NativeAllocation? allocation = null;
-        NativePoolThreadCache? cache = null;
-        int epoch = 0;
         Span<T> span;
-        if (kernel is null)
+        unsafe
         {
-            unsafe
-            {
-                span = new Span<T>((void*)_block.Pointer, _length);
-            }
-        }
-        else
-        {
-            allocation = _allocationState!;
-            if (!kernel.TryEnterCachedTransferOperation(allocation, _block.MetricsEpoch, _block.OwnerId, out cache, out epoch))
-            {
-                return ProcessThroughToken<TState, TResult, TProcessor>(lone, in state);
-            }
-
-            span = NativeOwnerKernel.CachedSpan<T>(allocation, allocation.Length);
+            span = new Span<T>((void*)_block.Pointer, _length);
         }
 
         try
         {
             return TProcessor.Invoke(span, in state);
-        }
-        finally
-        {
-            if (cache is not null)
-            {
-                ExitCachedProcess(kernel!, allocation!, cache, epoch);
-            }
-
-            ExitTransferOperation(lone);
-            GC.KeepAlive(this);
-        }
-    }
-
-    // Out of line, so the finally above stays small enough to run inline.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ExitCachedProcess(NativeOwnerKernel kernel, NativeAllocation allocation, NativePoolThreadCache cache, int epoch) =>
-        kernel.ExitCacheCountedOperation(allocation.GenerationState, cache, epoch);
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private TResult ProcessThroughToken<TState, TResult, TProcessor>(bool lone, scoped in TState state)
-        where TState : allows ref struct
-        where TProcessor : struct, INativeSpanProcessor<T, TState, TResult>
-    {
-        try
-        {
-            NativeOperationToken token = EnterKernelOperation(nameof(NativeTransfer<T>.Process));
-            try
-            {
-                return TProcessor.Invoke(token.GetView<T>().AsSpan(), in state);
-            }
-            finally
-            {
-                token.Dispose();
-            }
         }
         finally
         {
@@ -585,42 +382,6 @@ internal partial class NativeTransferControl<T>
         }
     }
 
-    internal static NativeTransferControl<T> Create(
-        NativeOwnerKernel kernel,
-        NativeRegionAllocation allocation,
-        string operation) =>
-        Create(
-            kernel,
-            allocation.AllocationState,
-            allocation.Generation,
-            allocation.AllocationId,
-            operation);
-
-    private static NativeTransferControl<T> Create(
-        NativeOwnerKernel kernel,
-        NativeAllocation allocationState,
-        long generation,
-        long allocationId,
-        string operation)
-    {
-        try
-        {
-            return new NativeTransferControl<T>(
-                kernel,
-                allocationState,
-                generation,
-                allocationId);
-        }
-        catch
-        {
-            kernel.ReturnLease(
-                generation,
-                allocationId,
-                operation);
-            throw;
-        }
-    }
-
     internal static NativeTransferControl<T> CreateOwnedBlock(
         NativeBlock block,
         int length,
@@ -630,37 +391,6 @@ internal partial class NativeTransferControl<T>
             length,
             capacity,
             published: true);
-
-    private NativeHandleMetadata Validate(long authorityVersion, string operation)
-    {
-        EnsureActive(authorityVersion, operation);
-        return _kernel is null
-            ? new NativeHandleMetadata(_length, _capacity)
-            : ValidateKernelHandle(_kernel, operation);
-    }
-
-    // A lease current in this thread's cache needs no kernel operation to show
-    // its shape (21 ns down to 10); anything else is decided, and reported, by
-    // ValidateHandle as before.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private NativeHandleMetadata ValidateKernelHandle(NativeOwnerKernel kernel, string operation) =>
-        kernel.TryReadCachedTransferShape(_allocationState!, _block.MetricsEpoch, _block.OwnerId, out NativeHandleMetadata shape)
-            ? shape
-            : kernel.ValidateHandle(
-                _allocationState!.GenerationState,
-                _allocationState!,
-                _block.MetricsEpoch,
-                _block.OwnerId,
-                operation);
-
-    private NativeOperationToken EnterKernelOperation(
-        string operation) =>
-        _kernel!.EnterOperation(
-            _allocationState!.GenerationState,
-            _allocationState!,
-            _block.MetricsEpoch,
-            _block.OwnerId,
-            operation);
 
     private protected int ActiveBorrows =>
         NativeOperationAdmission.Count(ref _operationAdmission) + Volatile.Read(ref _loneBorrow);
@@ -867,7 +597,7 @@ internal partial class NativeTransferControl<T>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA1816", Justification = "Failed consumed moves release storage and disarm the acquisition-time finalizer.")]
     internal long Move(long authorityVersion)
     {
-        NativeMemoryBudget? budget = _kernel?.BudgetForSharing ?? _block.Budget;
+        NativeMemoryBudget? budget = _block.Budget;
         int observed = Interlocked.CompareExchange(
             ref _state,
             Moving,
@@ -911,25 +641,9 @@ internal partial class NativeTransferControl<T>
 
         try
         {
-            MovePublication publication = new(
-                this,
-                checked(authorityVersion + 1));
-            if (_kernel is null)
-            {
-                publication.Publish();
-            }
-            else
-            {
-                _kernel.TransferLeaseAuthority(
-                    _allocationState!.GenerationState,
-                    _allocationState!,
-                    _block.MetricsEpoch,
-                    _block.OwnerId,
-                    "NativeTransfer.Move",
-                    publication,
-                    static state => state.Publish());
-            }
-            return publication.AuthorityVersion;
+            long nextVersion = checked(authorityVersion + 1);
+            PublishMove(nextVersion);
+            return nextVersion;
         }
         catch
         {
@@ -949,7 +663,7 @@ internal partial class NativeTransferControl<T>
         // Clear only the closed bit: an alias of the old version that is
         // stepping out of a refused entry still holds its increment.
         NativeOperationAdmission.Open(ref _operationAdmission);
-        NativeMemoryBudget? budget = _kernel?.BudgetForSharing ?? _block.Budget;
+        NativeMemoryBudget? budget = _block.Budget;
         TraceOwnership(budget, NativeMemoryTraceKind.Moved);
         Volatile.Write(ref _state, Active);
     }
@@ -957,28 +671,26 @@ internal partial class NativeTransferControl<T>
     private protected virtual void ReturnStorage(string operation)
     {
         if (Volatile.Read(ref _payloadReturned) != 0) return;
-        NativeMemoryBudget? budget = _kernel?.BudgetForSharing ?? _block.Budget;
+        NativeMemoryBudget? budget = _block.Budget;
         long ordinal = budget is { TraceEnabled: true } ? BackingOrdinal : 0;
         try
         {
             NativeMemoryTestHooks.CheckManagedPublicationBoundary(operation, 4, "unique payload authority return");
-            if (_kernel is null) NativeBlockAllocator.FreeOrKeep(_block.Value);
-            else _kernel.ReturnTransferLease(_allocationState!, _block.MetricsEpoch, _block.OwnerId, operation);
+            NativeBlockAllocator.FreeOrKeep(_block.Value);
         }
         catch
         {
             RecordReturnFailure();
             throw;
         }
-        // Stale aliases retain observation, not old pooled generations or budget
-        // objects once the return obligation really ended.
+        // Stale aliases retain observation, not budget objects once the return
+        // obligation really ended.
         CompleteStorageReturn();
         NativeMemoryTestHooks.CheckManagedPublicationBoundary(operation, 5, "unique return trace emission after successful cleanup");
         TraceOwnership(budget, NativeMemoryTraceKind.UniqueReturned, ordinal);
     }
 
-    private protected long BackingOrdinal => _allocationState?.Segment?.AllocationOrdinal
-        ?? (_block.Pointer == IntPtr.Zero ? 0 : 1);
+    private protected long BackingOrdinal => _block.Pointer == IntPtr.Zero ? 0 : 1;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void TraceOwnership(NativeMemoryBudget? budget, NativeMemoryTraceKind kind, long? ordinal = null)
@@ -1099,9 +811,7 @@ internal partial class NativeTransferControl<T>
     // values from earlier lifetimes never match the new authority.
     private protected void BeginReusedLifetime(NativeBlock block, long ownerId, long firstVersion)
     {
-        _kernel = null;
         _sharingControl = null;
-        _allocationState = null;
         _block.Set(block);
         _ownerId = ownerId;
         _length = 0;
@@ -1115,29 +825,8 @@ internal partial class NativeTransferControl<T>
         _borrowed = false;
         _returnFailures = 0;
         _historyOverflowed = false;
-        _sharingAllocationEntered = false;
-        _sharingGenerationEntered = false;
         Volatile.Write(ref _payloadReturned, 0);
         Volatile.Write(ref _authorityVersion, firstVersion);
-    }
-
-    // Starts a later lifetime on a returned control for a kernel lease and
-    // publishes it Active, as the kernel constructor does for a new control.
-    private protected void BeginKernelLifetime(
-        NativeOwnerKernel kernel,
-        NativeAllocation allocationState,
-        long generation,
-        long allocationId,
-        long firstVersion)
-    {
-        NativeBlock block = KernelBlock(kernel, allocationState, generation, allocationId, out bool borrowedBacking);
-        BeginReusedLifetime(block, kernel.Id, firstVersion);
-        _kernel = kernel;
-        _allocationState = allocationState;
-        _borrowedBacking = borrowedBacking;
-        _length = allocationState.Length;
-        _capacity = allocationState.Capacity;
-        Volatile.Write(ref _state, Active);
     }
 
     // An unpublished control learns its final shape before publishing Active.
@@ -1160,11 +849,8 @@ internal partial class NativeTransferControl<T>
 
     private protected void CompleteStorageReturn()
     {
-        _kernel = null;
-        _allocationState = null;
-        // Returned aliases keep numeric observation, never a pointer, budget,
-        // kernel or allocation record. Numeric extent is lifetime peak history,
-        // not live storage or authority. Direct and kernel identities are stable.
+        // Returned aliases keep numeric observation, never a pointer or budget.
+        // Numeric extent is lifetime peak history, not live storage or authority.
         _block.Detach();
         Volatile.Write(ref _payloadReturned, 1);
     }
@@ -1181,13 +867,6 @@ internal partial class NativeTransferControl<T>
         catch
         {
         }
-    }
-
-    private readonly record struct MovePublication(
-        NativeTransferControl<T> Source,
-        long AuthorityVersion)
-    {
-        internal void Publish() => Source.PublishMove(AuthorityVersion);
     }
 }
 

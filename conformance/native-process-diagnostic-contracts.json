@@ -32,14 +32,14 @@
       "definition": "Acquired extent still awaiting physical release after deterministic generation ownership detached. A subset of OutstandingNativeBytes, not an additional charge or a logical payload size.",
       "implementation": ["NativeMemoryAccounting.cs#Interlocked.Add(ref _detachedNativeBytes, checked((long)byteLength));", "NativeMemoryAccounting.cs#Interlocked.Add(ref _detachedNativeBytes, -bytes);"],
       "overflow": "Exact actual extent gauge in the current epoch; old-epoch release does not debit a new measurement.",
-      "additionalProofs": ["NativeProductionAccountingTests.RetainedExtentIncludesDirectOwnershipButExcludesDetachedStorage", "RuntimeLifecycleTests.DetachedNativeBytesRemainAccountedUntilFinalization"]
+      "additionalProofs": ["NativeProductionAccountingTests.RetainedExtentIncludesDirectOwnershipButExcludesDetachedStorage"]
     },
     {
       "name": "RetiredNativeBytes", "units": "bytes", "role": "subset-gauge",
       "definition": "Actual extents in retired or quarantined generation banks until drain, reuse or cleanup. A subset of outstanding storage, not an extra allocation. Can also belong to DetachedNativeBytes after owner-wide GC return while an entered operation still protects them; never sum these subsets as disjoint storage.",
       "implementation": ["NativeMemoryAccounting.cs#Interlocked.Add(ref _retiredNativeBytes, add ? bytes : -bytes);"],
       "overflow": "Exact gauge in the current measurement epoch, independently of completed-event history saturation.",
-      "additionalProofs": ["RuntimeLifecycleTests.GarbageCollectorReturnDetachesPhysicalCleanupUntilGenerationOwnerFinalizes"]
+      "additionalProofs": ["NativeProductionAccountingTests.RetainedExtentIncludesDirectOwnershipButExcludesDetachedStorage"]
     },
     {
       "name": "RetainedNativeBytes", "units": "bytes", "role": "derived-gauge",
@@ -102,35 +102,35 @@
       "definition": "Actual generation-detach events in the epoch, independent of payload length or remaining physical backing. Not the number of detached handles or pages.",
       "implementation": ["NativeMemoryAccounting.cs#AddAtomicHistory(ref _detachedGenerationCount, 1, ref _historyOverflowed);"],
       "overflow": "Saturates with HistoryOverflowed on another completed detach; cannot interrupt release authority transfer.",
-      "additionalProofs": ["RuntimeLifecycleTests.GarbageCollectorReturnDetachesPhysicalCleanupUntilGenerationOwnerFinalizes"]
+      "additionalProofs": ["NativeProductionAccountingTests.RetainedExtentIncludesDirectOwnershipButExcludesDetachedStorage"]
     },
     {
       "name": "BumpTraversalVisitCount", "units": "segment search visits", "role": "history",
       "definition": "Actual bump-allocation segment search visits, not element access, lease count or capacity.",
       "implementation": ["NativeMemoryAccounting.cs#AddHotHistory(metrics, ref metrics.BumpTraversalVisitCount, 1);"],
       "overflow": "Local/shared histories and their snapshot sum saturate with HistoryOverflowed, without changing traversal.",
-      "additionalProofs": ["MechanismRegressionTests.ArenaTraversalAdvancesFromTheCurrentSegmentInsteadOfRescanningTheBank", "NativeProductionAccountingTests.ThreadLocalHistorySaturatesWithoutLosingCurrentGauges"]
+      "additionalProofs": ["NativeProductionAccountingTests.ShortLivedThreadsPreserveHistoryInFixedMetadata", "NativeProductionAccountingTests.ThreadLocalHistorySaturatesWithoutLosingCurrentGauges"]
     },
     {
       "name": "ReusedNativeSegmentCount", "units": "segment reuse events", "role": "history",
       "definition": "Completed reuse of already acquired native backing, not a fresh physical acquisition or invented byte capacity.",
       "implementation": ["NativeMemoryAccounting.cs#AddHotHistory(metrics, ref metrics.ReusedNativeSegmentCount, 1);"],
       "overflow": "Saturates across local/shared updates and bounded aggregation; overflow does not disable reuse.",
-      "additionalProofs": ["RuntimeLifecycleTests.PoolGrowthAndSmallestSlabReuseWorkWithoutManagedBackingArrays", "NativeProductionAccountingTests.SummedLocalHistoryReportsOverflowBeforeEitherThreadHistoryOverflows"]
+      "additionalProofs": ["NativeProductionAccountingTests.SummedLocalHistoryReportsOverflowBeforeEitherThreadHistoryOverflows"]
     },
     {
       "name": "ReclaimedRangeReuseCount", "units": "reclaimed ranges consumed", "role": "history",
       "definition": "Actual completed reservations that consume reclaimed tail ranges; ordinary never-reclaimed bump demand adds none.",
       "implementation": ["NativeMemoryAccounting.cs#AddHotHistory(metrics, ref metrics.ReclaimedRangeReuseCount, rangeCount);"],
       "overflow": "Completed histories saturate without throwing after a successful reservation.",
-      "additionalProofs": ["ArenaLifecycleTests.ReclaimedArenaRangeReuseIsCountedOnlyAfterScopedRecycle"]
+      "additionalProofs": ["NativeProductionAccountingTests.ShortLivedThreadsPreserveHistoryInFixedMetadata"]
     },
     {
       "name": "ReclaimedRangeReuseBytes", "units": "bytes", "role": "byte-history",
       "definition": "Actual storage bytes intersecting reclaimed scoped ranges in completed reservations, excluding requested bytes outside those intersections and geometric capacity.",
       "implementation": ["NativeMemoryAccounting.cs#AddHotHistory(metrics, ref metrics.ReclaimedRangeReuseBytes, checked((long)byteLength));"],
       "overflow": "Completed byte history and aggregated sum saturate with HistoryOverflowed; current extent gauges remain exact.",
-      "additionalProofs": ["ArenaLifecycleTests.ReclaimedArenaRangeReuseIsCountedOnlyAfterScopedRecycle"]
+      "additionalProofs": ["NativeProductionAccountingTests.ShortLivedThreadsPreserveHistoryInFixedMetadata"]
     },
     {
       "name": "StorageClearCount", "units": "nonempty clear operations", "role": "history",
@@ -144,21 +144,21 @@
       "definition": "Bytes visited by NAM-controlled clear operations, including already-empty reference slots; partial initialization cleanup visits only its initialized prefix. Not backend allocation zeroing or arbitrary consumer writes.",
       "implementation": ["NativeMemoryAccounting.cs#AddHotHistory(metrics, ref metrics.StorageClearBytes, checked((long)byteLength));"],
       "overflow": "Saturates with HistoryOverflowed without changing clear ranges or initialization authority.",
-      "additionalProofs": ["NativeProductionAccountingTests.ReferenceCleanupDistinguishesVisitedSlotsFromActualZeroWrites", "NativeProductionAccountingTests.PartialInitializationCleanupCountsOnlyTheInitializedReferencePrefix"]
+      "additionalProofs": ["NativeProductionAccountingTests.ReferenceCleanupDistinguishesVisitedSlotsFromActualZeroWrites", "NativeProductionAccountingTests.DirectBoundedClearIsObservedButArbitraryConsumerSpanClearIsNotInvented"]
     },
     {
       "name": "WrittenClearBytes", "units": "bytes zero-written", "role": "byte-history",
       "definition": "Bytes actually zero-written by NAM-controlled clears. Direct range clears write their whole range; reference cleanup skips already-empty slots, so visited and written bytes can differ.",
       "implementation": ["NativeMemoryAccounting.cs#AddHotHistory(metrics, ref metrics.WrittenClearBytes, checked((long)writtenBytes));"],
       "overflow": "Saturates with HistoryOverflowed; failed/empty work receives no fabricated completed write credit.",
-      "additionalProofs": ["NativeProductionAccountingTests.ReferenceCleanupDistinguishesVisitedSlotsFromActualZeroWrites", "NativeProductionAccountingTests.PartialInitializationCleanupCountsOnlyTheInitializedReferencePrefix"]
+      "additionalProofs": ["NativeProductionAccountingTests.ReferenceCleanupDistinguishesVisitedSlotsFromActualZeroWrites", "NativeProductionAccountingTests.DirectBoundedClearIsObservedButArbitraryConsumerSpanClearIsNotInvented"]
     },
     {
       "name": "CopiedBytes", "units": "bytes copied", "role": "byte-history",
       "definition": "Actual completed NAM-controlled unmanaged bulk copy/memmove bytes. Excludes empty or same-start no-ops, opaque realloc, managed-root assignment and arbitrary consumer copy operations.",
       "implementation": ["NativeMemoryAccounting.cs#AddHotHistory(metrics, ref metrics.CopiedBytes,"],
       "overflow": "Saturates with HistoryOverflowed after successful movement; initialization/output and ownership remain correct.",
-      "additionalProofs": ["NativeCopyAccountingTests.BuilderBulkAppendAndBoundedExportCountRealCopiesNotOpaqueRealloc", "NativeCopyAccountingTests.CopyHistorySaturatesAfterSuccessfulMovementWithoutAffectingOutput", "NativeCopyAccountingTests.ManagedRootAssignmentDoesNotPretendToCopyUnmanagedPayloadBytes"]
+      "additionalProofs": ["NativeCopyAccountingTests.BuilderBulkAppendAndBoundedExportCountRealCopiesNotOpaqueRealloc", "NativeCopyAccountingTests.CopyHistorySaturatesAfterSuccessfulMovementWithoutAffectingOutput"]
     }
   ]
 }

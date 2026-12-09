@@ -189,49 +189,6 @@ internal static class NativeOwnerDiagnosticOracle
         if (budget.CaptureStatistics().CommittedBytes != 0) throw new InvalidOperationException("Region backing remains charged.");
     }
 
-    internal static void RunSynchronizedPool(int traceCapacity)
-    {
-        long epoch = NativeMemoryDiagnostics.Snapshot().MetricsEpoch;
-        long extent = OperatingSystem.IsWindows() ? 2L * IntPtr.Size : 64;
-        NativeMemoryBudget budget = new(extent, traceCapacity);
-        NativeConcurrentPool<string> pool = new(budget, 2, 0, NativeMemoryReturn.Free, false);
-        Statistics expected = Statistics.Active(pool.Id, NativeOwnerModel.SynchronizedPool, extent, 2L * IntPtr.Size, 1);
-        try
-        {
-            VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { OrdinaryTraversalIndex = 0 });
-            using (ConcurrentPooled<string> value = pool.Rent(2, static writer => writer.Fill("payload")))
-            {
-                expected = expected with
-                {
-                    RequestedBytes = 2L * IntPtr.Size,
-                    AvailableSegmentCount = 0
-                };
-                VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected,
-                    Structural.From(expected, epoch) with { OrdinaryTraversalIndex = 0, ActiveRecords = 1, ReferenceRoots = 2 });
-                if (!string.Equals(value.Read(static view => view[1]), "payload", StringComparison.Ordinal))
-                    throw new InvalidOperationException("Managed root payload differs.");
-            }
-            expected = expected with { RequestedBytes = 0, AvailableSegmentCount = 1 };
-            VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { OrdinaryTraversalIndex = 0 });
-            if (pool.TrimRetainedMemory() != (nuint)extent) throw new InvalidOperationException("Synchronized idle trim differs.");
-            expected = expected with
-            {
-                RetainedBytes = 0,
-                OutstandingNativeBytes = 0,
-                UsableCapacityBytes = 0,
-                SegmentCount = 0,
-                AvailableSegmentCount = 0,
-                TrimCallCount = 1,
-                TrimmedBytes = extent
-            };
-            VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { OrdinaryTraversalIndex = 0 });
-        }
-        finally { pool.Dispose(); }
-        expected = expected with { Lifecycle = NativeOwnerLifecycle.Disposed, Generation = 1 };
-        VerifyBoth(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch));
-        if (budget.CaptureStatistics().CommittedBytes != 0) throw new InvalidOperationException("Synchronized backing remains charged.");
-    }
-
     internal static void VerifyBoth(NativeOwnerStatistics actual, NativeOwnerDiagnosticSnapshot structure, Statistics expected, Structural expectedStructure)
     {
         Verify(actual, expected, "owner-statistics");

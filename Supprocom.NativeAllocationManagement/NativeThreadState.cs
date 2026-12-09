@@ -20,9 +20,6 @@ internal sealed class NativeThreadState
     // NativeStorageReuse: this thread's reuse slots from an older epoch are discarded.
     internal int ReuseEpoch;
 
-    // Managed thread ids start at one and never change for a thread.
-    internal readonly int ManagedThreadId = Environment.CurrentManagedThreadId;
-
     private static long s_serials;
 
     // Unlike a managed thread id, never given to another thread, so an
@@ -34,10 +31,6 @@ internal sealed class NativeThreadState
 
     // Once it ends, NativeEndedThreads returns what this state keeps.
     internal readonly Thread Thread = Thread.CurrentThread;
-
-    // What a pool record keeps to tell whether its renting thread ended
-    // (NativeAllocation.OwnerThread): one object per thread, no reference to the thread.
-    internal readonly WeakReference<Thread> ThreadReference = new(Thread.CurrentThread);
 
     // NativeMemoryAccounting: this thread's outstanding-bytes stripe.
     internal NativeMemoryAccounting.GaugeStripe? Gauge;

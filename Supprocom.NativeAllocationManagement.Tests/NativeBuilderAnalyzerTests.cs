@@ -175,7 +175,6 @@ public sealed class NativeBuilderAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
                     using NativeBuilder<int> builder =
                         new NativeBuilder<int>(preLease: 1);
                     builder.Append(11);
@@ -200,7 +199,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     using NativeBuilder<int> builder =
                         new NativeBuilder<int>(preLease: 4);
@@ -232,7 +231,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     using NativeBuilder<int> builder =
                         new NativeBuilder<int>(preLease: 2);
@@ -262,7 +261,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<uint> pool)
+                public static void Run()
                 {
                     using NativeBuilder<uint> builder =
                         new NativeBuilder<int>(preLease: 4);
@@ -307,7 +306,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     using NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Write(
@@ -339,7 +338,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     using NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Write(
@@ -366,7 +365,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     using NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Write(
@@ -393,7 +392,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeBuilderWriteAction<int> action =
                         static writer => writer.Commit(0);
@@ -419,7 +418,6 @@ public sealed class NativeBuilderAnalyzerTests
             public static class Sample
             {
                 public static void Run(
-                    NativeConcurrentPool<int> pool,
                     bool first)
                 {
                     NativeBuilderWriteAction<int> indirect =
@@ -490,7 +488,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeBuilderWriteAction<int> action =
                         static writer => writer.Commit(0);
@@ -540,7 +538,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     using NativeBuilder<int> builder = new NativeBuilder<int>();
                     NativeBuilderBorrow<int> escaped = default;
@@ -586,7 +584,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     using NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Borrow(
@@ -612,7 +610,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     using NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Borrow(
@@ -640,7 +638,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeBuilderBorrowAction<int> action =
                         static (scoped ref NativeBuilderBorrow<int> borrow) =>
@@ -665,7 +663,6 @@ public sealed class NativeBuilderAnalyzerTests
             public static class Sample
             {
                 public static void Run(
-                    NativeConcurrentPool<int> pool,
                     bool first)
                 {
                     NativeBuilderBorrow<int> escaped = default;
@@ -736,7 +733,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     using NativeBuilder<int> builder = new();
                     builder.Write(
@@ -775,7 +772,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Append(19);
@@ -796,8 +793,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static NativeTransfer<int> Build(
-                    NativeConcurrentPool<int> pool)
+                public static NativeTransfer<int> Build()
                 {
                     using NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Append(23);
@@ -818,7 +814,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     using NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Append(29);
@@ -847,7 +843,7 @@ public sealed class NativeBuilderAnalyzerTests
             {
                 private NativeTransfer<int>? _transfer;
 
-                public void Build(NativeConcurrentPool<int> pool)
+                public void Build()
                 {
                     using NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Append(31);
@@ -872,7 +868,7 @@ public sealed class NativeBuilderAnalyzerTests
             {
                 private NativeTransfer<int>? _transfer;
 
-                public void Build(NativeConcurrentPool<int> pool)
+                public void Build()
                 {
                     using NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Append(31);
@@ -895,7 +891,7 @@ public sealed class NativeBuilderAnalyzerTests
             {
                 private NativeTransfer<int>? Transfer { get; set; }
 
-                public void Build(NativeConcurrentPool<int> pool)
+                public void Build()
                 {
                     using NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Append(31);
@@ -920,7 +916,7 @@ public sealed class NativeBuilderAnalyzerTests
                 private readonly bool _cleanup;
                 private NativeTransfer<int>? _transfer;
 
-                public void Build(NativeConcurrentPool<int> pool)
+                public void Build()
                 {
                     using NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Append(31);
@@ -949,7 +945,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeBuilder<int> builder = new NativeBuilder<int>();
                     NativeBuilder<int> alias = builder;
@@ -970,7 +966,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeBuilder<int> builder = new NativeBuilder<int>();
                     Drop(builder);
@@ -1000,7 +996,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeBuilder<int> builder = new NativeBuilder<int>();
                     {{destinationType}} erased = builder;
@@ -1025,7 +1021,7 @@ public sealed class NativeBuilderAnalyzerTests
                 private NativeBuilder<int>? _field;
                 private NativeBuilder<int>? Property { get; set; }
 
-                public void Run(NativeConcurrentPool<int> pool)
+                public void Run()
                 {
                     _field = new NativeBuilder<int>();
                     Property = new NativeBuilder<int>();
@@ -1047,12 +1043,12 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static NativeBuilder<int> Return(NativeConcurrentPool<int> pool)
+                public static NativeBuilder<int> Return()
                 {
                     return new NativeBuilder<int>();
                 }
 
-                public static void Discard(NativeConcurrentPool<int> pool)
+                public static void Discard()
                 {
                     _ = new NativeBuilder<int>();
                     _ = (new NativeBuilder<int>(), 1);
@@ -1075,7 +1071,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeBuilder<int> builder = new NativeBuilder<int>();
                     Action append = () => builder.Append(37);
@@ -1097,7 +1093,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeBuilder<int> builder = new NativeBuilder<int>();
                     NativeTransfer<int> transfer = builder.Complete();
@@ -1119,7 +1115,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeBuilder<int> builder = new NativeBuilder<int>();
                     NativeTransfer<int> first = builder.Complete();
@@ -1142,7 +1138,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Dispose();
@@ -1163,7 +1159,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool, bool dispose)
+                public static void Run(bool dispose)
                 {
                     NativeBuilder<int> builder = new NativeBuilder<int>();
                     if (dispose)
@@ -1191,7 +1187,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder.Append(43);
@@ -1212,7 +1208,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeBuilder<int> builder = new NativeBuilder<int>();
                     builder = new NativeBuilder<int>();
@@ -1234,7 +1230,6 @@ public sealed class NativeBuilderAnalyzerTests
             public static class Sample
             {
                 public static void Run(
-                    NativeConcurrentPool<int> pool,
                     bool first)
                 {
                     NativeBuilder<int> builder = new NativeBuilder<int>();
@@ -1260,7 +1255,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static async Task Run(NativeConcurrentPool<int> pool)
+                public static async Task Run()
                 {
                     Channel<NativeTransfer<int>> channel =
                         Channel.CreateBounded<NativeTransfer<int>>(1);
@@ -1288,7 +1283,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static async Task Run(NativeConcurrentPool<int> pool)
+                public static async Task Run()
                 {
                     Channel<NativeTransfer<int>> channel =
                         Channel.CreateUnbounded<NativeTransfer<int>>();
@@ -1362,7 +1357,7 @@ public sealed class NativeBuilderAnalyzerTests
 
             public static class Sample
             {
-                public static async Task Run(NativeConcurrentPool<uint> pool)
+                public static async Task Run()
                 {
                     Channel<ChunkRender> channel =
                         Channel.CreateBounded<ChunkRender>(1);

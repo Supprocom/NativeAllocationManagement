@@ -23,18 +23,13 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static async Task Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int>? first = pool.RentTransferable(
-                        4,
-                        static writer => writer.Fill(7));
+                    NativeTransfer<int>? first = NativeTransfer<int>.Create(4, 7);
                     Holder holder = new();
                     holder.Transfer = NativeTransfer<int>.Move(ref first);
                     holder.Transfer.Value.Access(static view => view[0] = 11);
                     holder.Transfer.Value.Dispose();
 
-                    NativeTransfer<int>? second = pool.RentTransferable(
-                        4,
-                        static writer => writer.Fill(13));
+                    NativeTransfer<int>? second = NativeTransfer<int>.Create(4, 13);
                     Channel<NativeTransfer<int>> channel =
                         Channel.CreateBounded<NativeTransfer<int>>(1);
                     await channel.Writer.WriteAsync(
@@ -64,13 +59,12 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<byte> pool = new();
                     ConcurrentQueue<NativeTransfer<byte>> queue = new();
                     ConcurrentStack<NativeTransfer<byte>> stack = new();
                     ConcurrentBag<NativeTransfer<byte>> bag = new();
-                    NativeTransfer<byte>? a = pool.RentTransferable(1, (byte)1);
-                    NativeTransfer<byte>? b = pool.RentTransferable(1, (byte)2);
-                    NativeTransfer<byte>? c = pool.RentTransferable(1, (byte)3);
+                    NativeTransfer<byte>? a = NativeTransfer<byte>.Create(1, (byte)1);
+                    NativeTransfer<byte>? b = NativeTransfer<byte>.Create(1, (byte)2);
+                    NativeTransfer<byte>? c = NativeTransfer<byte>.Create(1, (byte)3);
                     queue.Enqueue(NativeTransfer<byte>.Move(ref a));
                     stack.Push(NativeTransfer<byte>.Move(ref b));
                     bag.Add(NativeTransfer<byte>.Move(ref c));
@@ -100,8 +94,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<byte> pool = new();
-                    NativeTransfer<byte>? a = pool.RentTransferable(1, (byte)1);
+                    NativeTransfer<byte>? a = NativeTransfer<byte>.Create(1, (byte)1);
                     {{statement}}
                 }
             }
@@ -124,11 +117,10 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<byte> pool = new();
                     List<object> boxed = new();
-                    NativeTransfer<byte>? a = pool.RentTransferable(1, (byte)1);
+                    NativeTransfer<byte>? a = NativeTransfer<byte>.Create(1, (byte)1);
                     boxed.Add(NativeTransfer<byte>.Move(ref a));
-                    NativeTransfer<byte>? b = pool.RentTransferable(1, (byte)2);
+                    NativeTransfer<byte>? b = NativeTransfer<byte>.Create(1, (byte)2);
                     NativeTransfer<byte> kept = NativeTransfer<byte>.Move(ref b);
                 }
             }
@@ -150,8 +142,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<byte> pool = new();
-                    using (NativeTransfer<byte> raw = pool.RentTransferable(32, static writer => writer.Fill(0)))
+                    using (NativeTransfer<byte> raw = NativeTransfer<byte>.Create(32, (byte)0))
                     {
                     }
                 }
@@ -174,10 +165,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     NativeTransfer<int> destination =
                         NativeTransfer<int>.Move(ref source);
                     _ = source!.Value.Length;
@@ -200,10 +188,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     NativeTransfer<int> destination =
                         NativeTransfer<int>.Move(ref source);
                     _ = NativeTransfer<int>.Move(ref source);
@@ -226,10 +211,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int> source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int> source = NativeTransfer<int>.Create(1, 1);
                     NativeTransfer<int> alias = source;
                     source.Dispose();
                 }
@@ -250,10 +232,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     NativeTransfer<int> alias = source.Value;
                     NativeTransfer<int> destination =
                         NativeTransfer<int>.Move(ref source);
@@ -279,10 +258,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int> transfer = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int> transfer = NativeTransfer<int>.Create(1, 1);
                     transfer.Dispose();
                     transfer.Dispose();
                 }
@@ -303,10 +279,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    using NativeTransfer<int>? transfer = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    using NativeTransfer<int>? transfer = NativeTransfer<int>.Create(1, 1);
                     _ = NativeTransfer<int>.Move(ref transfer);
                 }
             }
@@ -327,10 +300,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int> transfer = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int> transfer = NativeTransfer<int>.Create(1, 1);
                     Channel<NativeTransfer<int>> channel =
                         Channel.CreateBounded<NativeTransfer<int>>(1);
                     _ = channel.Writer.TryWrite(transfer);
@@ -351,14 +321,11 @@ public sealed class NativeTransferAnalyzerTests
 
             public sealed class Sample
             {
-                private readonly NativeConcurrentPool<int> _pool = new();
                 private NativeTransfer<int>? _transfer;
 
                 public void Run()
                 {
-                    _transfer = _pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    _transfer = NativeTransfer<int>.Create(1, 1);
                 }
             }
             """);
@@ -377,10 +344,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int> transfer = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int> transfer = NativeTransfer<int>.Create(1, 1);
                     _ = transfer.Length;
                 }
             }
@@ -401,10 +365,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int> transfer = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int> transfer = NativeTransfer<int>.Create(1, 1);
                     transfer.Access(static view => Consume(view));
                     transfer.Dispose();
                 }
@@ -433,10 +394,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int> transfer = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int> transfer = NativeTransfer<int>.Create(1, 1);
                     transfer.Access(static view => Consume(view));
                     transfer.Dispose();
                 }
@@ -464,10 +422,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run(bool move)
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     NativeTransfer<int>? destination = null;
                     if (move)
                     {
@@ -493,12 +448,9 @@ public sealed class NativeTransferAnalyzerTests
 
             public static class Sample
             {
-                public static NativeTransfer<int> Create(
-                    NativeConcurrentPool<int> pool)
+                public static NativeTransfer<int> Create()
                 {
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     return NativeTransfer<int>.Move(ref source);
                 }
             }
@@ -716,10 +668,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     Holder holder = new();
                     holder.Value = NativeTransfer<int>.Move(ref source);
                 }
@@ -742,11 +691,9 @@ public sealed class NativeTransferAnalyzerTests
 
             public static class Sample
             {
-                public static {{returnType}} Create(NativeConcurrentPool<int> pool)
+                public static {{returnType}} Create()
                 {
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     return NativeTransfer<int>.Move(ref source);
                 }
             }
@@ -766,12 +713,9 @@ public sealed class NativeTransferAnalyzerTests
 
             public static class Sample
             {
-                public static (NativeTransfer<int> Transfer, int Count) Create(
-                    NativeConcurrentPool<int> pool)
+                public static (NativeTransfer<int> Transfer, int Count) Create()
                 {
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     return (NativeTransfer<int>.Move(ref source), 1);
                 }
             }
@@ -791,11 +735,9 @@ public sealed class NativeTransferAnalyzerTests
 
             public static class Sample
             {
-                public static object[] Create(NativeConcurrentPool<int> pool)
+                public static object[] Create()
                 {
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     return new object[]
                     {
                         NativeTransfer<int>.Move(ref source)
@@ -1051,10 +993,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     Drop(NativeTransfer<int>.Move(ref source));
                 }
 
@@ -1080,10 +1019,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     Consume(NativeTransfer<int>.Move(ref source));
                 }
 
@@ -1232,15 +1168,12 @@ public sealed class NativeTransferAnalyzerTests
             public static class Sample
             {
                 public static void Run(
-                    NativeConcurrentPool<float> pool,
                     Owner?[] owners)
                 {
                     Parallel.For(0, owners.Length, index =>
                     {
                         NativeTransfer<float>? transfer =
-                            pool.RentTransferable(
-                                4,
-                                static writer => writer.Fill(1));
+                            NativeTransfer<float>.Create(4, 1);
                         try
                         {
                             owners[index] = new Owner(
@@ -1255,9 +1188,7 @@ public sealed class NativeTransferAnalyzerTests
                     void Create(int index)
                     {
                         NativeTransfer<float>? transfer =
-                            pool.RentTransferable(
-                                4,
-                                static writer => writer.Fill(2));
+                            NativeTransfer<float>.Create(4, 2);
                         try
                         {
                             owners[index] = new Owner(
@@ -1309,15 +1240,14 @@ public sealed class NativeTransferAnalyzerTests
             public static class Sample
             {
                 public static void Run(
-                    NativeConcurrentPool<float> pool,
                     Owner?[] owners)
                 {
                     Parallel.For(0, owners.Length, index =>
                     {
                         NativeTransfer<float>? transfer =
-                            pool.RentTransferable(
+                            NativeTransfer<float>.Create(
                                 25_600,
-                                writer => writer.Fill(index));
+                                index);
                         try
                         {
                             owners[index] = new Owner(
@@ -1347,14 +1277,12 @@ public sealed class NativeTransferAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<float> pool)
+                public static void Run()
                 {
                     Parallel.For(0, 1, _ =>
                     {
                         NativeTransfer<float> transfer =
-                            pool.RentTransferable(
-                                4,
-                                static writer => writer.Fill(1));
+                            NativeTransfer<float>.Create(4, 1);
                         _ = transfer.Length;
                     });
                 }
@@ -1392,13 +1320,10 @@ public sealed class NativeTransferAnalyzerTests
             public static class Sample
             {
                 public static void Create(
-                    NativeConcurrentPool<float> pool,
                     Owner?[] owners,
                     int index)
                 {
-                    NativeTransfer<float>? transfer = pool.RentTransferable(
-                        4,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<float>? transfer = NativeTransfer<float>.Create(4, 1);
                     try
                     {
                         owners[index] = new Owner(
@@ -1442,15 +1367,13 @@ public sealed class NativeTransferAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<float> pool)
+                public static void Run()
                 {
                     Owner? owner = null;
                     Task.Run(() =>
                     {
                         NativeTransfer<float>? transfer =
-                            pool.RentTransferable(
-                                4,
-                                static writer => writer.Fill(1));
+                            NativeTransfer<float>.Create(4, 1);
                         try
                         {
                             owner = new Owner(
@@ -1484,14 +1407,12 @@ public sealed class NativeTransferAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<float> pool)
+                public static void Run()
                 {
                     Parallel.For(0, 1, _ =>
                     {
                         NativeTransfer<float>? source =
-                            pool.RentTransferable(
-                                4,
-                                static writer => writer.Fill(1));
+                            NativeTransfer<float>.Create(4, 1);
                         NativeTransfer<float> destination =
                             NativeTransfer<float>.Move(ref source);
                         source!.Value.Access(static view => view[0] = 2);
@@ -1516,14 +1437,12 @@ public sealed class NativeTransferAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<float> pool)
+                public static void Run()
                 {
                     Parallel.For(0, 1, _ =>
                     {
                         NativeTransfer<float> transfer =
-                            pool.RentTransferable(
-                                4,
-                                static writer => writer.Fill(1));
+                            NativeTransfer<float>.Create(4, 1);
                         _ = transfer.Length;
                     });
                 }
@@ -1544,11 +1463,9 @@ public sealed class NativeTransferAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<float> pool)
+                public static void Run()
                 {
-                    NativeTransfer<float>? source = pool.RentTransferable(
-                        4,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<float>? source = NativeTransfer<float>.Create(4, 1);
                     NativeTransfer<float> destination =
                         NativeTransfer<float>.Move(ref source);
                     source!.Value.Access(static view => view[0] = 2);
@@ -1572,11 +1489,9 @@ public sealed class NativeTransferAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<float> pool)
+                public static void Run()
                 {
-                    NativeTransfer<float>? source = pool.RentTransferable(
-                        4,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<float>? source = NativeTransfer<float>.Create(4, 1);
                     Parallel.For(0, 1, _ =>
                     {
                         NativeTransfer<float> destination =
@@ -1629,10 +1544,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     NativeTransfer<int> destination = Forward(
                         NativeTransfer<int>.Move(ref source));
                     destination.Dispose();
@@ -1690,10 +1602,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     Drop(NativeTransfer<int>.Move(ref source));
                 }
 
@@ -1719,10 +1628,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int>? source = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(1));
+                    NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 1);
                     Drop(NativeTransfer<int>.Move(ref source));
                 }
 
@@ -1837,10 +1743,7 @@ public sealed class NativeTransferAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    NativeTransfer<int> transfer = pool.RentTransferable(
-                        1,
-                        static writer => writer.Fill(7));
+                    NativeTransfer<int> transfer = NativeTransfer<int>.Create(1, 7);
                     transfer.Access(
                         static view =>
                         {
@@ -1910,13 +1813,11 @@ public sealed class NativeTransferAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     try
                     {
-                        NativeTransfer<int> transfer = pool.RentTransferable(
-                            1,
-                            static writer => writer.Fill(1));
+                        NativeTransfer<int> transfer = NativeTransfer<int>.Create(1, 1);
                     }
                     catch
                     {

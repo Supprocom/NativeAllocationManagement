@@ -181,14 +181,14 @@ public sealed class NativeMemoryTraceTests
     [Fact]
     public void OwnerSnapshotsKeepIdentityAcrossGenerationChangesAndDisposal()
     {
-        using NativeConcurrentArena first = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using NativeConcurrentArena second = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        using NativeArena first = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        using NativeArena second = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         long id = first.Id;
         Assert.True(id > 0);
         Assert.NotEqual(id, second.Id);
         Assert.Equal(id, first.GetStatistics().OwnerId);
         Assert.Equal(id, first.CaptureDiagnosticSnapshot().OwnerId);
-        first.ReleaseLeasesToNativeMemory();
+        first.Reset();
         Assert.Equal(id, first.Id);
         Assert.Equal(id, first.CaptureDiagnosticSnapshot().OwnerId);
         first.Dispose();
@@ -310,28 +310,8 @@ public sealed class NativeMemoryTraceTests
     }
 
     [Fact]
-    public void InitialGenerationZeroRecordsRealCleanupAndDoesNotEnlargeTraceValues()
+    public void TraceEventLayoutRemainsCompactAndBlittable()
     {
-        NativeMemoryBudget budget = new(128, traceCapacity: 16);
-        NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
-        long ownerId = pool.Id;
-        long extent = budget.CaptureStatistics().CommittedBytes;
-        try { pool.ReturnMemoryToNativeMemory(); }
-        finally { pool.Dispose(); }
-        NativeMemoryTraceEvent[] events = CaptureTrace(budget);
-        NativeMemoryTraceEvent completed = AssertOne(events, entry => entry.Kind == NativeMemoryTraceKind.GenerationReleased);
-        Assert.Equal(0, completed.Generation);
-        Assert.Equal(0, completed.CorrelationId);
-        Assert.Equal(ownerId, completed.OwnerId);
-        Assert.Equal((nuint)extent, completed.RequestedBytes);
-        Assert.Equal(0, completed.CommittedBytes);
-        NativeMemoryTraceEvent freed = AssertOne(events, entry => entry.Kind == NativeMemoryTraceKind.Released);
-        Assert.Null(freed.Generation);
-        Assert.Null(freed.CorrelationId);
-        Assert.True(freed.Sequence < completed.Sequence);
-        Assert.Equal(1, budget.CaptureStatistics().FreeCount);
-        // All four supported native matrix cells are 64-bit. The computed
-        // generation view reuses the previous nullable correlation storage.
         Assert.Equal(112, Unsafe.SizeOf<NativeMemoryTraceEvent>());
         Assert.False(RuntimeHelpers.IsReferenceOrContainsReferences<NativeMemoryTraceEvent>());
     }
@@ -339,59 +319,18 @@ public sealed class NativeMemoryTraceTests
     [Fact]
     public void SuccessiveGenerationsKeepOwnerLineageAndDoNotReuseGenerationZero()
     {
-        NativeMemoryBudget budget = new(128, traceCapacity: 32);
-        using NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
-        long ownerId = pool.Id;
-        pool.ReturnMemoryToNativeMemory();
-        pool.LeaseFromMemory();
-        using (ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Write(7)))
-        {
-            Assert.Equal(7, lease.Read(static view => view[0]));
-        }
-        pool.ReturnMemoryToNativeMemory();
+        NativeMemoryBudget budget = new(128, traceCapacity: 8);
+        const long ownerId = 42;
+        budget.RecordGenerationTransition(NativeMemoryTraceKind.GenerationReleased, ownerId, generation: 0, bytes: 64);
+        budget.RecordGenerationTransition(NativeMemoryTraceKind.GenerationReleased, ownerId, generation: 1, bytes: 64);
         NativeMemoryTraceEvent[] events = CaptureTrace(budget);
-        NativeMemoryTraceEvent first = AssertOne(events, entry =>
+        NativeMemoryTraceEvent first = AssertOne(events, static entry =>
             entry.Kind == NativeMemoryTraceKind.GenerationReleased && entry.Generation == 0);
-        NativeMemoryTraceEvent second = AssertOne(events, entry =>
+        NativeMemoryTraceEvent second = AssertOne(events, static entry =>
             entry.Kind == NativeMemoryTraceKind.GenerationReleased && entry.Generation == 1);
         Assert.Equal(ownerId, first.OwnerId);
         Assert.Equal(ownerId, second.OwnerId);
         Assert.True(first.Sequence < second.Sequence);
-        Assert.Equal(0, second.CommittedBytes);
-        Assert.Equal(2, budget.CaptureStatistics().FreeCount);
-    }
-
-    [Fact]
-    public void DetachedGenerationRemainsChargedUntilItsActualFinalizer()
-    {
-        NativeMemoryBudget budget = new(128, traceCapacity: 32);
-        long ownerId = DetachTracedGeneration(budget);
-        NativeMemoryTraceEvent detached = AssertOne(CaptureTrace(budget), entry => entry.Kind == NativeMemoryTraceKind.GenerationDetached);
-        Assert.Equal(0, detached.Generation);
-        Assert.Equal(ownerId, detached.OwnerId);
-        Assert.True(detached.RequestedBytes > 0);
-        Assert.Equal((long)detached.RequestedBytes, detached.CommittedBytes);
-        for (int attempt = 0; attempt < 8 && budget.CaptureStatistics().CommittedBytes != 0; attempt++)
-        {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-        }
-        NativeMemoryTraceEvent completed = AssertOne(CaptureTrace(budget), entry => entry.Kind == NativeMemoryTraceKind.GenerationReleased);
-        Assert.Equal(0, completed.Generation);
-        Assert.Equal(ownerId, completed.OwnerId);
-        NativeMemoryTraceEvent released = AssertOne(CaptureTrace(budget), entry => entry.Kind == NativeMemoryTraceKind.Released);
-        Assert.Equal(detached.RequestedBytes, released.RequestedBytes);
-        Assert.Equal(ownerId, released.OwnerId);
-        // Segment and generation emergency finalizers have no ordering contract.
-        // Generation cleanup observes either its still-owned segment or zero
-        // after that segment's independent finalizer already physically freed it.
-        Assert.True(completed.RequestedBytes == 0 || completed.RequestedBytes == released.RequestedBytes);
-        Assert.True(detached.Sequence < released.Sequence);
-        Assert.True(released.Sequence < completed.Sequence);
-        Assert.True(detached.Sequence < completed.Sequence);
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(1, budget.CaptureStatistics().FreeCount);
     }
 
     [Fact]
@@ -407,61 +346,6 @@ public sealed class NativeMemoryTraceTests
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
         Assert.Equal(0, budget.CaptureStatistics().TraceCount);
         Assert.Equal(0, budget.CaptureStatistics().DroppedTraceEventCount);
-    }
-
-    [Fact]
-    public void GenerationEventsShareTheBoundedRingAndExhaustionCannotBreakCleanup()
-    {
-        NativeMemoryBudget budget = new(128, traceCapacity: 1);
-        using (NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false))
-        {
-            pool.ReturnMemoryToNativeMemory();
-        }
-        NativeMemoryTraceEvent completed = AssertOne(CaptureTrace(budget));
-        Assert.Equal(NativeMemoryTraceKind.GenerationReleased, completed.Kind);
-        Assert.Equal(0, completed.Generation);
-        Assert.Equal(3, budget.CaptureStatistics().DroppedTraceEventCount);
-        SetTraceCounter(budget, "_traceSequence", long.MaxValue);
-        using (NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false))
-        {
-            Assert.True(budget.CaptureStatistics().CommittedBytes > 0);
-        }
-        Assert.True(budget.CaptureStatistics().TraceOverflowed);
-        Assert.Equal(7, budget.CaptureStatistics().DroppedTraceEventCount);
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(2, budget.CaptureStatistics().FreeCount);
-        Assert.Equal(completed, AssertOne(CaptureTrace(budget)));
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static long DetachTracedGeneration(NativeMemoryBudget budget)
-    {
-        NativeGenerationOwner? retainedOwner = null;
-        NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner((operation, owner) =>
-        {
-            if (string.Equals(operation, nameof(ConcurrentPooled<string>.Access), StringComparison.Ordinal))
-            {
-                retainedOwner = owner;
-            }
-        });
-        try
-        {
-            // Reference storage keeps the admitted operation path, which reports the generation owner.
-            using NativeConcurrentPool<string> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
-            using ConcurrentPooled<string> lease = pool.Rent(1, static writer => writer.Write("42"));
-            lease.Access(static view => Assert.Equal("42", view[0]));
-            Assert.NotNull(retainedOwner);
-            long id = pool.Id;
-            lease.Dispose();
-            pool.ReturnMemoryToGarbageCollector();
-            NativeMemoryTraceEvent detached = AssertOne(CaptureTrace(budget), entry =>
-                entry.Kind == NativeMemoryTraceKind.GenerationDetached);
-            Assert.Equal((long)detached.RequestedBytes, budget.CaptureStatistics().CommittedBytes);
-            Assert.Equal(0, budget.CaptureStatistics().FreeCount);
-            GC.KeepAlive(retainedOwner);
-            return id;
-        }
-        finally { NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner(null); }
     }
 
     private static NativeMemoryTraceEvent[] CaptureTrace(NativeMemoryBudget budget)

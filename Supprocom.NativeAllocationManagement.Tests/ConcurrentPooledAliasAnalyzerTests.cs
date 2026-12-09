@@ -26,17 +26,17 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
 
     [Fact]
     public Task AssignmentIsReported() => AssertSiteErrorAsync(
-        Run("ConcurrentPooled<int> alias = lease; // site\n_ = alias.Length;"),
+        Run("Pooled<int> alias = lease; // site\n_ = alias.Length;"),
         "NAM1002");
 
     [Fact]
     public Task ByValueArgumentIsReported() => AssertSiteErrorAsync(
-        Run("Keep(lease); // site", "static void Keep(ConcurrentPooled<int> value) { }"),
+        Run("Keep(lease); // site", "static void Keep(Pooled<int> value) { }"),
         "NAM1016");
 
     [Fact]
     public Task ExtensionReceiverIsReported() => AssertSiteErrorAsync(
-        Run("_ = lease.Len(); // site") + "static class Ext { public static int Len(this ConcurrentPooled<int> value) => value.Length; }",
+        Run("_ = lease.Len(); // site") + "static class Ext { public static int Len(this Pooled<int> value) => value.Length; }",
         null);
 
     [Fact]
@@ -53,13 +53,13 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
 
     [Fact]
     public Task OutArgumentToExternalGenericIsReported() => AssertSiteErrorAsync(
-        Run("External.TakeOut(out ConcurrentPooled<int> made); // site\nmade.Clear(); // site"),
+        Run("External.TakeOut(out Pooled<int> made); // site\nmade.Clear(); // site"),
         null,
         External);
 
     [Fact]
     public Task RefLocalAliasWithTwoDisposesIsReported() => AssertSiteErrorAsync(
-        Run("ref ConcurrentPooled<int> alias = ref lease; // site\nalias.Dispose();\nlease.Dispose(); // site", dispose: false),
+        Run("ref Pooled<int> alias = ref lease; // site\nalias.Dispose();\nlease.Dispose(); // site", dispose: false),
         null);
 
     // Fails on purpose: a real analyzer gap, kept as a pinned negative until the analyzer reports it.
@@ -70,24 +70,24 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
 
     [Fact]
     public Task UsingVarOverLeaseIsReported() => AssertSiteErrorAsync(
-        Run("using ConcurrentPooled<int> second = lease; // site", dispose: false),
+        Run("using Pooled<int> second = lease; // site", dispose: false),
         null);
 
     // A readonly ref struct accepts an empty "with" (C# 10 struct with-expression); if the compiler rejects it, the
     // compile-error guard fails the test and the finding is "impossible by language".
     [Fact]
     public Task WithExpressionIsReported() => AssertSiteErrorAsync(
-        Run("ConcurrentPooled<int> copy = lease with { }; // site\n_ = copy.Length;"),
+        Run("Pooled<int> copy = lease with { }; // site\n_ = copy.Length;"),
         null);
 
     [Fact]
     public Task ConditionalResultIsReported() => AssertSiteErrorAsync(
-        Run("ConcurrentPooled<int> pick = flag ? lease : lease; // site\n_ = pick.Length;", "static bool flag => Environment.TickCount > 0;"),
+        Run("Pooled<int> pick = flag ? lease : lease; // site\n_ = pick.Length;", "static bool flag => Environment.TickCount > 0;"),
         null);
 
     [Fact]
     public Task SwitchExpressionResultIsReported() => AssertSiteErrorAsync(
-        Run("ConcurrentPooled<int> pick = Environment.TickCount switch { 0 => lease, _ => lease }; // site\n_ = pick.Length;"),
+        Run("Pooled<int> pick = Environment.TickCount switch { 0 => lease, _ => lease }; // site\n_ = pick.Length;"),
         null);
 
     // Fails on purpose: a real analyzer gap, kept as a pinned negative until the analyzer reports it.
@@ -105,29 +105,29 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
     [Fact]
     public Task FieldOfUserRefStructIsReported() => AssertSiteErrorAsync(
         Run("Holder holder = new() { Lease = lease }; // site\n_ = holder.Lease.Length;")
-        + "ref struct Holder { public ConcurrentPooled<int> Lease; }",
+        + "ref struct Holder { public Pooled<int> Lease; }",
         null);
 
     [Fact]
     public Task ReturnIsReported() => AssertSiteErrorAsync(
         Run(
             "_ = Make(); // site: NAM1013 for the escaped lease; NAM1003 also fires on 'l' inside Make",
-            "static ConcurrentPooled<int> Make()\n{\nNativeConcurrentPool<int> p = new();\nConcurrentPooled<int> l = p.Rent(4, static w => w.Fill(0));\nreturn l;\n}"),
+            "static Pooled<int> Make()\n{\nNativePool<int> p = new();\nPooled<int> l = p.Rent(4, static w => w.Fill(0));\nreturn l;\n}"),
         "NAM1013");
 
     [Fact]
     public Task GenericAllowsRefStructMethodIsReported() => AssertSiteErrorAsync(
-        Run("ConcurrentPooled<int> same = Identity(lease); // site\n_ = same.Length;", "static T Identity<T>(T value) where T : allows ref struct => value;"),
+        Run("Pooled<int> same = Identity(lease); // site\n_ = same.Length;", "static T Identity<T>(T value) where T : allows ref struct => value;"),
         null);
 
     [Fact]
     public Task DefaultLeaseUsedAsRentedIsReported() => AssertSiteErrorAsync(
-        Run("ConcurrentPooled<int> made = default; // site\nmade.Clear(); // site"),
+        Run("Pooled<int> made = default; // site\nmade.Clear(); // site"),
         null);
 
     [Fact]
     public Task NewLeaseUsedAsRentedIsReported() => AssertSiteErrorAsync(
-        Run("ConcurrentPooled<int> made = new(); // site\nmade.Clear(); // site"),
+        Run("Pooled<int> made = new(); // site\nmade.Clear(); // site"),
         null);
 
     // Every public member of a lease, used after Dispose: NAM1004 per the docs ("used after it was disposed").
@@ -179,19 +179,19 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
     // The using-declared variable itself is out of scope after its block.
     [Fact]
     public Task CapacityOfScopedUsingVarOutOfScopeIsACompilerError() => AssertCompilerErrorAsync(
-        Run("{\nusing ConcurrentPooled<int> inner = pool.Rent(4, static w => w.Fill(0));\n}\n_ = inner.Capacity;"),
+        Run("{\nusing Pooled<int> inner = pool.Rent(4, static w => w.Fill(0));\n}\n_ = inner.Capacity;"),
         "CS0103");
 
     [Fact]
     public Task CapacityAfterDisposeThroughRefLocalIsReported() => AssertSiteErrorAsync(
-        Run("ref ConcurrentPooled<int> alias = ref lease; // site\nalias.Dispose();\n_ = lease.Capacity;", dispose: false),
+        Run("ref Pooled<int> alias = ref lease; // site\nalias.Dispose();\n_ = lease.Capacity;", dispose: false),
         "NAM1002");
 
     [Fact]
     public Task CapacityAfterDisposeInScopedRefCalleeIsReported() => AssertSiteErrorAsync(
         Run(
             "End(ref lease); // site\n_ = lease.Capacity;",
-            "static void End(scoped ref ConcurrentPooled<int> value) => value.Dispose();",
+            "static void End(scoped ref Pooled<int> value) => value.Dispose();",
             dispose: false),
         "NAM1016");
 
@@ -199,7 +199,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
     public Task CapacityAfterDisposeInInCalleeIsReported() => AssertSiteErrorAsync(
         Run(
             "End(in lease); // site\n_ = lease.Capacity;",
-            "static void End(scoped in ConcurrentPooled<int> value) => value.Dispose();",
+            "static void End(scoped in Pooled<int> value) => value.Dispose();",
             dispose: false),
         "NAM1016");
 
@@ -222,15 +222,15 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
     [Fact]
     public Task CapacityOfLeaseReturnedFromDisposingHelperIsReported() => AssertSiteErrorAsync(
         Run(
-            "ConcurrentPooled<int> back = Make();\n_ = back.Capacity; // site",
-            "static ConcurrentPooled<int> Make()\n{\nNativeConcurrentPool<int> p = new();\nConcurrentPooled<int> l = p.Rent(4, static w => w.Fill(0));\nl.Dispose();\nreturn l;\n}"),
+            "Pooled<int> back = Make();\n_ = back.Capacity; // site",
+            "static Pooled<int> Make()\n{\nNativePool<int> p = new();\nPooled<int> l = p.Rent(4, static w => w.Fill(0));\nl.Dispose();\nreturn l;\n}"),
         null);
 
     [Fact]
     public Task CapacityOfOriginalAfterHolderCopyDisposedIsReported() => AssertSiteErrorAsync(
         Run(
             "Holder holder = new() { Lease = lease }; // site\nholder.Lease.Dispose();\n_ = lease.Capacity;",
-            "ref struct Holder { public ConcurrentPooled<int> Lease; }",
+            "ref struct Holder { public Pooled<int> Lease; }",
             dispose: false),
         "NAM1013");
 
@@ -238,7 +238,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
     public Task CapacityThroughHolderFieldAfterCopyDisposedIsReported() => AssertSiteErrorAsync(
         Run(
             "Holder holder = new() { Lease = lease };\nholder.Lease.Dispose();\n_ = holder.Lease.Capacity; // site",
-            "ref struct Holder { public ConcurrentPooled<int> Lease; }",
+            "ref struct Holder { public Pooled<int> Lease; }",
             dispose: false),
         null);
 
@@ -270,8 +270,8 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
         {
             static void Run()
             {
-                NativeConcurrentPool<int> pool = new();
-                ConcurrentPooled<int> lease = pool.Rent(4, static w => w.Fill(0));
+                NativePool<int> pool = new();
+                Pooled<int> lease = pool.Rent(4, static w => w.Fill(0));
                 lease.Clear();
                 lease.Dispose();
                 pool.Dispose();
@@ -322,8 +322,8 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
             "static class Sample\n{\n",
             members,
             "\nstatic void Run()\n{\n",
-            "NativeConcurrentPool<int> pool = new();\n",
-            "ConcurrentPooled<int> lease = pool.Rent(4, static w => w.Fill(0));\n",
+            "NativePool<int> pool = new();\n",
+            "Pooled<int> lease = pool.Rent(4, static w => w.Fill(0));\n",
             body,
             dispose ? "\nlease.Dispose();" : string.Empty,
             "\npool.Dispose();\n}\n}\n");
@@ -388,7 +388,7 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
         List<MetadataReference> references =
         [
             ..trusted.Split(Path.PathSeparator).Select(path => MetadataReference.CreateFromFile(path)),
-            MetadataReference.CreateFromFile(typeof(NativeConcurrentPool<int>).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(NativePool<int>).Assembly.Location),
         ];
 
         if (library is not null)
@@ -413,7 +413,6 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
             ImmutableArray.Create<DiagnosticAnalyzer>(
                 new NativeAllocationAnalyzer(),
                 new NativeBuilderWriteAnalyzer(),
-                new NativeLeaseStateAnalyzer(),
                 new NativeSpanLifetimeAnalyzer()));
         return await analyzed.GetAllDiagnosticsAsync().ConfigureAwait(true);
     }

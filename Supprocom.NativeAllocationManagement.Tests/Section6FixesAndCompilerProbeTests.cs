@@ -224,13 +224,13 @@ public sealed class Section6FixesAndCompilerProbeTests
         using Supprocom.NativeAllocationManagement;
         public static class CscProbe
         {
-            public static int Run(ConcurrentPooled<int> values)
+            public static int Run()
             {
-                int state = 1;
-                return values.Process(1, in state, static (view, s) =>
+                using NativeTransfer<int> values = NativeTransfer<int>.Create(2, 1);
+                return values.Read(static view =>
                 {
                     _ = Echo(view);
-                    return s;
+                    return view[0];
                 });
             }
 
@@ -271,21 +271,7 @@ public sealed class Section6FixesAndCompilerProbeTests
             }
         }
         """)]
-    // 6. NAM1047 / PROBES.md 9:L9 & 9:L11: C# 13 allows ref-struct parameters on async methods/iterators when not read across await/yield, AND allows non-static non-capturing lambdas!
-    [InlineData(
-        "NAM1047",
-        """
-        using Supprocom.NativeAllocationManagement;
-        public static class CscProbe
-        {
-            public static int NonStaticNonCapturing(ConcurrentPooled<int> values)
-            {
-                int state = 3;
-                return values.Process(1, in state, (view, s) => view[0] + s);
-            }
-        }
-        """)]
-    // 7. NAM1051: Span<int> held across arena.Reset() compiles cleanly in csc (0 csc errors)!
+    // 6. NAM1051: Span<int> held across arena.Reset() compiles cleanly in csc (0 csc errors)!
     [InlineData(
         "NAM1051",
         """

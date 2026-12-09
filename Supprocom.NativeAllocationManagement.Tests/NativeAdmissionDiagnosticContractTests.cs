@@ -206,33 +206,6 @@ public sealed class NativeAdmissionDiagnosticContractTests
     }
 
     [Fact]
-    public void ProviderUniqueSnapshotCountsRegisteredExtentAndActualAuthorityReturn()
-    {
-        using ProviderBuffer provider = new(128);
-        using NativeConcurrentArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        NativeOwnerKernel kernel = arena.KernelForInitialization;
-        Assert.Equal((nuint)128, kernel.ReserveExternalMemory(provider, 0, 128));
-        NativeRegionAllocation allocation = kernel.LeaseBumpInitialized(1, sizeof(int), sizeof(int), false, false,
-            static (NativeLeaseWriter<int> writer) => writer.Write(42));
-        NativeTransfer<int> owner = NativeTransfer<int>.Create(kernel, allocation, "unique-contract-provider");
-        NativeAdmissionDiagnosticOracle.Unique expected = NativeAdmissionDiagnosticOracle.Unique.Initial(kernel.Id, 0) with
-        { AllocationId = allocation.AllocationId, BorrowedBackingBytes = 128 };
-        try
-        {
-            NativeAdmissionDiagnosticOracle.Verify(owner.CaptureSnapshot(), expected, "provider-registered");
-            provider.Dispose();
-            Assert.Equal(0, provider.ReleaseCount);
-            Assert.Equal(42, owner.Read(static view => view[0]));
-            expected = expected with { PeakBorrowCount = 1 };
-        }
-        finally { owner.Dispose(); }
-        NativeAdmissionDiagnosticOracle.Verify(owner.CaptureSnapshot(), expected.Returned(), "provider-authority-returned");
-        Assert.Equal(0, provider.ReleaseCount);
-        arena.Dispose();
-        Assert.Equal(1, provider.ReleaseCount);
-    }
-
-    [Fact]
     public void AdmissionReservationAndUniqueInventoriesMatchEveryDefinitionAndProof()
     {
         string root = RepositoryTestPaths.Root;
@@ -279,24 +252,5 @@ public sealed class NativeAdmissionDiagnosticContractTests
         MethodInfo? method = type.GetMethod(parts[1], BindingFlags.Instance | BindingFlags.Public);
         Assert.NotNull(method);
         Assert.True(method.IsDefined(typeof(FactAttribute)) || method.IsDefined(typeof(TheoryAttribute)), reference);
-    }
-
-    private sealed unsafe class ProviderBuffer : SafeBuffer
-    {
-        internal ProviderBuffer(nuint bytes) : base(ownsHandle: true)
-        {
-            SetHandle((IntPtr)NativeMemory.AlignedAlloc(bytes, 64));
-            if (IsInvalid) throw new InvalidOperationException("The test provider could not acquire its backing.");
-            Initialize((ulong)bytes);
-        }
-
-        internal int ReleaseCount { get; private set; }
-
-        protected override bool ReleaseHandle()
-        {
-            NativeMemory.AlignedFree((void*)handle);
-            ReleaseCount++;
-            return true;
-        }
     }
 }

@@ -12,7 +12,7 @@ internal partial class NativeTransferControl<T> where T : unmanaged
     // caller takes the move and pin path, which reports the reason.
     internal bool TryPinDirectForSharing(long authorityVersion, NativeSharedControl<T> control)
     {
-        if (_kernel is not null || Interlocked.CompareExchange(ref _state, Moving, Active) != Active)
+        if (Interlocked.CompareExchange(ref _state, Moving, Active) != Active)
         {
             return false;
         }
@@ -43,7 +43,7 @@ internal partial class NativeTransferControl<T> where T : unmanaged
         return true;
     }
 
-    internal unsafe void InitializeSharing(long authorityVersion, NativeSharedControl<T> control)
+    internal void InitializeSharing(long authorityVersion, NativeSharedControl<T> control)
     {
         _sharingControl = control;
         int observed = Interlocked.CompareExchange(ref _state, Moving, Active);
@@ -60,48 +60,11 @@ internal partial class NativeTransferControl<T> where T : unmanaged
             Volatile.Write(ref _state, Active);
             throw new InvalidOperationException("Shared custody cannot begin during an entered unique callback.");
         }
-        nuint ownedBytes;
-        nuint borrowedBytes;
-        NativeMemoryBudget? budget;
-        long ordinal;
-        try
-        {
-            if (_kernel is null)
-            {
-                ownedBytes = _block.ByteLength;
-                borrowedBytes = 0;
-                budget = _block.Budget;
-                ordinal = ownedBytes == 0 ? 0 : 1;
-            }
-            else
-            {
-                _kernel.PrepareTransferReturnCapacity(_block.MetricsEpoch, _block.OwnerId);
-                NativeOperationToken token = EnterKernelOperation("NativeShared.Pin");
-                try
-                {
-                    NativeSegment? segment = _allocationState!.Segment;
-                    IntPtr pointer = _length == 0 ? IntPtr.Zero : (IntPtr)((byte*)segment!.Pointer + _allocationState.OffsetBytes);
-                    ownedBytes = segment?.AllocationByteLength ?? 0;
-                    borrowedBytes = segment is { AllocationByteLength: 0 } ? segment.ByteLength : 0;
-                    budget = _block.Budget;
-                    ordinal = segment?.AllocationOrdinal ?? 0;
-                    // Pooled storage is still returned through its kernel. This
-                    // descriptor caches numeric extent and the entered pointer/budget;
-                    // it does not acquire direct-block return authority.
-                    _block.SetPointer(pointer);
-                    token.MoveToSharingCustody(out _sharingAllocationEntered, out _sharingGenerationEntered);
-                }
-                finally { token.Dispose(); }
-            }
-            Volatile.Write(ref _state, Shared);
-        }
-        catch
-        {
-            NativeOperationAdmission.Open(ref _operationAdmission);
-            Volatile.Write(ref _state, Active);
-            throw;
-        }
-        control.ConfigureStorage(ownedBytes, borrowedBytes, budget, ordinal);
+        nuint ownedBytes = _block.ByteLength;
+        NativeMemoryBudget? budget = _block.Budget;
+        long ordinal = ownedBytes == 0 ? 0 : 1;
+        Volatile.Write(ref _state, Shared);
+        control.ConfigureStorage(ownedBytes, 0, budget, ordinal);
     }
 
     internal unsafe NativeReadOnlyLeaseView<T> GetView(int offset, int length) =>
@@ -137,7 +100,6 @@ internal partial class NativeTransferControl<T> where T : unmanaged
             }
             else
             {
-                ReleaseSharingPin();
                 if (mayPark && TryParkSharedPayload())
                 {
                     return;
@@ -175,20 +137,6 @@ internal partial class NativeTransferControl<T> where T : unmanaged
     // The sharing control recorded the payload return; this lifetime's
     // sharing ends. Its bindings hold that control, not this one.
     private protected void EndSharing() => _sharingControl = null;
-
-    private void ReleaseSharingPin()
-    {
-        if (!_sharingAllocationEntered && !_sharingGenerationEntered) return;
-        NativeOwnerKernel kernel = _kernel!;
-        NativeAllocation allocation = _allocationState!;
-        NativeGeneration generation = allocation.GenerationState;
-        bool allocationEntered = _sharingAllocationEntered;
-        bool generationEntered = _sharingGenerationEntered;
-        _sharingAllocationEntered = false;
-        _sharingGenerationEntered = false;
-        try { kernel.ExitOperation(generation, allocation, allocationEntered, generationEntered, "NativeShared.Pin"); }
-        finally { GC.KeepAlive(generation.Owner); }
-    }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA1816", Justification = "Actual shared payload return disarms the existing acquisition-time emergency finalizer; no second finalizable wrapper is allocated.")]
     private void CompleteSharedPayloadReturn(bool mayPark)

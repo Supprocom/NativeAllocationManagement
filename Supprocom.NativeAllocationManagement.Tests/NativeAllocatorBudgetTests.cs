@@ -98,25 +98,6 @@ public sealed class NativeAllocatorBudgetTests
     }
 
     [Fact]
-    public void SynchronizedArenaFallbackDoesNotReserveMetadataForRefusedGrowth()
-    {
-        NativeMemoryBudget budget = new(64);
-        using NativeConcurrentArena arena = new(budget, 0, NativeMemoryReturn.Free, false);
-        ConcurrentArenaLease<byte> lease = arena.Scratch<byte>(1, static writer => writer.Write(42));
-        Assert.Equal(42, lease.Read(static view => view[0]));
-        Assert.Equal(OperatingSystem.IsWindows() ? 1 : 64, budget.CaptureStatistics().CommittedBytes);
-        NativeOwnerDiagnosticSnapshot before = arena.CaptureDiagnosticSnapshot();
-        var beforeBanks = arena.CurrentBankCapacitiesForTest;
-        Assert.Throws<NativeMemoryBudgetExceededException>(() => arena.ReserveRetainedMemory(65));
-        NativeOwnerDiagnosticSnapshot after = arena.CaptureDiagnosticSnapshot();
-        var afterBanks = arena.CurrentBankCapacitiesForTest;
-        Assert.Equal(beforeBanks.Bumps, afterBanks.Bumps);
-        Assert.Equal(beforeBanks.OwnerSegments, afterBanks.OwnerSegments);
-        Assert.Equal(before.ActiveRecords, after.ActiveRecords);
-        Assert.Equal(42, lease.Read(static view => view[0]));
-    }
-
-    [Fact]
     public void AllOwnerFamiliesCompeteInTheSameDomain()
     {
         long pooledExtent = OperatingSystem.IsWindows() ? 17 : 64;
@@ -151,7 +132,7 @@ public sealed class NativeAllocatorBudgetTests
         long extent = OperatingSystem.IsWindows() ? sizeof(int) : 64;
         NativeMemoryBudget budget = new(extent);
         Assert.Throws<NativeMemoryBudgetExceededException>(() =>
-            new NativeConcurrentPool<int>(budget, 1, 4, NativeMemoryReturn.Free, false));
+            new NativePool<int>(budget, 1, 4, NativeMemoryReturn.Free));
         NativeMemoryBudgetStatistics statistics = budget.CaptureStatistics();
         Assert.Equal(0, statistics.CommittedBytes);
         Assert.Equal(0, statistics.ReservedBytes);
@@ -161,89 +142,25 @@ public sealed class NativeAllocatorBudgetTests
     }
 
     [Fact]
-    public void DeferredSynchronizedOwnersDoNotAcquireBeforeActivation()
-    {
-        NativeMemoryBudget budget = new(0);
-        using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, true);
-        using NativeConcurrentArena arena = new(budget, 64, NativeMemoryReturn.Free, true);
-        Assert.Equal(NativeOwnerLifecycle.Unleased, pool.GetStatistics().Lifecycle);
-        Assert.Equal(NativeOwnerLifecycle.Unleased, arena.GetStatistics().Lifecycle);
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Throws<NativeMemoryBudgetExceededException>(pool.LeaseFromMemory);
-        Assert.Throws<NativeMemoryBudgetExceededException>(arena.LeaseFromMemory);
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(0, budget.CaptureStatistics().AllocationCount);
-    }
-
-    [Fact]
-    public void ExternalRangeIsReportedSeparatelyWithoutFabricatedOwnedBacking()
+    public void ExternalMappedArenaRetainsProviderOwnedExtentWithoutBudgetCharge()
     {
         using AlignedBuffer buffer = new(128);
-        NativeMemoryBudget budget = new(0);
-        using NativeConcurrentArena arena = new(budget, 0, NativeMemoryReturn.Free, false);
-        Assert.Equal((nuint)128, arena.ReserveExternalMemory(buffer, 0, 128));
+        NativeMemoryBudget budget = new(64);
+        NativeArena arena = new(buffer, 0, new NativeArenaPreparation(128, 0), budget);
         buffer.Dispose();
-        ConcurrentArenaLease<int> lease = arena.Scratch<int>(4, static writer => writer.Fill(42));
+        ArenaLease<int> lease = arena.Scratch<int>(4, static writer => writer.Fill(42));
         Assert.Equal(42, lease.Read(static view => view[3]));
         NativeOwnerStatistics statistics = arena.GetStatistics();
-        Assert.Equal(0, statistics.RetainedBytes);
+        Assert.Equal(64, statistics.RetainedBytes);
         Assert.Equal(0, statistics.UsableCapacityBytes);
         Assert.Equal(128, statistics.BorrowedBytes);
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(0, budget.CaptureStatistics().AllocationCount);
+        Assert.Equal(0, statistics.RetiredBorrowedBytes);
+        Assert.Equal(64, budget.CaptureStatistics().CommittedBytes);
+        Assert.Equal(1, budget.CaptureStatistics().AllocationCount);
         Assert.Equal(0, buffer.ReleaseCount);
         arena.Dispose();
-        Assert.Equal(1, buffer.ReleaseCount);
-    }
-
-    [Fact]
-    public async Task RetiredBorrowedExtentRemainsProviderOwnedUntilEnteredUseDrains()
-    {
-        using AlignedBuffer buffer = new(128);
-        NativeMemoryBudget budget = new(0);
-        using NativeConcurrentArena arena = new(budget, 0, NativeMemoryReturn.Free, false);
-        arena.ReserveExternalMemory(buffer, 0, 128);
-        buffer.Dispose();
-        using ManualResetEventSlim entered = new();
-        using ManualResetEventSlim release = new();
-        Task<int> worker = Task.Run(() =>
-        {
-            ConcurrentArenaLease<int> lease = arena.Scratch<int>(4, static writer => writer.Fill(42));
-            return lease.Read(view =>
-            {
-                entered.Set();
-                Assert.True(release.Wait(TimeSpan.FromSeconds(30)));
-                return view[3];
-            });
-        });
-        try
-        {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
-            arena.ReleaseLeasesToGarbageCollector();
-            NativeOwnerStatistics retired = arena.GetStatistics();
-            Assert.Equal(0, retired.BorrowedBytes);
-            Assert.Equal(128, retired.RetiredBorrowedBytes);
-            Assert.Equal(0, retired.RetiredBytes);
-            Assert.Equal(0, retired.OutstandingNativeBytes);
-            Assert.Equal(1, retired.RetiredSegmentCount);
-            Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-            Assert.Equal(0, buffer.ReleaseCount);
-        }
-        finally
-        {
-            release.Set();
-            Assert.Equal(42, await worker.ConfigureAwait(true));
-        }
-
-        NativeOwnerStatistics drained = arena.GetStatistics();
-        Assert.Equal(0, drained.RetiredBorrowedBytes);
-        Assert.Equal(128, drained.BorrowedBytes);
-        Assert.Equal(0, drained.RetiredSegmentCount);
+        Assert.Equal(0, arena.CapturePreparedSnapshot().RetainedBorrowedBytes);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(0, buffer.ReleaseCount);
-        arena.Dispose();
-        Assert.Equal(0, arena.GetStatistics().RetiredBorrowedBytes);
-        Assert.Equal(0, arena.GetStatistics().BorrowedBytes);
         Assert.Equal(1, buffer.ReleaseCount);
     }
 

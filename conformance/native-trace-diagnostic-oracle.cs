@@ -76,27 +76,6 @@ internal static class NativeTraceDiagnosticOracle
         VerifyHistory(budget, [Event(1, before, budget.Id, null, NativeMemoryTraceKind.Rejected, 4, 0, 0)], Stopwatch.GetTimestamp());
     }
 
-    internal static void RunGenerationZero()
-    {
-        // Unix's aligned backend rounds the four-byte payload to 64 bytes;
-        // Windows passes the original length. Neither figure includes RSS.
-        nuint extent = OperatingSystem.IsWindows() ? 4u : 64u;
-        NativeMemoryBudget budget = new(64, traceCapacity: 16);
-        long before = Stopwatch.GetTimestamp();
-        NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Free, false);
-        long owner = pool.Id;
-        try { pool.ReturnMemoryToNativeMemory(); }
-        finally { pool.Dispose(); }
-        Expected[] expected =
-        [
-            Event(1, before, budget.Id, owner, NativeMemoryTraceKind.Admitted, extent, 0, (long)extent),
-            Event(2, before, budget.Id, owner, NativeMemoryTraceKind.Allocated, extent, (long)extent, 0, ordinal: 1),
-            Event(3, before, budget.Id, owner, NativeMemoryTraceKind.Released, extent, 0, 0, ordinal: 1),
-            Event(4, before, budget.Id, owner, NativeMemoryTraceKind.GenerationReleased, extent, 0, 0, correlation: 0, generation: 0)
-        ];
-        VerifyHistory(budget, expected, Stopwatch.GetTimestamp());
-    }
-
     internal static Expected Event(long sequence, long lowerClockBound, long budget, long? owner,
         NativeMemoryTraceKind kind, nuint bytes, long committed, long reserved,
         nuint previous = 0, long? ordinal = null, long? correlation = null, long? generation = null) => new()

@@ -241,7 +241,7 @@ public sealed class NativePoolProcessTests
     }
 
     [Fact]
-    public async Task ConcurrentGenerationDiagnosticsRemainConservativeInsideCallback()
+    public async Task ConfinedResetDiagnosticsRemainConservativeInsideCallback()
     {
         const string source = """
             using Supprocom.NativeAllocationManagement;
@@ -249,22 +249,35 @@ public sealed class NativePoolProcessTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(7));
+                    using NativeArena arena = new();
+                    ArenaLease<int> values = arena.Scratch<int>(1, static writer => writer.Fill(7));
                     values.Access(_ =>
                     {
-                        pool.ReturnMemoryToGarbageCollector();
-                        pool.LeaseFromMemory();
-                        pool.ReturnMemoryToNativeMemory();
+                        arena.Reset();
                     });
-                    pool.Dispose();
                 }
             }
             """;
         Assert.DoesNotContain(AnalyzerContractTests.Compile(source), static item => item.Severity == DiagnosticSeverity.Error);
         var diagnostics = await AnalyzerContractTests.AnalyzeAsync(source);
         Assert.DoesNotContain(diagnostics, static item => string.Equals(item.Id, "AD0001", StringComparison.Ordinal));
-        Assert.Equal(["NAM1017", "NAM1007"], AnalyzerContractTests.NativeDiagnostics(diagnostics));
+        Assert.Equal(["NAM1007"], AnalyzerContractTests.NativeDiagnostics(diagnostics));
+    }
+
+    [Theory]
+    [InlineData("NativeConcurrentPool<int>")]
+    [InlineData("NativeConcurrentArena")]
+    public void RemovedSynchronizedOwnersReportCompilerErrorObsoleteDiagnostic(string ownerType)
+    {
+        string source = $$"""
+            using Supprocom.NativeAllocationManagement;
+            public static class Sample
+            {
+                public static void Accept({{ownerType}} owner) { }
+            }
+            """;
+        Assert.Contains(AnalyzerContractTests.Compile(source), static item =>
+            item.Severity == DiagnosticSeverity.Error && string.Equals(item.Id, "CS0619", StringComparison.Ordinal));
     }
 
     [Fact]

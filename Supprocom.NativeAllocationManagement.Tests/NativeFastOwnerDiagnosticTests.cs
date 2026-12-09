@@ -151,14 +151,21 @@ public sealed class NativeFastOwnerDiagnosticTests
     }
 
     [Fact]
-    public void SynchronizedSnapshotsIdentifyTheirActualDifferentModel()
+    public void ConfinedSnapshotsIdentifyTheirActualModels()
     {
-        using NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using NativeConcurrentArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        Assert.Equal(NativeOwnerModel.SynchronizedPool, pool.CaptureDiagnosticSnapshot().Model);
-        Assert.Equal(NativeOwnerModel.SynchronizedArena, arena.CaptureDiagnosticSnapshot().Model);
+        using NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        using NativeArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        using NativeRegion region = new(0, NativeMemoryReturn.Free);
+        using NativeBuilder<int> builder = new(0);
+        using NativeWorkspace<int> workspace = new(1);
+        Assert.Equal(NativeOwnerModel.ThreadConfinedPool, pool.CaptureDiagnosticSnapshot().Model);
+        Assert.Equal(NativeOwnerModel.ThreadConfinedArena, arena.CaptureDiagnosticSnapshot().Model);
+        Assert.Equal(NativeOwnerModel.ThreadConfinedRegion, region.CaptureDiagnosticSnapshot().Model);
+        Assert.Equal(NativeOwnerModel.SingleWriterBuilder, builder.CaptureDiagnosticSnapshot().Model);
+        Assert.Equal(NativeOwnerModel.ThreadConfinedWorkspace, workspace.CaptureDiagnosticSnapshot().Model);
         Assert.Equal(pool.CaptureDiagnosticSnapshot().Model, pool.GetStatistics().Model);
         Assert.Equal(arena.CaptureDiagnosticSnapshot().Model, arena.GetStatistics().Model);
+        Assert.Equal(region.CaptureDiagnosticSnapshot().Model, region.GetStatistics().Model);
     }
 
     [Fact]

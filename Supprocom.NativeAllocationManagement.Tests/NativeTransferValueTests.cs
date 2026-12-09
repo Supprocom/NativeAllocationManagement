@@ -136,18 +136,13 @@ public sealed class NativeTransferValueTests
         Assert.Equal(0, budget.CaptureStatistics().ActiveAllocationCount);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task CallbackDrainingBeforeRetirementPublicationStillReturnsBacking(bool pooled)
+    [Fact]
+    public async Task CallbackDrainingBeforeRetirementPublicationStillReturnsBacking()
     {
         NativeMemoryBudget budget = new(1_024);
         using NativeBuilder<int> builder = new(budget, 4);
         builder.Append(42);
-        using NativeConcurrentPool<int> pool = new(budget, 0, 0, NativeMemoryReturn.Free, false);
-        NativeTransfer<int>? source = pooled
-            ? pool.RentTransferable(1, static writer => writer.Fill(42))
-            : builder.Complete();
+        NativeTransfer<int>? source = builder.Complete();
         NativeTransfer<int> alias = source.Value;
         using ManualResetEventSlim entered = new(false);
         using ManualResetEventSlim release = new(false);
@@ -183,9 +178,6 @@ public sealed class NativeTransferValueTests
             Assert.Null(source);
             await callback.ConfigureAwait(true);
             Assert.Throws<ObjectDisposedException>(() => alias.Read(static view => view[0]));
-            Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
-            // Pooled backing is cached until the owner closes; direct backing is released now.
-            pool.Dispose();
             builder.Dispose();
             Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
             Assert.Equal(0, budget.CaptureStatistics().ActiveAllocationCount);

@@ -15,8 +15,7 @@ public sealed class NativeFinalizedTransferCountTests
         GC.WaitForPendingFinalizers();
         Assert.Equal(before + 1, NativeMemoryDiagnostics.Snapshot().FinalizedTransferCount);
 
-        using NativeConcurrentPool<int> pool = new(preLease: 4);
-        using (NativeTransfer<int> disposed = pool.RentTransferable(4, 1))
+        using (NativeTransfer<int> disposed = NativeTransfer<int>.Create(4, 1))
         {
         }
 
@@ -28,9 +27,6 @@ public sealed class NativeFinalizedTransferCountTests
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Leak()
     {
-#pragma warning disable CA2000 // The leak is the point.
-        NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-#pragma warning restore CA2000
-        _ = pool.RentTransferable(4, 1);
+        _ = NativeTransfer<int>.Create(4, 1);
     }
 }

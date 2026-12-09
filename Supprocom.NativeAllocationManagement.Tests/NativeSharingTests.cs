@@ -479,108 +479,6 @@ public sealed class NativeSharingTests
     }
 
     [Fact]
-    public void PooledPayloadPinProtectsBackingUntilReturnThenAllowsSlotReuse()
-    {
-        NativeMemoryBudget budget = new(1_024);
-        using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
-        NativeTransfer<int>? source = pool.RentTransferable(1, static writer => writer.Write(42));
-        NativeShared<int> owner = NativeShared<int>.Create(ref source, new(1, 1));
-        Assert.True(owner.TryDowngrade(out NativeWeak<int> weak, out _));
-        Assert.Throws<NativeAllocationInUseException>(pool.Dispose);
-        Assert.Equal(42, owner.Read(static view => view[0]));
-        long allocated = budget.CaptureStatistics().AllocationCount;
-        owner.Dispose();
-        using NativeTransfer<int> reused = pool.RentTransferable(1, static writer => writer.Write(99));
-        Assert.Equal(99, reused.Read(static view => view[0]));
-        Assert.Equal(allocated, budget.CaptureStatistics().AllocationCount);
-        Assert.True(weak.IsExpired);
-        Assert.False(weak.TryUpgrade(out _, out _));
-        weak.Dispose();
-    }
-
-    [Fact]
-    public void NativeGenerationReturnRejectsTheSharedLifetimeBeforeChangingBacking()
-    {
-        NativeMemoryBudget budget = new(1_024);
-        using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
-        NativeTransfer<int>? source = pool.RentTransferable(1, static writer => writer.Write(42));
-        NativeShared<int> owner = NativeShared<int>.Create(ref source, new(1, 0));
-        long extent = budget.CaptureStatistics().CommittedBytes;
-        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
-        Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(42, owner.Read(static view => view[0]));
-        owner.Dispose();
-        pool.ReturnMemoryToNativeMemory();
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-    }
-
-    [Fact]
-    public void DeferredGenerationReturnKeepsSharedReadsValidUntilTheirRealPinEnds()
-    {
-        NativeMemoryBudget budget = new(1_024);
-        using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
-        NativeShared<int> owner = CreatePooledSharedForCollection(pool);
-        Assert.True(owner.TryDowngrade(out NativeWeak<int> weak, out _));
-        long extent = budget.CaptureStatistics().CommittedBytes;
-        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
-        Assert.Equal(extent, owner.CaptureSnapshot().OwnedBackingBytes);
-        Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(42, owner.Read(static view => view[0]));
-        owner.Dispose();
-        pool.ReturnMemoryToGarbageCollector();
-        // Whole-generation GC return detaches its owner, unlike scoped/lease
-        // rollover's retired bank. Do not relabel these two real categories.
-        Assert.Equal(0, pool.CaptureDiagnosticSnapshot().RetiredBytes);
-        Assert.True(NativeMemoryDiagnostics.Snapshot().DetachedNativeBytes >= extent);
-        Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-        pool.LeaseFromMemory();
-        using NativeTransfer<int> fresh = pool.RentTransferable(1, static writer => writer.Write(99));
-        long combined = budget.CaptureStatistics().CommittedBytes;
-        Assert.True(combined > extent);
-        // This generation was explicitly returned to GC, not to native memory;
-        // credit physical release after its actual finalizer.
-        Assert.Equal(combined, budget.CaptureStatistics().CommittedBytes);
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-        Assert.Equal(combined - extent, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(0, pool.CaptureDiagnosticSnapshot().RetiredBytes);
-        Assert.Equal(99, fresh.Read(static view => view[0]));
-        Assert.True(weak.IsExpired);
-        Assert.False(weak.TryUpgrade(out _, out _));
-        weak.Dispose();
-    }
-
-    [Fact]
-    public void ASharedPayloadOutRefusesTheReleaseAndItsReturnLeavesNothingToQuarantine()
-    {
-        NativeMemoryBudget budget = new(1_024);
-        NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
-        try
-        {
-            NativeTransfer<int>? source = pool.RentTransferable(1, static writer => writer.Write(42));
-            NativeShared<int> owner = NativeShared<int>.Create(ref source, new(1, 1));
-            Assert.True(owner.TryDowngrade(out NativeWeak<int> weak, out _));
-            long extent = budget.CaptureStatistics().CommittedBytes;
-            // The payload's lease is out, so the release refuses and no generation retires: there is
-            // no entered drain for a failed commit boundary to quarantine.
-            Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToGarbageCollector);
-            owner.Dispose();
-            Assert.Equal(1, weak.CaptureSnapshot().PayloadReturnCount);
-            Assert.Equal(0, weak.CaptureSnapshot().PayloadReturnFailureCount);
-            Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-            Assert.Equal(0, budget.CaptureStatistics().FreeCount);
-            Assert.True(weak.IsExpired);
-            weak.Dispose();
-            pool.ReleaseLeasesToGarbageCollector();
-            Assert.Equal(0, pool.CaptureDiagnosticSnapshot().QuarantinedSegmentCount);
-        }
-        finally { pool.Dispose(); }
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(1, budget.CaptureStatistics().FreeCount);
-    }
-
-    [Fact]
     public void LingeringWeakObserverDoesNotRootAnAbandonedLargePayloadOrAllocator()
     {
         NativeMemoryBudget budget = new(2_000_000);
@@ -931,16 +829,6 @@ public sealed class NativeSharingTests
         builder.Append(42);
         NativeTransfer<int>? source = builder.Complete();
         try { return NativeShared<int>.Create(ref source, new(strongSlots, weakSlots)); }
-        finally { source?.Dispose(); }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeShared<int> CreatePooledSharedForCollection(NativeConcurrentPool<int> pool)
-    {
-        // Keep acquisition/conversion temporaries out of the collecting frame;
-        // a JIT-retained stale unique value legitimately retains its CLR control.
-        NativeTransfer<int>? source = pool.RentTransferable(1, static writer => writer.Write(42));
-        try { return NativeShared<int>.Create(ref source, new(1, 1)); }
         finally { source?.Dispose(); }
     }
 }

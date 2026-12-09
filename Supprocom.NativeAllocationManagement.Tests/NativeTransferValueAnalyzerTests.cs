@@ -20,7 +20,7 @@ public sealed class NativeTransferValueAnalyzerTests
     {
         string source = Wrap(
             """
-            NativeTransfer<int>? source = pool.RentTransferable(1, static writer => writer.Fill(42));
+            NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 42);
             NativeTransfer<int> alias = source.GetValueOrDefault();
             alias.Dispose();
             source?.Dispose();
@@ -35,7 +35,7 @@ public sealed class NativeTransferValueAnalyzerTests
     {
         string source = Wrap(
             """
-            NativeTransfer<int>? source = pool.RentTransferable(1, static writer => writer.Fill(42));
+            NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 42);
             NativeTransfer<int> destination = NativeTransfer<int>.Move(ref source);
             _ = source.GetValueOrDefault().Length;
             destination.Dispose();
@@ -50,7 +50,7 @@ public sealed class NativeTransferValueAnalyzerTests
     {
         string source = Wrap(
             """
-            NativeTransfer<int>? source = pool.RentTransferable(1, static writer => writer.Fill(42));
+            NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 42);
             NativeTransfer<int> destination = NativeTransfer<int>.Move(ref source);
             destination.Dispose();
             if (source.HasValue) { source.Value.Dispose(); }
@@ -88,7 +88,6 @@ public sealed class NativeTransferValueAnalyzerTests
         {
             public static void Run()
             {
-                using NativeConcurrentPool<int> pool = new();
                 {{body}}
             }
         }

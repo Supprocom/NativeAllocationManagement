@@ -242,7 +242,7 @@ public sealed class AllocatorPerformanceRegressionTests
                 if (kind is "Probe")
                 {
                     Assert.True(result.ExitCode == 0, evidence);
-                    Assert.Equal("28", result.StandardOutput.Trim());
+                    Assert.Equal("14", result.StandardOutput.Trim());
                     continue;
                 }
 

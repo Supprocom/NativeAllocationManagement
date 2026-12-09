@@ -13,8 +13,6 @@
   <ItemGroup>
     <!-- Diagnostic contracts and measurement workers read per-event counters. -->
     <RuntimeHostConfigurationOption Include="Supprocom.NativeAllocationManagement.DetailedCounters" Value="true" />
-    <!-- Tests name the stack block a pool's thread-cache lookup uses, to simulate stack reuse. -->
-    <RuntimeHostConfigurationOption Include="Supprocom.NativeAllocationManagement.Testing.StackBlockOverride" Value="true" />
     <!-- NativeTransferRetirementRaceTests hold borrows at the points where they race a move. -->
     <RuntimeHostConfigurationOption Include="Supprocom.NativeAllocationManagement.Testing.TransferRaces" Value="true" />
     <!-- dotnet test -p:NamTestRuntimeMajor=11 runs the suite as if under another runtime: NativeThreadState.Current then reads the thread-static only. -->
@@ -44,8 +42,6 @@
     <None Include="..\conformance\native-owner-diagnostic-contracts.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\conformance\native-fast-pool-probe-contracts.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\conformance\native-fast-bump-probe-contracts.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="..\conformance\native-concurrent-arena-observation-contracts.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="..\conformance\native-concurrent-wrapper-probe-contracts.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\conformance\native-exception-diagnostic-contracts.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\conformance\voxel-allocator-diagnostic-contracts.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\conformance\cgroup-diagnostic-contracts.json" CopyToOutputDirectory="PreserveNewest" />

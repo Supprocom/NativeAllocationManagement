@@ -31,11 +31,6 @@ public sealed class NativeOwnerDiagnosticContractTests
     [InlineData(16)]
     public void RegionTransitionsMatchAllOwnerFields(int traceCapacity) => NativeOwnerDiagnosticOracle.RunRegion(traceCapacity);
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(16)]
-    public void SynchronizedRootsAndRecordsMatchAllOwnerFields(int traceCapacity) => NativeOwnerDiagnosticOracle.RunSynchronizedPool(traceCapacity);
-
     [Fact]
     public void EnteredWorkspaceDemandIsRealButDoesNotPublishPersistentAuthority()
     {

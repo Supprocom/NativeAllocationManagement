@@ -773,9 +773,9 @@ internal static class Program
         for (int iteration = 0; iteration < WorkloadIterations; iteration++)
         {
             nuint reservation = checked(
-                (nuint)(CoordinateElements * NativeTypeLayout.StorageSize<Coordinate>()
-                    + VoxelElements * NativeTypeLayout.StorageSize<Voxel>()
-                    + UploadElements * NativeTypeLayout.StorageSize<byte>()));
+                (nuint)(CoordinateElements * System.Runtime.CompilerServices.Unsafe.SizeOf<Coordinate>()
+                    + VoxelElements * System.Runtime.CompilerServices.Unsafe.SizeOf<Voxel>()
+                    + UploadElements * sizeof(byte)));
             using (NativeRegion region = new(reservation, NativeMemoryReturn.Free))
             {
                 Local<Coordinate> coordinates = region.Lease<Coordinate>(CoordinateElements, static writer => writer.Fill(default!));
@@ -840,49 +840,42 @@ internal static class Program
     {
         const int warmupIterations = 10_000;
         const int measuredIterations = 1_000_000;
-        NativeConcurrentArena arena = new(
+        using NativeArena arena = new(
             preAllocateBytes: 4_096,
             returnMemoryOnDispose: NativeMemoryReturn.Free);
-        try
-        {
-            ConcurrentArenaLease<byte> source = arena.Scratch<byte>(
-                1,
-                static writer => writer.Fill(1));
-            RunScopedRecycleProbeIterations(
-                arena,
-                source,
-                warmupIterations,
-                includeAccess);
+        ArenaLease<byte> source = arena.Scratch<byte>(
+            1,
+            static writer => writer.Fill(1));
+        RunScopedRecycleProbeIterations(
+            arena,
+            source,
+            warmupIterations,
+            includeAccess);
 
-            long managedBefore =
-                GC.GetAllocatedBytesForCurrentThread();
-            Stopwatch clock = Stopwatch.StartNew();
-            RunScopedRecycleProbeIterations(
-                arena,
-                source,
-                measuredIterations,
-                includeAccess);
-            clock.Stop();
-            long managedBytes =
-                GC.GetAllocatedBytesForCurrentThread()
-                - managedBefore;
-            return new(
-                measuredIterations,
-                clock.Elapsed.TotalMilliseconds,
-                clock.Elapsed.TotalNanoseconds
-                    / measuredIterations,
-                managedBytes,
-                _sink);
-        }
-        finally
-        {
-            arena.Dispose();
-        }
+        long managedBefore =
+            GC.GetAllocatedBytesForCurrentThread();
+        Stopwatch clock = Stopwatch.StartNew();
+        RunScopedRecycleProbeIterations(
+            arena,
+            source,
+            measuredIterations,
+            includeAccess);
+        clock.Stop();
+        long managedBytes =
+            GC.GetAllocatedBytesForCurrentThread()
+            - managedBefore;
+        return new(
+            measuredIterations,
+            clock.Elapsed.TotalMilliseconds,
+            clock.Elapsed.TotalNanoseconds
+                / measuredIterations,
+            managedBytes,
+            _sink);
     }
 
     private static void RunScopedRecycleProbeIterations(
-        NativeConcurrentArena arena,
-        ConcurrentArenaLease<byte> source,
+        NativeArena arena,
+        scoped ArenaLease<byte> source,
         int iterations,
         bool includeAccess)
     {
@@ -928,17 +921,17 @@ internal static class Program
                     seventh[0] = default;
                     eighth[0] = default;
                 },
-                out ConcurrentArenaLease<byte> first,
-                out ConcurrentArenaLease<short> second,
-                out ConcurrentArenaLease<int> third,
-                out ConcurrentArenaLease<long> fourth,
-                out ConcurrentArenaLease<float> fifth,
-                out ConcurrentArenaLease<double> sixth,
-                out ConcurrentArenaLease<Coordinate> seventh,
-                out ConcurrentArenaLease<Voxel> eighth);
+                out ArenaLease<byte> first,
+                out ArenaLease<short> second,
+                out ArenaLease<int> third,
+                out ArenaLease<long> fourth,
+                out ArenaLease<float> fifth,
+                out ArenaLease<double> sixth,
+                out ArenaLease<Coordinate> seventh,
+                out ArenaLease<Voxel> eighth);
             if (includeAccess)
             {
-                NativeLeaseOperations.Access(
+                AccessOctet(
                     first,
                     second,
                     third,
@@ -946,8 +939,7 @@ internal static class Program
                     fifth,
                     sixth,
                     seventh,
-                    eighth,
-                    ConsumeNativeProbe);
+                    eighth);
             }
 
             arena.RecycleScoped();
@@ -959,11 +951,11 @@ internal static class Program
     {
         const int warmupIterations = 10_000;
         const int measuredIterations = 1_000_000;
-        using NativeConcurrentArena arena = new(
+        using NativeArena arena = new(
             preAllocateBytes: 4_096,
             returnMemoryOnDispose:
                 NativeMemoryReturn.Free);
-        ConcurrentArenaLease<byte> source = arena.Scratch<byte>(
+        ArenaLease<byte> source = arena.Scratch<byte>(
             1,
             static writer => writer.Fill(1));
         RunScopedRecycleProbeIterations(
@@ -1021,16 +1013,16 @@ internal static class Program
                     seventh[0] = default;
                     eighth[0] = default;
                 },
-                out ConcurrentArenaLease<byte> first,
-                out ConcurrentArenaLease<short> second,
-                out ConcurrentArenaLease<int> third,
-                out ConcurrentArenaLease<long> fourth,
-                out ConcurrentArenaLease<float> fifth,
-                out ConcurrentArenaLease<double> sixth,
-                out ConcurrentArenaLease<Coordinate> seventh,
-                out ConcurrentArenaLease<Voxel> eighth);
+                out ArenaLease<byte> first,
+                out ArenaLease<short> second,
+                out ArenaLease<int> third,
+                out ArenaLease<long> fourth,
+                out ArenaLease<float> fifth,
+                out ArenaLease<double> sixth,
+                out ArenaLease<Coordinate> seventh,
+                out ArenaLease<Voxel> eighth);
             long initialized = Stopwatch.GetTimestamp();
-            NativeLeaseOperations.Access(
+            AccessOctet(
                 first,
                 second,
                 third,
@@ -1038,8 +1030,7 @@ internal static class Program
                 fifth,
                 sixth,
                 seventh,
-                eighth,
-                ConsumeNativeProbe);
+                eighth);
             long accessed = Stopwatch.GetTimestamp();
             arena.RecycleScoped();
             long recycled = Stopwatch.GetTimestamp();
@@ -1088,33 +1079,33 @@ internal static class Program
     {
         const int warmupIterations = 10_000;
         const int measuredIterations = 1_000_000;
-        using NativeConcurrentArena arena = new(
+        using NativeArena arena = new(
             preAllocateBytes: 4_096,
             returnMemoryOnDispose: NativeMemoryReturn.Free);
-        ConcurrentArenaLease<byte> first = arena.Scratch<byte>(
+        ArenaLease<byte> first = arena.Scratch<byte>(
             1,
             static writer => writer.Write(1));
-        ConcurrentArenaLease<short> second = arena.Scratch<short>(
+        ArenaLease<short> second = arena.Scratch<short>(
             1,
             static writer => writer.Write(2));
-        ConcurrentArenaLease<int> third = arena.Scratch<int>(
+        ArenaLease<int> third = arena.Scratch<int>(
             1,
             static writer => writer.Write(3));
-        ConcurrentArenaLease<long> fourth = arena.Scratch<long>(
+        ArenaLease<long> fourth = arena.Scratch<long>(
             1,
             static writer => writer.Write(4));
-        ConcurrentArenaLease<float> fifth = arena.Scratch<float>(
+        ArenaLease<float> fifth = arena.Scratch<float>(
             1,
             static writer => writer.Write(5));
-        ConcurrentArenaLease<double> sixth = arena.Scratch<double>(
+        ArenaLease<double> sixth = arena.Scratch<double>(
             1,
             static writer => writer.Write(6));
-        ConcurrentArenaLease<Coordinate> seventh =
+        ArenaLease<Coordinate> seventh =
             arena.Scratch<Coordinate>(
                 1,
                 static writer =>
                     writer.Write(default(Coordinate)));
-        ConcurrentArenaLease<Voxel> eighth = arena.Scratch<Voxel>(
+        ArenaLease<Voxel> eighth = arena.Scratch<Voxel>(
             1,
             static writer => writer.Write(default(Voxel)));
         RunNativeAccessProbeIterations(
@@ -1153,19 +1144,19 @@ internal static class Program
     }
 
     private static void RunNativeAccessProbeIterations(
-        ConcurrentArenaLease<byte> first,
-        ConcurrentArenaLease<short> second,
-        ConcurrentArenaLease<int> third,
-        ConcurrentArenaLease<long> fourth,
-        ConcurrentArenaLease<float> fifth,
-        ConcurrentArenaLease<double> sixth,
-        ConcurrentArenaLease<Coordinate> seventh,
-        ConcurrentArenaLease<Voxel> eighth,
+        scoped ArenaLease<byte> first,
+        scoped ArenaLease<short> second,
+        scoped ArenaLease<int> third,
+        scoped ArenaLease<long> fourth,
+        scoped ArenaLease<float> fifth,
+        scoped ArenaLease<double> sixth,
+        scoped ArenaLease<Coordinate> seventh,
+        scoped ArenaLease<Voxel> eighth,
         int iterations)
     {
         for (int iteration = 0; iteration < iterations; iteration++)
         {
-            NativeLeaseOperations.Access(
+            AccessOctet(
                 first,
                 second,
                 third,
@@ -1173,20 +1164,40 @@ internal static class Program
                 fifth,
                 sixth,
                 seventh,
-                eighth,
-                ConsumeNativeProbe);
+                eighth);
         }
     }
 
-    private static void ConsumeNativeProbe(
+    private static void AccessOctet(
+        scoped ArenaLease<byte> first,
+        scoped ArenaLease<short> second,
+        scoped ArenaLease<int> third,
+        scoped ArenaLease<long> fourth,
+        scoped ArenaLease<float> fifth,
+        scoped ArenaLease<double> sixth,
+        scoped ArenaLease<Coordinate> seventh,
+        scoped ArenaLease<Voxel> eighth)
+    {
+        NativeLeaseOperations.Access(
+            first,
+            second,
+            third,
+            fourth,
+            fifth,
+            ConsumeNativeProbeFirstFive);
+        NativeLeaseOperations.Access(
+            sixth,
+            seventh,
+            eighth,
+            ConsumeNativeProbeLastThree);
+    }
+
+    private static void ConsumeNativeProbeFirstFive(
         scoped NativeLeaseView<byte> first,
         scoped NativeLeaseView<short> second,
         scoped NativeLeaseView<int> third,
         scoped NativeLeaseView<long> fourth,
-        scoped NativeLeaseView<float> fifth,
-        scoped NativeLeaseView<double> sixth,
-        scoped NativeLeaseView<Coordinate> seventh,
-        scoped NativeLeaseView<Voxel> eighth)
+        scoped NativeLeaseView<float> fifth)
     {
         _sink = unchecked(
             _sink
@@ -1194,7 +1205,16 @@ internal static class Program
             + second[0]
             + third[0]
             + (int)fourth[0]
-            + (int)fifth[0]
+            + (int)fifth[0]);
+    }
+
+    private static void ConsumeNativeProbeLastThree(
+        scoped NativeLeaseView<double> sixth,
+        scoped NativeLeaseView<Coordinate> seventh,
+        scoped NativeLeaseView<Voxel> eighth)
+    {
+        _sink = unchecked(
+            _sink
             + (int)sixth[0]
             + seventh[0].X
             + eighth[0].Material);
@@ -1375,22 +1395,6 @@ internal static class Program
         }
 
         internal void Run<T>(Local<T> values)
-            where T : unmanaged
-        {
-            long start = Stopwatch.GetTimestamp();
-            if ((Count & 1) == 0)
-            {
-                values.Access(view => RunNativeBody(view));
-                CompleteBoundary(start, operation: 1);
-            }
-            else
-            {
-                _ = values.Read<int>(view => RunNativeReadBody(view));
-                CompleteBoundary(start, operation: 2);
-            }
-        }
-
-        internal void Run<T>(ConcurrentArenaLease<T> values)
             where T : unmanaged
         {
             long start = Stopwatch.GetTimestamp();

@@ -6,20 +6,20 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 
 public sealed class NativeExceptionDiagnosticContractTests
 {
-    private const string PoolKind = "NativeConcurrentPool<System.Int32>";
+    private const string ArenaKind = "NativeArena";
 
     [Fact]
     public void DefaultHandleContainsActualAbsenceNotInventedOwnerState()
     {
-        ConcurrentPooled<int> value = default;
+        Pooled<int> value = default;
         try
         {
-            _ = value.Length;
+            value.Clear();
             Assert.Fail("An uninitialized handle must not expose storage.");
         }
         catch (NativeAllocationUninitializedException failure)
         {
-            Verify(failure, "ConcurrentPooled", 0, 0, "Length", 0, 0, NativeOwnerLifecycle.Uninitialized);
+            Verify(failure, "Pooled", 0, 0, "Clear", 0, 0, NativeOwnerLifecycle.Uninitialized);
             Assert.Null(failure.InnerException);
         }
     }
@@ -28,12 +28,9 @@ public sealed class NativeExceptionDiagnosticContractTests
     public void ReturnedDecisionPreservesSourceIdentityAfterRolloverAndDisposal()
     {
         NativeMemoryBudget budget = new(4096);
-        using NativeConcurrentPool<int> pool = new(budget, 0, 0, NativeMemoryReturn.Free, false);
-        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Write(42));
-        ConcurrentPooled<int> stale = value;
-        Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
-        value.Dispose();
-        pool.ReleaseLeasesToNativeMemory();
+        using NativeArena arena = new(budget, 0, NativeMemoryReturn.Free);
+        ArenaLease<int> stale = arena.Scratch<int>(1, static writer => writer.Write(42));
+        arena.Reset();
         NativeAllocationReturnedException? held = null;
         try
         {
@@ -42,71 +39,69 @@ public sealed class NativeExceptionDiagnosticContractTests
         }
         catch (NativeAllocationReturnedException failure) { held = failure; }
         Assert.NotNull(held);
-        Verify(held, PoolKind, 0, 1, "Read", 0, 1, NativeOwnerLifecycle.Active);
+        Verify(held, ArenaKind, 1, 2, "Read", 0, 0, NativeOwnerLifecycle.Active);
         NativeMemoryBudgetStatistics beforeObservation = budget.CaptureStatistics();
         _ = held.Message;
-        Verify(held, PoolKind, 0, 1, "Read", 0, 1, NativeOwnerLifecycle.Active);
+        Verify(held, ArenaKind, 1, 2, "Read", 0, 0, NativeOwnerLifecycle.Active);
         Assert.Equal(beforeObservation, budget.CaptureStatistics());
-        pool.Dispose();
-        Verify(held, PoolKind, 0, 1, "Read", 0, 1, NativeOwnerLifecycle.Active);
-        NativeAllocationDisposedException disposed = Assert.Throws<NativeAllocationDisposedException>(() => pool.Rent(1, static writer => writer.Write(7)));
-        Verify(disposed, PoolKind, 2, 2, "Rent", 0, 0, NativeOwnerLifecycle.Disposed);
+        arena.Dispose();
+        Verify(held, ArenaKind, 1, 2, "Read", 0, 0, NativeOwnerLifecycle.Active);
+        NativeAllocationDisposedException disposed = Assert.Throws<NativeAllocationDisposedException>(() => arena.Scratch<int>(1, static writer => writer.Write(7)));
+        Verify(disposed, ArenaKind, 2, 2, "Scratch", 0, 0, NativeOwnerLifecycle.Disposed);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 
     [Fact]
     public void UnleasedAndAlreadyActiveFailuresDoNotChangeTheObservedDecision()
     {
-        using NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free, doNotLeaseOnDeclaration: true);
-        NativeAllocationStateException unleased = Assert.Throws<NativeAllocationStateException>(() => pool.Rent(1, static writer => writer.Write(7)));
-        Verify(unleased, PoolKind, 0, 0, "Rent", 0, 0, NativeOwnerLifecycle.Unleased);
-        pool.LeaseFromMemory();
-        NativeAllocationStateException active = Assert.Throws<NativeAllocationStateException>(pool.LeaseFromMemory);
-        Verify(active, PoolKind, 0, 0, "LeaseFromMemory", 0, 0, NativeOwnerLifecycle.Active);
-        Verify(unleased, PoolKind, 0, 0, "Rent", 0, 0, NativeOwnerLifecycle.Unleased);
-        using ConcurrentPooled<int> usable = pool.Rent(1, static writer => writer.Write(7));
+        using NativeArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        NativeAllocationStateException? wrongThread = null;
+        Thread worker = new(() =>
+        {
+            try { arena.Dispose(); }
+            catch (NativeAllocationStateException failure) { wrongThread = failure; }
+        });
+        worker.Start();
+        Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+        Assert.NotNull(wrongThread);
+        Verify(wrongThread, ArenaKind, 1, 1, "Dispose", 0, 0, NativeOwnerLifecycle.Active);
+        ArenaLease<int> usable = arena.Scratch<int>(1, static writer => writer.Write(7));
         Assert.Equal(7, usable.Read(static view => view[0]));
+        arena.Dispose();
+        Verify(wrongThread, ArenaKind, 1, 1, "Dispose", 0, 0, NativeOwnerLifecycle.Active);
     }
 
     [Fact]
     public void NestedBorrowRefusalReportsTheLeasesOutNotEnteredOperations()
     {
-        using NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using ConcurrentPooled<int> first = pool.Rent(1, static writer => writer.Write(11));
+        using NativeArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        ArenaLease<int> first = arena.Scratch<int>(1, static writer => writer.Write(11));
         first.Access(view =>
         {
             Assert.Equal(11, view[0]);
-            using ConcurrentPooled<int> second = pool.Rent(1, static writer => writer.Write(42));
+            ArenaLease<int> second = arena.Scratch<int>(1, static writer => writer.Write(42));
             second.Access(nested =>
             {
                 Assert.Equal(42, nested[0]);
-                NativeAllocationInUseException failure = Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
-                // D3: the refusal counts the two leases out; operations on storage without references enter nothing.
-                Verify(failure, PoolKind, 0, 0, "ReturnMemoryToNativeMemory", 0, 0, NativeOwnerLifecycle.Active);
-                Assert.Contains("2 leases are still out; dispose them first. ", failure.Message, StringComparison.Ordinal);
-                Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
+                NativeAllocationInUseException failure = Assert.Throws<NativeAllocationInUseException>(arena.Reset);
+                Verify(failure, ArenaKind, 1, 1, "Reset", 2, 0, NativeOwnerLifecycle.Active);
             });
         });
-        Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Equal(11, first.Read(static view => view[0]));
-        first.Dispose();
-        pool.ReturnMemoryToNativeMemory();
+        arena.Reset();
     }
 
     [Fact]
     public void UnpublishedInitializerIsARealOwnerWideReturnObligationNotABorrow()
     {
-        using NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using ConcurrentPooled<int> value = pool.Rent(1, writer =>
+        using NativeArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        ArenaLease<int> value = arena.Scratch<int>(1, writer =>
         {
-            NativeAllocationInUseException failure = Assert.Throws<NativeAllocationInUseException>(pool.Dispose);
-            Verify(failure, PoolKind, 0, 0, "Dispose", 0, 0, NativeOwnerLifecycle.Active, ownerWideReturns: 1, ownerWideBusy: 1);
-            Assert.Equal(1, pool.CurrentInitializationCountForTest);
-            Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
+            NativeAllocationInUseException failure = Assert.Throws<NativeAllocationInUseException>(arena.Dispose);
+            Verify(failure, ArenaKind, 1, 1, "Dispose", 1, 0, NativeOwnerLifecycle.Active);
             writer.Write(42);
         });
         Assert.Equal(42, value.Read(static view => view[0]));
-        Assert.Equal(0, pool.CurrentInitializationCountForTest);
     }
 
     [Fact]

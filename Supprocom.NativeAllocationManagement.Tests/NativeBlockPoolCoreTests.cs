@@ -3,8 +3,18 @@ using System.Runtime.InteropServices;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[Collection(ProcessCounterGroup.Name)]
 public sealed unsafe class NativeBlockPoolCoreTests
 {
+    private static void Settle()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        NativeEndedThreads.ReleaseEndedForTest();
+    }
+
     // Short by default; NAM_POOL_STRESS=20 gives the multi-million-step runs.
     private static readonly int Scale = int.TryParse(Environment.GetEnvironmentVariable("NAM_POOL_STRESS"), System.Globalization.CultureInfo.InvariantCulture, out int v) && v > 0 ? v : 1;
 
@@ -87,6 +97,7 @@ public sealed unsafe class NativeBlockPoolCoreTests
     [InlineData(5)]
     public void RandomRentAndReturnMatchesTheReferenceModel(int seed)
     {
+        Settle();
         long baseline = NativeMemoryAccounting.Snapshot().OutstandingNativeBytes;
         NativeBlockPoolCore pool = new();
         Random rng = new(seed * 7919);
@@ -252,6 +263,7 @@ public sealed unsafe class NativeBlockPoolCoreTests
     [Fact]
     public void HotLoopWithRetiringBlocksKeepsRetainedBytesFlat()
     {
+        Settle();
         long baseline = NativeMemoryAccounting.Snapshot().OutstandingNativeBytes;
         NativeBlockPoolCore pool = new() { InitialGenForTest = 0xFFFFFFFAu };
         int maxChunks = 0;
@@ -286,6 +298,7 @@ public sealed unsafe class NativeBlockPoolCoreTests
     [InlineData(12)]
     public void MixedWorkloadWithRetiringBlocksStaysBoundedAndFreesRetiredChunks(int seed)
     {
+        Settle();
         long baseline = NativeMemoryAccounting.Snapshot().OutstandingNativeBytes;
         NativeBlockPoolCore pool = new() { InitialGenForTest = 0xFFFFFFFAu };
         Random rng = new(seed);
@@ -389,6 +402,7 @@ public sealed unsafe class NativeBlockPoolCoreTests
     [Fact]
     public void FreeAllLeavesAccountingAtBaselineAndPoolUsableAgain()
     {
+        Settle();
         long baseline = NativeMemoryAccounting.Snapshot().OutstandingNativeBytes;
         NativeBlockPoolCore pool = new();
         for (int round = 0; round < 2; round++)

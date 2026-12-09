@@ -144,13 +144,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             _roles[Pool!] = TypeRole.PoolLike;
             Region = T("NativeRegion", TypeRole.Region);
-            ConcurrentPool = T("NativeConcurrentPool`1", TypeRole.PoolLike);
             Arena = T("NativeArena", TypeRole.Arena);
-            ConcurrentArena = T("NativeConcurrentArena", TypeRole.Arena);
             Pooled = T("Pooled`1", TypeRole.PooledHandle);
             PreparedPool = T("NativePreparedPool`1", TypeRole.PoolLike);
             PreparedPooled = T("PreparedPooled`1", TypeRole.PooledHandle);
-            ConcurrentPooled = T("ConcurrentPooled`1", TypeRole.PooledHandle);
             MappedFile = T("NativeMappedFile", TypeRole.PoolLike);
             MappedView = T("MappedView`1", TypeRole.PooledHandle);
             Utf8Table = T("NativeUtf8Table", TypeRole.PoolLike);
@@ -159,7 +156,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             SharedRing = T("NativeSharedRing", TypeRole.PoolLike);
             Local = T("Local`1", TypeRole.LocalHandle);
             ArenaLease = T("ArenaLease`1", TypeRole.ArenaHandle);
-            ConcurrentArenaLease = T("ConcurrentArenaLease`1", TypeRole.ArenaHandle);
             Transfer = T("NativeTransfer`1", TypeRole.Transfer);
             Reservation = T("NativeMemoryReservation`1", TypeRole.Transfer);
             MemoryBudget = T("NativeMemoryBudget");
@@ -187,13 +183,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal INamedTypeSymbol Disposable { get; }
         internal INamedTypeSymbol? Pool { get; }
         internal INamedTypeSymbol? Region { get; }
-        internal INamedTypeSymbol? ConcurrentPool { get; }
         internal INamedTypeSymbol? Arena { get; }
-        internal INamedTypeSymbol? ConcurrentArena { get; }
         internal INamedTypeSymbol? Pooled { get; }
         internal INamedTypeSymbol? PreparedPool { get; }
         internal INamedTypeSymbol? PreparedPooled { get; }
-        internal INamedTypeSymbol? ConcurrentPooled { get; }
         // A mapped file follows the pool rules and its views follow the lease rules.
         internal INamedTypeSymbol? MappedFile { get; }
         internal INamedTypeSymbol? MappedView { get; }
@@ -203,7 +196,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal INamedTypeSymbol? SharedRing { get; }
         internal INamedTypeSymbol? Local { get; }
         internal INamedTypeSymbol? ArenaLease { get; }
-        internal INamedTypeSymbol? ConcurrentArenaLease { get; }
         internal INamedTypeSymbol? Transfer { get; }
         internal INamedTypeSymbol? Reservation { get; }
         internal INamedTypeSymbol? MemoryBudget { get; }
@@ -1646,7 +1638,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     merged.Returned &= owner.Returned;
                     merged.Disposed &= owner.Disposed;
                     merged.Retired &= owner.Retired;
-                    merged.Unleased &= owner.Unleased;
                     merged.ScopedOwnerEligible &= owner.ScopedOwnerEligible;
                     merged.Ambiguous |= owner.Ambiguous;
                     merged.ScopedPending |= owner.ScopedPending;
@@ -1670,8 +1661,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 if (present.Any(owner => owner.Returned != merged.Returned
                     || owner.Disposed != merged.Disposed
-                    || owner.Retired != merged.Retired
-                    || owner.Unleased != merged.Unleased))
+                    || owner.Retired != merged.Retired))
                 {
                     merged.Ambiguous = true;
                 }
@@ -1853,7 +1843,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             !owner.Returned
             && !owner.Disposed
             && !owner.Retired
-            && !owner.Unleased
             && !owner.Ambiguous
             && owner.Generation == 0
             && owner.GenerationRelation == GenerationRelationKind.Exact
@@ -1873,8 +1862,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             GenerationRelationKind relation = JoinGenerationRelations(states.Select(static state => state.GenerationRelation));
             if (states.Any(state => state.Returned != first.Returned
                 || state.Disposed != first.Disposed
-                || state.Retired != first.Retired
-                || state.Unleased != first.Unleased))
+                || state.Retired != first.Retired))
             {
                 return GenerationRelationKind.Unknown;
             }
@@ -1956,7 +1944,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     || pair.Value.Returned != other.Returned
                     || pair.Value.Disposed != other.Disposed
                     || pair.Value.Retired != other.Retired
-                    || pair.Value.Unleased != other.Unleased
                     || pair.Value.ScopedOwnerEligible != other.ScopedOwnerEligible
                     || pair.Value.Ambiguous != other.Ambiguous
                     || pair.Value.ScopedPending != other.ScopedPending
@@ -5254,15 +5241,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && IsStableFieldOwner(stableField);
             owner.ScopedOwnerEligible = target.Symbol is ILocalSymbol
                 && (!isRegion || isUsing);
-            switch (creation is null ? DeclarationActivation.Active : GetDeclarationActivation(creation))
-            {
-                case DeclarationActivation.Unleased:
-                    owner.Unleased = true;
-                    break;
-                case DeclarationActivation.Unknown:
-                    owner.Ambiguous = true;
-                    break;
-            }
             _owners[target.Symbol] = owner;
 
             if (isRegion && (!isUsing || target.Symbol is IFieldSymbol))
@@ -5686,18 +5664,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (name is "ReturnMemoryToNativeMemory" or "ReturnMemoryToGarbageCollector"
-                or "ReleaseLeasesToNativeMemory" or "ReleaseLeasesToGarbageCollector"
-                or "Reset")
+            if (string.Equals(name, "Reset", StringComparison.Ordinal))
             {
-                bool isMemoryReturn = name.StartsWith("ReturnMemory", StringComparison.Ordinal);
-                bool isNative = string.Equals(name, "Reset", StringComparison.Ordinal) || name.EndsWith("ToNativeMemory", StringComparison.Ordinal);
-                if (isMemoryReturn && owner.IsUsing && !owner.IsRegion)
-                {
-                    Report(NativeAllocationDiagnosticDescriptors.ScopedLifecycle, syntax, owner.DisplayName, name);
-                    return;
-                }
-
                 if (!CheckOwnerActive(owner, syntax, name))
                 {
                     return;
@@ -5705,12 +5673,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 GenerationReturnLiveness[] findings = FindGenerationReturnLiveness(owner);
                 ReportGenerationReturnLiveness(owner, name, syntax, findings);
-                if (isNative && findings.Any(finding => finding.Kind == GenerationLivenessKind.ActiveBorrow))
+                if (findings.Any(finding => finding.Kind == GenerationLivenessKind.ActiveBorrow))
                 {
                     return;
                 }
 
-                owner.Returned = isMemoryReturn;
+                owner.Returned = false;
                 owner.Ambiguous = false;
                 owner.GenerationRelation = owner.GenerationRelation == GenerationRelationKind.Unknown
                     ? GenerationRelationKind.Current
@@ -5791,31 +5759,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (string.Equals(name, "LeaseFromMemory", StringComparison.Ordinal))
-            {
-                if (owner.IsUsing && !owner.IsRegion && !owner.Unleased)
-                {
-                    Report(NativeAllocationDiagnosticDescriptors.ScopedLifecycle, syntax, owner.DisplayName, name);
-                    return;
-                }
-
-                if (owner.Ambiguous
-                    || owner.GenerationRelation == GenerationRelationKind.Unknown
-                    || owner.Disposed
-                    || owner.Retired
-                    || (owner.IsRegion && !owner.Unleased)
-                    || (!owner.Unleased && !owner.Returned))
-                {
-                    Report(NativeAllocationDiagnosticDescriptors.InvalidLifecycle, syntax, owner.DisplayName, name);
-                    return;
-                }
-
-                owner.Unleased = false;
-                owner.Returned = false;
-                owner.Ambiguous = false;
-                return;
-            }
-
             if (string.Equals(name, "Dispose", StringComparison.Ordinal))
             {
                 if (owner.IsUsing && !owner.IsRegion)
@@ -5836,7 +5779,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 owner.Disposed = true;
                 owner.Ambiguous = false;
-                owner.Unleased = false;
                 owner.Returned = true;
                 owner.ScopedPending = false;
                 owner.ScopedPendingAmbiguous = false;
@@ -5931,14 +5873,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             SyntaxNode syntax,
             IEnumerable<GenerationReturnLiveness> findings)
         {
-            DiagnosticDescriptor descriptor = operation is "ReturnMemoryToNativeMemory" or "ReleaseLeasesToNativeMemory" or "Reset" or "RecycleScoped" or "Dispose" or "Retire"
-                ? NativeAllocationDiagnosticDescriptors.GenerationReturnLiveValue
-                : NativeAllocationDiagnosticDescriptors.DeferredReturnLiveValue;
-
             foreach (GenerationReturnLiveness finding in findings)
             {
                 ReportCore(
-                    descriptor,
+                    NativeAllocationDiagnosticDescriptors.GenerationReturnLiveValue,
                     syntax,
                     owner.DisplayName + " -> " + finding.Path,
                     owner.DisplayName,
@@ -5952,16 +5890,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             return kind switch
             {
-                GenerationLivenessKind.RootReference when operation is "ReturnMemoryToNativeMemory" or "ReleaseLeasesToNativeMemory" or "Reset" or "RecycleScoped" or "Dispose" or "Retire"
-                        => string.Equals(operation, "Dispose", StringComparison.Ordinal) ? "The root/reference would become stale when owner disposal ends the generation; end it before disposing the owner."
-                            : "The root/reference would become stale at the generation boundary; end it before deterministic native return.",
                 GenerationLivenessKind.RootReference
-                    => "The root/reference becomes stale immediately; it does not retain detached native storage.",
-                GenerationLivenessKind.ActiveBorrow when operation is "ReturnMemoryToNativeMemory" or "ReleaseLeasesToNativeMemory" or "Reset" or "RecycleScoped" or "Retire"
-                        => "An entered bounded operation still holds the generation; end the callback before deterministic native return.",
-                GenerationLivenessKind.ActiveBorrow when string.Equals(operation, "Dispose", StringComparison.Ordinal) => "An entered bounded operation still holds the generation; end the callback before disposing the owner.",
+                    => string.Equals(operation, "Dispose", StringComparison.Ordinal)
+                        ? "The root/reference would become stale when owner disposal ends the generation; end it before disposing the owner."
+                        : "The root/reference would become stale at the generation boundary; end it before deterministic native return.",
+                GenerationLivenessKind.ActiveBorrow when string.Equals(operation, "Dispose", StringComparison.Ordinal)
+                    => "An entered bounded operation still holds the generation; end the callback before disposing the owner.",
                 GenerationLivenessKind.ActiveBorrow
-                    => "The entered operation token retains detached native storage until the callback exits.",
+                    => "An entered bounded operation still holds the generation; end the callback before deterministic native return.",
                 GenerationLivenessKind.AliasOrEscape
                     => "The owner-derived value has an alias or escape path that must end before the generation boundary.",
                 GenerationLivenessKind.UnknownRetention
@@ -5990,8 +5926,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     }
 
                     string lifecycleName = member.Name.Identifier.ValueText;
-                    if (lifecycleName is not ("ReturnMemoryToNativeMemory" or "ReturnMemoryToGarbageCollector"
-                        or "ReleaseLeasesToNativeMemory" or "ReleaseLeasesToGarbageCollector" or "Dispose"
+                    if (lifecycleName is not ("Dispose"
                         or "Reset" or "RecycleScoped" or "MaintainRetention" or "Retire"))
                     {
                         continue;
@@ -6041,8 +5976,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     GenerationRelationKind.Unknown
                 || owner.Disposed
                 || owner.Retired
-                || owner.Returned
-                || owner.Unleased)
+                || owner.Returned)
             {
                 Report(NativeAllocationDiagnosticDescriptors.InvalidLifecycle, syntax, owner.DisplayName, operation);
                 return false;
@@ -7163,12 +7097,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private static readonly HashSet<string> s_lifecycleEffectNames = new(StringComparer.Ordinal)
         {
-            "ReturnMemoryToNativeMemory",
-            "ReturnMemoryToGarbageCollector",
-            "ReleaseLeasesToNativeMemory",
             "Reset",
-            "ReleaseLeasesToGarbageCollector",
-            "LeaseFromMemory",
             "RecycleScoped",
             "Dispose",
         };
@@ -7494,23 +7423,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 _ => true,
             };
         }
-
-        private enum DeclarationActivation
-        {
-            Active,
-            Unleased,
-            Unknown
-        }
-
-        private static DeclarationActivation GetDeclarationActivation(IObjectCreationOperation operation) =>
-            operation.Arguments.FirstOrDefault(static argument =>
-                string.Equals(argument.Parameter?.Name, "doNotLeaseOnDeclaration", StringComparison.Ordinal)) switch
-            {
-                null => DeclarationActivation.Active,
-                { Value.ConstantValue: { HasValue: true, Value: bool value } } =>
-                    value ? DeclarationActivation.Unleased : DeclarationActivation.Active,
-                _ => DeclarationActivation.Unknown,
-            };
 
         private bool IsMappedFileFactory(IOperation operation) =>
             Unwrap(operation) is IInvocationOperation { TargetMethod: { IsStatic: true } method }
@@ -7988,7 +7900,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             internal bool Returned { get; set; }
             internal bool Disposed { get; set; }
             internal bool Retired { get; set; }
-            internal bool Unleased { get; set; }
             internal bool ScopedOwnerEligible { get; set; }
             internal bool IsExternalReceiver { get; set; }
             internal bool CanAssumeActiveWhenAbsent { get; set; }

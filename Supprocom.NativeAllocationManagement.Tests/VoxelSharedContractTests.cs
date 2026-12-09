@@ -3606,7 +3606,7 @@ public sealed class VoxelSharedContractTests
     [VoxelDemonstrationFact]
     public void NamDiagnosticMappingPreservesTheRealOwnerIdentity()
     {
-        using NativeConcurrentArena arena = new(preAllocateBytes: 64, returnMemoryOnDispose: NativeMemoryReturn.Free);
+        using NativeArena arena = new(preAllocateBytes: 64, returnMemoryOnDispose: NativeMemoryReturn.Free);
         _ = arena.Scratch<byte>(12, static writer => writer.Fill(42));
         NativeOwnerDiagnosticSnapshot source = arena.CaptureDiagnosticSnapshot();
         PressureAllocatorDiagnosticSnapshot mapped =
@@ -3616,9 +3616,9 @@ public sealed class VoxelSharedContractTests
         Assert.Equal(source.Model.ToString(), mapped.Model);
         Assert.Equal(source.Generation, mapped.Generation);
         Assert.Equal(source.ReferenceRoots, mapped.ReferenceRoots);
-        Assert.Equal(64, mapped.OutstandingNativeBytes);
+        Assert.Equal(128, mapped.OutstandingNativeBytes);
         Assert.Equal(0, mapped.DetachedNativeBytes);
-        Assert.Equal(64, mapped.PeakOutstandingNativeBytes);
+        Assert.Equal(128, mapped.PeakOutstandingNativeBytes);
         string json = JsonSerializer.Serialize(mapped, VoxelJson.Options);
         PressureAllocatorDiagnosticSnapshot restored =
             JsonSerializer.Deserialize<PressureAllocatorDiagnosticSnapshot>(json, VoxelJson.Options);
@@ -3659,7 +3659,7 @@ public sealed class VoxelSharedContractTests
             Demos.VoxelChunkPipeline.NAM.NativePressureSession.CaptureAllocatorDiagnostic(arena.CaptureDiagnosticSnapshot());
         Assert.Equal(0, terminal.OutstandingNativeBytes);
         Assert.Equal(0, terminal.DetachedNativeBytes);
-        Assert.Equal(64, terminal.PeakOutstandingNativeBytes);
+        Assert.Equal(128, terminal.PeakOutstandingNativeBytes);
     }
 
     [VoxelDemonstrationFact]

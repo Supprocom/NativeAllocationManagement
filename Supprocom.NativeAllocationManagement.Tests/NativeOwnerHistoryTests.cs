@@ -234,13 +234,13 @@ public sealed class NativeOwnerHistoryTests
     }
 
     [Fact]
-    public void SynchronizedPoolHistoryCannotPreventPhysicalTrimOrReuse()
+    public void ConfinedPoolHistoryCannotPreventPhysicalTrimOrReuse()
     {
         NativeMemoryBudget budget = new(8_192);
-        using NativeConcurrentPool<int> pool = new(budget, 0, 0, NativeMemoryReturn.Free, false);
+        using NativePool<int> pool = new(budget, 0, 0, NativeMemoryReturn.Free);
         object kernel = GetKernel(pool);
         SetHistory(kernel, "_freshSegmentAllocationCount", long.MaxValue);
-        using (ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Write(42)))
+        using (Pooled<int> value = pool.Rent(1, static writer => writer.Write(42)))
         {
             Assert.Equal(42, value.Read(static view => view[0]));
             Assert.True(pool.GetStatistics().HistoryOverflowed);
@@ -251,7 +251,7 @@ public sealed class NativeOwnerHistoryTests
         Assert.True(pool.TrimRetainedMemory() > 0);
         Assert.Equal(long.MaxValue, pool.GetStatistics().TrimmedBytes);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        using ConcurrentPooled<int> next = pool.Rent(1, static writer => writer.Write(7));
+        using Pooled<int> next = pool.Rent(1, static writer => writer.Write(7));
         Assert.Equal(7, next.Read(static view => view[0]));
     }
 

@@ -49,64 +49,6 @@ public sealed class NativeLeaseViewIndexContractTests
         });
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(4)]
-    public void ExplicitRootedPrefixDoesNotExposeOrModifyTheBackingSuffix(int length)
-    {
-        using NativeConcurrentPool<string> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using ConcurrentPooled<string> lease = pool.Rent(4, static writer => writer.Fill("original"));
-        Assert.Equal(4, pool.CurrentReferenceRootCountForTest);
-        int processed = lease.Process(length, length, static (view, expectedLength) =>
-        {
-            Assert.Equal(expectedLength, view.Capacity);
-            VerifyBounds(view, expectedLength, "out of range");
-            for (int index = 0; index < view.Length; index++)
-            {
-                Assert.Equal("original", view[index]);
-                view[index] = "replacement";
-            }
-
-            VerifyBounds(view, expectedLength, "out of range");
-            return view.Length;
-        });
-        Assert.Equal(length, processed);
-        Assert.Equal(4, pool.CurrentReferenceRootCountForTest);
-        lease.Read(view =>
-        {
-            VerifyBounds(view, 4, "out of range");
-            for (int index = 0; index < 4; index++)
-                Assert.Equal(index < length ? "replacement" : "original", view[index]);
-            return 0;
-        });
-        lease.Clear();
-        Assert.Equal(0, pool.CurrentReferenceRootCountForTest);
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(4)]
-    public void ExplicitDirectPrefixDoesNotExposeOrModifyTheBackingSuffix(int length)
-    {
-        using NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(17));
-        _ = lease.Process(length, length, static (view, expectedLength) =>
-        {
-            Assert.Equal(expectedLength, view.Capacity);
-            VerifyBounds(view, expectedLength, 99);
-            for (int index = 0; index < view.Length; index++) view[index] = 23;
-            VerifyBounds(view, expectedLength, 99);
-            return 0;
-        });
-        lease.Read(view =>
-        {
-            for (int index = 0; index < 4; index++) Assert.Equal(index < length ? 23 : 17, view[index]);
-            return 0;
-        });
-    }
-
     [Fact]
     public void DirectMultifieldValuesRoundTripWithoutChangingTheirRepresentation()
     {

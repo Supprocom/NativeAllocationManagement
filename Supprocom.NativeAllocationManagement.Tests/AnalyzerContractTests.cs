@@ -21,8 +21,8 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    using ConcurrentPooled<int> values = pool.Rent(4, static writer => writer.Fill(default!));
+                    using NativePool<int> pool = new();
+                    using Pooled<int> values = pool.Rent(4, static writer => writer.Fill(default!));
                     values.Access(static span => Fill(span));
                 }
 
@@ -47,11 +47,11 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    using (NativeConcurrentPool<int> pool = new())
+                    using (NativePool<int> pool = new())
                     {
-                        using (ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!)))
+                        using (Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!)))
                         {
-                            values[0] = 1;
+                            values.Access(static view => view[0] = 1);
                         }
                     }
                 }
@@ -72,14 +72,12 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> oldValues = pool.Rent(1, static writer => writer.Fill(default!));
-                    pool.ReturnMemoryToNativeMemory();
+                    using NativePool<int> pool = new();
+                    Pooled<int> oldValues = pool.Rent(1, static writer => writer.Fill(default!));
+                    oldValues.Dispose();
                     _ = oldValues.Length;
-                    pool.LeaseFromMemory();
-                    ConcurrentPooled<int> currentValues = pool.Rent(1, static writer => writer.Fill(default!));
+                    using Pooled<int> currentValues = pool.Rent(1, static writer => writer.Fill(default!));
                     _ = currentValues.Length;
-                    pool.Dispose();
                 }
             }
             """);
@@ -98,9 +96,9 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> stale = pool.Rent(1, static writer => writer.Fill(default!));
-                    pool.ReturnMemoryToNativeMemory();
+                    using NativePool<int> pool = new();
+                    Pooled<int> stale = pool.Rent(1, static writer => writer.Fill(default!));
+                    stale.Dispose();
                     _ = stale.Length;
                 }
             }
@@ -129,13 +127,13 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
-                    ConcurrentPooled<int> alias = values;
+                    NativePool<int> pool = new();
+                    Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                    Pooled<int> alias = values;
                     Consume(values);
                 }
 
-                private static void Consume(ConcurrentPooled<int> values)
+                private static void Consume(Pooled<int> values)
                 {
                     _ = values.Length;
                 }
@@ -177,8 +175,6 @@ public sealed class AnalyzerContractTests
         "if (lease.Length > 0)\n{\n}\nint n = lease.Length;\nif (n is var m && n is { } k)\n{\n_ = m + k;\n}\n"
         + "_ = lease.Length switch { > 0 and var len => len, _ => 0 };");
 
-    // Discriminates the earlier NAM1003: patterns on non-owner values in the lease's own method, every switch
-    // exhaustive (no implicit throw path). A NAM1003 here would be an analyzer false positive, not a test bug.
     [Fact]
     public Task PatternsOnNonOwnerValuesBesideALeaseStaySilent() => AssertSilentAsync(
         "int n = lease.Length;\nif (n is var m && n is { } k)\n{\n_ = m + k;\n}\n_ = n switch { > 0 and var len => len, _ => 0 };");
@@ -199,7 +195,7 @@ public sealed class AnalyzerContractTests
     public async Task PositionalPatternVariableOfMetadataDeconstructReportsTheCopy()
     {
         const string library =
-            "using Supprocom.NativeAllocationManagement;\npublic ref struct MetaHolder { public void Deconstruct(out ConcurrentPooled<int> lease, out int tag) { lease = default; tag = 0; } }";
+            "using Supprocom.NativeAllocationManagement;\npublic ref struct MetaHolder { public void Deconstruct(out Pooled<int> lease, out int tag) { lease = default; tag = 0; } }";
         const string source =
             "using System;\nstatic class Sample\n{\nstatic void Run()\n{\nMetaHolder holder = new();\nif (holder is (var alias, _)) // site\n{\n_ = alias.Length;\n}\n}\n}\n";
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source, treatWarningsAsErrors: true, librarySource: library);
@@ -213,7 +209,7 @@ public sealed class AnalyzerContractTests
     public Task ListPatternVariableOfLeaseReportsTheCopy() => AssertSiteMessageAsync(
         "Owner-derived value 'bag' cannot be copied to 'alias'.",
         "Bag bag = new();\nif (bag is [var alias]) // site\n{\n_ = alias.Length;\n}",
-        "ref struct Bag { public int Length => 1; public ConcurrentPooled<int> this[int index] => default; }");
+        "ref struct Bag { public int Length => 1; public Pooled<int> this[int index] => default; }");
 
     [Fact]
     public Task SwitchStatementCaseVariableOverLeaseReportsTheCopy() => AssertSiteIdAsync(
@@ -233,10 +229,8 @@ public sealed class AnalyzerContractTests
         "readonly record struct Plain(int X, int Y);");
 
     private const string Holder =
-        "ref struct Holder { public ConcurrentPooled<int> Lease; public void Deconstruct(out ConcurrentPooled<int> lease, out int tag) { lease = Lease; tag = 0; } }";
+        "ref struct Holder { public Pooled<int> Lease; public void Deconstruct(out Pooled<int> lease, out int tag) { lease = Lease; tag = 0; } }";
 
-    // Each helper wraps the body in a method that rents one lease. Every failure message carries all diagnostics,
-    // compiler errors and analyzer exceptions (AD0001) included, so a failing run shows its own cause.
     private static async Task AssertSiteIdAsync(string id, string body, string members = "")
     {
         (Diagnostic[] site, string all) = await SiteDiagnosticsAsync(body, members, allLines: false).ConfigureAwait(false);
@@ -263,7 +257,7 @@ public sealed class AnalyzerContractTests
             "using System;\nusing Supprocom.NativeAllocationManagement;\nstatic class Sample\n{\n",
             members,
             "\nstatic void Run()\n{\n",
-            "NativeConcurrentPool<int> pool = new();\nConcurrentPooled<int> lease = pool.Rent(4, static w => w.Fill(0));\n",
+            "NativePool<int> pool = new();\nPooled<int> lease = pool.Rent(4, static w => w.Fill(0));\n",
             body,
             "\nlease.Dispose();\npool.Dispose();\n}\n}\n");
         string[] lines = source.Split('\n');
@@ -388,7 +382,7 @@ public sealed class AnalyzerContractTests
     }
 
     [Fact]
-    public async Task BorrowedCallbackCannotReturnItsPool()
+    public async Task BorrowedCallbackCannotResetItsArena()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
             """
@@ -398,9 +392,9 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    using ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
-                    values.Access(span => pool.ReturnMemoryToNativeMemory());
+                    using NativeArena arena = new();
+                    ArenaLease<int> values = arena.Scratch<int>(1, static writer => writer.Fill(default!));
+                    values.Access(_ => arena.Reset());
                 }
             }
             """);
@@ -409,66 +403,7 @@ public sealed class AnalyzerContractTests
     }
 
     [Fact]
-    public async Task GarbageCollectorReturnWarnsForEveryLivePoolHandle()
-    {
-        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
-            """
-            using Supprocom.NativeAllocationManagement;
-
-            public static class Sample
-            {
-                public static void Run()
-                {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> first = pool.Rent(1, static writer => writer.Fill(default!));
-                    ConcurrentPooled<int> second = pool.Rent(1, static writer => writer.Fill(default!));
-                    pool.ReturnMemoryToGarbageCollector();
-                    pool.Dispose();
-                }
-            }
-            """);
-
-        Diagnostic[] warnings = diagnostics
-            .Where(diagnostic => string.Equals(diagnostic.Id, "NAM1017", StringComparison.Ordinal))
-            .ToArray();
-        Assert.Equal(2, warnings.Length);
-        Assert.All(warnings, diagnostic => Assert.Equal(DiagnosticSeverity.Warning, diagnostic.Severity));
-        Assert.Equal(
-            ["pool -> first", "pool -> second"],
-            warnings
-                .Select(diagnostic => diagnostic.Properties["NAM.Provenance"] ?? string.Empty)
-                .OrderBy(provenance => provenance, StringComparer.Ordinal)
-                .ToArray());
-    }
-
-    [Fact]
-    public async Task GarbageCollectorReturnInsideBorrowWarnsWithBorrowProvenance()
-    {
-        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
-            """
-            using Supprocom.NativeAllocationManagement;
-
-            public static class Sample
-            {
-                public static void Run()
-                {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
-                    values.Access(_ => pool.ReturnMemoryToGarbageCollector());
-                    pool.Dispose();
-                }
-            }
-            """);
-
-        Diagnostic warning = SingleExpected(
-            diagnostics.Where(diagnostic => string.Equals(diagnostic.Id, "NAM1017", StringComparison.Ordinal)));
-        Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
-        Assert.Equal("pool -> values -> scoped callback", warning.Properties["NAM.Provenance"]);
-        Assert.DoesNotContain("NAM1007", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
-    }
-
-    [Fact]
-    public async Task GenerationReturnPoliciesShareTheSameLivenessMatrix()
+    public async Task ArenaResetLivenessMatrixReportsEveryLiveHandleAndBorrow()
     {
         (string Name, string Source, string[] Provenance)[] cases =
         [
@@ -480,14 +415,14 @@ public sealed class AnalyzerContractTests
                 {
                     public static void Run()
                     {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
-                        pool.ReturnMemoryToNativeMemory();
-                        pool.Dispose();
+                        using NativeArena arena = new();
+                        ArenaLease<int> value = arena.Scratch<int>(1, static writer => writer.Fill(default!));
+                        arena.Reset();
+                        _ = value.Length;
                     }
                 }
                 """,
-                ["pool -> value"]),
+                ["arena -> value"]),
             (
                 "multiple-roots",
                 """
@@ -496,15 +431,15 @@ public sealed class AnalyzerContractTests
                 {
                     public static void Run()
                     {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> first = pool.Rent(1, static writer => writer.Fill(default!));
-                        ConcurrentPooled<int> second = pool.Rent(1, static writer => writer.Fill(default!));
-                        pool.ReturnMemoryToNativeMemory();
-                        pool.Dispose();
+                        using NativeArena arena = new();
+                        ArenaLease<int> first = arena.Scratch<int>(1, static writer => writer.Fill(default!));
+                        ArenaLease<int> second = arena.Scratch<int>(1, static writer => writer.Fill(default!));
+                        arena.Reset();
+                        _ = first.Length + second.Length;
                     }
                 }
                 """,
-                ["pool -> first", "pool -> second"]),
+                ["arena -> first", "arena -> second"]),
             (
                 "access-borrow",
                 """
@@ -513,219 +448,51 @@ public sealed class AnalyzerContractTests
                 {
                     public static void Run()
                     {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
-                        value.Access(_ => pool.ReturnMemoryToNativeMemory());
-                        pool.Dispose();
+                        using NativeArena arena = new();
+                        ArenaLease<int> value = arena.Scratch<int>(1, static writer => writer.Fill(default!));
+                        value.Access(_ => arena.Reset());
                     }
                 }
                 """,
-                ["pool -> value -> scoped callback"]),
+                ["arena -> value -> scoped callback"]),
             (
-                "read-borrow",
+                "helper-reset",
                 """
                 using Supprocom.NativeAllocationManagement;
                 public static class Sample
                 {
                     public static void Run()
                     {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
-                        _ = value.Read(_ => { pool.ReturnMemoryToNativeMemory(); return 0; });
-                        pool.Dispose();
-                    }
-                }
-                """,
-                ["pool -> value -> scoped callback"]),
-            (
-                "copied-alias",
-                """
-                using Supprocom.NativeAllocationManagement;
-                public static class Sample
-                {
-                    public static void Run()
-                    {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
-                        ConcurrentPooled<int> alias = value;
-                        pool.ReturnMemoryToNativeMemory();
-                        pool.Dispose();
-                    }
-                }
-                """,
-                ["pool -> value", "pool -> value -> alias"]),
-            (
-                "unknown-retention",
-                """
-                using Supprocom.NativeAllocationManagement;
-                public static class Sample
-                {
-                    public static void Run()
-                    {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
-                        Consume(value);
-                        pool.ReturnMemoryToNativeMemory();
-                        pool.Dispose();
+                        using NativeArena arena = new();
+                        ArenaLease<int> value = arena.Scratch<int>(1, static writer => writer.Fill(default!));
+                        ResetArena(arena);
+                        _ = value.Length;
                     }
 
-                    private static void Consume(ConcurrentPooled<int> value) { }
+                    private static void ResetArena(NativeArena arena) => arena.Reset();
                 }
                 """,
-                ["pool -> value", "pool -> value -> void Sample.Consume(ConcurrentPooled<int> value)"]),
-            (
-                "ended-root",
-                """
-                using Supprocom.NativeAllocationManagement;
-                public static class Sample
-                {
-                    public static void Run()
-                    {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
-                        value.Dispose();
-                        pool.ReturnMemoryToNativeMemory();
-                        pool.Dispose();
-                    }
-                }
-                """,
-                []),
-            (
-                "no-roots",
-                """
-                using Supprocom.NativeAllocationManagement;
-                public static class Sample
-                {
-                    public static void Run()
-                    {
-                        NativeConcurrentPool<int> pool = new();
-                        pool.ReturnMemoryToNativeMemory();
-                        pool.LeaseFromMemory();
-                        pool.Dispose();
-                    }
-                }
-                """,
-                []),
-            (
-                "both-branches",
-                """
-                using Supprocom.NativeAllocationManagement;
-                public static class Sample
-                {
-                    public static void Run(bool condition)
-                    {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
-                        if (condition)
-                        {
-                            pool.ReturnMemoryToNativeMemory();
-                        }
-                        else
-                        {
-                            pool.ReturnMemoryToNativeMemory();
-                        }
-                        pool.Dispose();
-                    }
-                }
-                """,
-                ["pool -> value", "pool -> value"]),
-            (
-                "loop-generations",
-                """
-                using Supprocom.NativeAllocationManagement;
-                public static class Sample
-                {
-                    public static void Run(int iterations)
-                    {
-                        NativeConcurrentPool<int> pool = new();
-                        for (int index = 0; index < iterations; index++)
-                        {
-                            ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
-                            pool.ReturnMemoryToNativeMemory();
-                            pool.LeaseFromMemory();
-                        }
-                        pool.Dispose();
-                    }
-                }
-                """,
-                ["pool -> value"]),
-            (
-                "helper-return",
-                """
-                using Supprocom.NativeAllocationManagement;
-                public static class Sample
-                {
-                    public static void Run()
-                    {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
-                        ReturnPool(pool);
-                        pool.Dispose();
-                    }
-
-                    private static void ReturnPool(NativeConcurrentPool<int> pool)
-                        => pool.ReturnMemoryToNativeMemory();
-                }
-                """,
-                ["pool -> value"]),
-            (
-                "re-leased-generation",
-                """
-                using Supprocom.NativeAllocationManagement;
-                public static class Sample
-                {
-                    public static void Run()
-                    {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> oldValue = pool.Rent(1, static writer => writer.Fill(default!));
-                        pool.ReturnMemoryToNativeMemory();
-                        pool.LeaseFromMemory();
-                        ConcurrentPooled<int> currentValue = pool.Rent(1, static writer => writer.Fill(default!));
-                        currentValue.Dispose();
-                        pool.Dispose();
-                    }
-                }
-                """,
-                ["pool -> oldValue"])
+                ["arena -> value"])
         ];
 
         foreach ((string name, string source, string[] provenance) in cases)
         {
-            ImmutableArray<Diagnostic> nativeDiagnostics = await AnalyzeAsync(source);
-            ImmutableArray<Diagnostic> garbageCollectorDiagnostics = await AnalyzeAsync(
-                source.Replace("ReturnMemoryToNativeMemory", "ReturnMemoryToGarbageCollector", StringComparison.Ordinal));
-
-            Diagnostic[] nativeLiveness = nativeDiagnostics
+            ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(source);
+            Diagnostic[] liveness = diagnostics
                 .Where(diagnostic => string.Equals(diagnostic.Id, "NAM1007", StringComparison.Ordinal))
                 .ToArray();
-            Diagnostic[] garbageCollectorLiveness = garbageCollectorDiagnostics
-                .Where(diagnostic => string.Equals(diagnostic.Id, "NAM1017", StringComparison.Ordinal))
-                .ToArray();
-
+            Assert.True(provenance.Length == liveness.Length, $"Case '{name}' produced mismatched NAM1007 counts.");
             Assert.Equal(
                 provenance.OrderBy(path => path, StringComparer.Ordinal),
-                nativeLiveness
+                liveness
                     .Select(diagnostic => diagnostic.Properties["NAM.Provenance"] ?? string.Empty)
                     .OrderBy(path => path, StringComparer.Ordinal));
-            Assert.Equal(
-                provenance.OrderBy(path => path, StringComparer.Ordinal),
-                garbageCollectorLiveness
-                    .Select(diagnostic => diagnostic.Properties["NAM.Provenance"] ?? string.Empty)
-                    .OrderBy(path => path, StringComparer.Ordinal));
-            Assert.All(nativeLiveness, diagnostic => Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity));
-            Assert.All(garbageCollectorLiveness, diagnostic => Assert.Equal(DiagnosticSeverity.Warning, diagnostic.Severity));
-            Assert.DoesNotContain("NAM1017", NativeDiagnostics(nativeDiagnostics), StringComparer.Ordinal);
-            Assert.DoesNotContain("NAM1007", NativeDiagnostics(garbageCollectorDiagnostics), StringComparer.Ordinal);
-
-            if (provenance.Length != garbageCollectorLiveness.Length)
-            {
-                throw new Xunit.Sdk.XunitException($"Generation return case '{name}' produced mismatched liveness counts.");
-            }
+            Assert.All(liveness, diagnostic => Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity));
         }
     }
 
     [Fact]
-    public async Task ScopedPoolCannotUseExplicitLifecycleOrLeaseAfterReturn()
+    public async Task ScopedPoolCannotUseExplicitDispose()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
             """
@@ -735,16 +502,14 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    pool.ReturnMemoryToGarbageCollector();
-                    pool.LeaseFromMemory();
+                    using NativePool<int> pool = new();
+                    pool.Dispose();
                 }
             }
             """);
 
         string[] ids = NativeDiagnostics(diagnostics);
         Assert.Contains("NAM1005", ids, StringComparer.Ordinal);
-        Assert.Equal(2, ids.Count(id => string.Equals(id, "NAM1005", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -756,7 +521,7 @@ public sealed class AnalyzerContractTests
 
             public sealed class Sample
             {
-                private readonly NativeConcurrentPool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                private readonly NativePool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
             }
             """);
 
@@ -773,7 +538,7 @@ public sealed class AnalyzerContractTests
 
             public sealed class Sample : IDisposable
             {
-                private readonly NativeConcurrentPool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                private readonly NativePool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
 
                 public void Dispose()
                 {
@@ -797,8 +562,8 @@ public sealed class AnalyzerContractTests
             {
                 public static async Task Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                    NativePool<int> pool = new();
+                    Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
                     await Task.Yield();
                     _ = values.Length;
                     pool.Dispose();
@@ -807,40 +572,6 @@ public sealed class AnalyzerContractTests
             """);
 
         Assert.Contains("NAM1011", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
-    }
-
-    [Fact]
-    public async Task BranchesMayReturnTheSameGenerationExactlyOnce()
-    {
-        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
-            """
-            using Supprocom.NativeAllocationManagement;
-
-            public static class Sample
-            {
-                public static void Run(bool condition)
-                {
-                    NativeConcurrentPool<int> pool = new();
-                    if (condition)
-                    {
-                        pool.ReturnMemoryToNativeMemory();
-                    }
-                    else
-                    {
-                        pool.ReturnMemoryToNativeMemory();
-                    }
-
-                    pool.LeaseFromMemory();
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
-                    values.Dispose();
-                    pool.Dispose();
-
-                }
-            }
-            """);
-
-        Assert.DoesNotContain("NAM1009", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
-        Assert.DoesNotContain("NAM1003", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
     }
 
     [Fact]
@@ -854,13 +585,13 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(bool condition)
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativePool<int> pool = new();
                     while (condition)
                     {
-                        pool.ReturnMemoryToNativeMemory();
+                        pool.Dispose();
                     }
 
-                    _ = pool.Rent(1, static writer => writer.Fill(default!));
+                    using Pooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
                 }
             }
             """);
@@ -879,11 +610,11 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                    NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
                     try
                     {
-                        values[0] = 1;
+                        values.Access(static view => view[0] = 1);
                     }
                     finally
                     {
@@ -909,8 +640,8 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                    NativePool<int> pool = new();
+                    Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
                     var tuple = (values, 1);
 
                     void ReadLater()
@@ -961,6 +692,8 @@ public sealed class AnalyzerContractTests
             """
             using Supprocom.NativeAllocationManagement;
 
+            public static class Sample
+            {
                 public static void Run()
                 {
                     using (NativeRegion region = new())
@@ -969,13 +702,14 @@ public sealed class AnalyzerContractTests
                         value.Access(static values => values[0] = 42);
                     }
                 }
+            }
             """);
 
         Assert.Empty(NativeDiagnostics(diagnostics));
     }
 
     [Fact]
-    public async Task DelayedPoolAndActiveRegionAreAccepted()
+    public async Task ActivePoolAndActiveRegionAreAccepted()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
             """
@@ -985,14 +719,13 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new(doNotLeaseOnDeclaration: true);
-                    pool.LeaseFromMemory();
-                    using ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                    using NativePool<int> pool = new();
+                    using Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
 
                     using (NativeRegion region = new())
                     {
                         Local<int> local = region.Lease<int>(1, static writer => writer.Fill(default!));
-                        int source = values[0];
+                        int source = values.Read(static view => view[0]);
                         _ = local.Process(
                             source,
                             static (localValues, value) =>
@@ -1009,7 +742,7 @@ public sealed class AnalyzerContractTests
     }
 
     [Fact]
-    public async Task UnleasedPoolRejectsUseBeforeActivation()
+    public async Task DisposedPoolRejectsUse()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
             """
@@ -1019,9 +752,9 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new(doNotLeaseOnDeclaration: true);
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                    NativePool<int> pool = new();
                     pool.Dispose();
+                    using Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
 
                     using (NativeRegion region = new())
                     {
@@ -1037,7 +770,7 @@ public sealed class AnalyzerContractTests
     }
 
     [Fact]
-    public async Task AmbiguousDelayedActivationRemainsUnsafe()
+    public async Task AmbiguousDisposalRemainsUnsafe()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
             """
@@ -1045,16 +778,15 @@ public sealed class AnalyzerContractTests
 
             public static class Sample
             {
-                public static void Run(bool activate)
+                public static void Run(bool close)
                 {
-                    NativeConcurrentPool<int> pool = new(doNotLeaseOnDeclaration: true);
-                    if (activate)
+                    NativePool<int> pool = new();
+                    if (close)
                     {
-                        pool.LeaseFromMemory();
+                        pool.Dispose();
                     }
 
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
-                    values.Dispose();
+                    using Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
                     pool.Dispose();
                 }
             }
@@ -1162,24 +894,22 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ReturnPool(pool);
-                    pool.LeaseFromMemory();
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
-                    values.Dispose();
-                    pool.Dispose();
-
+                    NativeArena arena = new();
+                    ResetArena(arena);
+                    {
+                        ArenaLease<int> values = arena.Scratch<int>(1, static writer => writer.Fill(default!));
+                        _ = values.Length;
+                    }
+                    CloseArena(arena);
                 }
 
-                private static void ReturnPool(NativeConcurrentPool<int> pool)
-                {
-                    pool.ReturnMemoryToNativeMemory();
-                }
+                private static void ResetArena(NativeArena arena) => arena.Reset();
+
+                private static void CloseArena(NativeArena arena) => arena.Dispose();
             }
             """);
 
-        Assert.DoesNotContain("NAM1001", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
-        Assert.DoesNotContain("NAM1009", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+        Assert.Empty(NativeDiagnostics(diagnostics));
     }
 
     [Fact]
@@ -1193,8 +923,8 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(bool condition)
                 {
-                    NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                    NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
                     if (condition)
                     {
                         return;
@@ -1220,8 +950,8 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(bool condition)
                 {
-                    NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                    NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
                     try
                     {
                         if (condition)
@@ -1229,7 +959,7 @@ public sealed class AnalyzerContractTests
                             return;
                         }
 
-                        values[0] = 1;
+                        values.Access(static view => view[0] = 1);
                     }
                     finally
                     {
@@ -1255,8 +985,8 @@ public sealed class AnalyzerContractTests
             {
                 public static IEnumerable<int> Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                    NativePool<int> pool = new();
+                    Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
                     yield return 1;
                     values.Dispose();
                     pool.Dispose();
@@ -1278,9 +1008,9 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> stale = pool.Rent(2, static writer => writer.Fill(default!));
-                    pool.ReturnMemoryToNativeMemory();
+                    NativePool<int> pool = new();
+                    Pooled<int> stale = pool.Rent(2, static writer => writer.Fill(default!));
+                    stale.Dispose();
                     _ = stale.Length;
                     _ = stale.Capacity;
                     stale.Clear();
@@ -1301,7 +1031,7 @@ public sealed class AnalyzerContractTests
             """);
 
         Assert.True(
-            NativeDiagnostics(diagnostics).Count(id => string.Equals(id, "NAM1004", StringComparison.Ordinal)) >= 9,
+            NativeDiagnostics(diagnostics).Count(id => string.Equals(id, "NAM1004", StringComparison.Ordinal)) >= 8,
             string.Join(", ", NativeDiagnostics(diagnostics)));
     }
 
@@ -1315,12 +1045,12 @@ public sealed class AnalyzerContractTests
 
             public static class Sample
             {
-                public static ConcurrentPooled<int> ReturnHandle(NativeConcurrentPool<int> pool) => pool.Rent(1, static writer => writer.Fill(default!));
+                public static Pooled<int> ReturnHandle(NativePool<int> pool) => pool.Rent(1, static writer => writer.Fill(default!));
 
                 public static void ReturnInsideTry(bool condition)
                 {
-                    NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-                    ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                    NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                     try
                     {
                         if (condition)
@@ -1346,8 +1076,8 @@ public sealed class AnalyzerContractTests
 
                 public static void ThrowWithoutCleanup()
                 {
-                    NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-                    ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                    NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                     throw new InvalidOperationException();
                 }
             }
@@ -1369,13 +1099,13 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(bool condition)
                 {
-                    NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
                     if (condition)
                     {
-                        pool.ReturnMemoryToNativeMemory();
+                        pool.Dispose();
                     }
 
-                    pool.LeaseFromMemory();
+                    using Pooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
                 }
             }
             """);
@@ -1395,8 +1125,8 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(bool condition)
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                    NativePool<int> pool = new();
+                    Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
                     if (condition)
                     {
                         values.Dispose();
@@ -1421,7 +1151,7 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(int attempts)
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativePool<int> pool = new();
                     for (int index = 0; index < attempts; index++)
                     {
                         if (index == 0)
@@ -1429,145 +1159,19 @@ public sealed class AnalyzerContractTests
                             continue;
                         }
 
-                        pool.ReturnMemoryToNativeMemory();
+                        pool.Dispose();
                         if (index == 2)
                         {
                             break;
                         }
                     }
 
-                    pool.LeaseFromMemory();
+                    using Pooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
                 }
             }
             """);
 
         Assert.Contains("NAM1009", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
-    }
-
-    [Fact]
-    public async Task BalancedReusablePoolGenerationLoopAcceptsZeroOneAndManyIterations()
-    {
-        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
-            """
-            using Supprocom.NativeAllocationManagement;
-
-            public static class Sample
-            {
-                public static void Run(int iterations)
-                {
-                    NativeConcurrentPool<int> pool = new();
-                    for (int index = 0; index < iterations; index++)
-                    {
-                        pool.ReturnMemoryToNativeMemory();
-                        pool.LeaseFromMemory();
-                        ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
-                        values.Dispose();
-                    }
-
-                    pool.Dispose();
-                }
-            }
-            """);
-
-        Assert.Empty(NativeDiagnostics(diagnostics));
-    }
-
-    [Fact]
-    public async Task BalancedReusablePoolLoopAcceptsBothReturnPoliciesOnEveryCycle()
-    {
-        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
-            """
-            using Supprocom.NativeAllocationManagement;
-
-            public static class Sample
-            {
-                public static void Run(int iterations, bool native)
-                {
-                    NativeConcurrentPool<int> pool = new();
-                    for (int index = 0; index < iterations; index++)
-                    {
-                        if (native)
-                        {
-                            pool.ReturnMemoryToNativeMemory();
-                        }
-                        else
-                        {
-                            pool.ReturnMemoryToGarbageCollector();
-                        }
-
-                        pool.LeaseFromMemory();
-                        ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
-                        values.Dispose();
-                    }
-
-                    pool.Dispose();
-                }
-            }
-            """);
-
-        Assert.Empty(NativeDiagnostics(diagnostics));
-    }
-
-    [Fact]
-    public async Task BalancedReusablePoolRetryGotoAcceptsEveryCompletedCycle()
-    {
-        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
-            """
-            using Supprocom.NativeAllocationManagement;
-
-            public static class Sample
-            {
-                public static void Run(int iterations)
-                {
-                    NativeConcurrentPool<int> pool = new();
-                    int completed = 0;
-                Retry:
-                    if (completed == iterations)
-                    {
-                        goto Done;
-                    }
-
-                    completed++;
-                    pool.ReturnMemoryToNativeMemory();
-                    pool.LeaseFromMemory();
-                    goto Retry;
-
-                Done:
-                    pool.Dispose();
-                }
-            }
-            """);
-
-        Assert.Empty(NativeDiagnostics(diagnostics));
-    }
-
-    [Fact]
-    public async Task HandleRetainedFromAnEarlierGenerationRemainsStaleAfterBalancedCycles()
-    {
-        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(
-            """
-            using Supprocom.NativeAllocationManagement;
-
-            public static class Sample
-            {
-                public static void Run(int iterations)
-                {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> stale = pool.Rent(1, static writer => writer.Fill(default!));
-                    for (int index = 0; index < iterations; index++)
-                    {
-                        pool.ReturnMemoryToNativeMemory();
-                        pool.LeaseFromMemory();
-                        _ = stale.Length;
-                    }
-
-                    pool.Dispose();
-                }
-            }
-            """);
-
-        Assert.Contains("NAM1004", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
-        Assert.DoesNotContain("NAM1009", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
     }
 
     [Fact]
@@ -1581,9 +1185,9 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativePool<int> pool = new();
                     {
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                        Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                     }
 
                     pool.Dispose();
@@ -1605,9 +1209,9 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativePool<int> pool = new();
                     {
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                        Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                     }
 
                     pool.Dispose();
@@ -1631,9 +1235,9 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativePool<int> pool = new();
                     {
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                        Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                         value.Dispose();
                     }
 
@@ -1656,14 +1260,13 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativeArena arena = new();
                     {
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
-                        pool.ReturnMemoryToNativeMemory();
+                        ArenaLease<int> value = arena.Scratch<int>(1, static writer => writer.Fill(default!));
+                        arena.Reset();
                     }
 
-                    pool.LeaseFromMemory();
-                    pool.Dispose();
+                    arena.Dispose();
                 }
             }
             """);
@@ -1671,7 +1274,7 @@ public sealed class AnalyzerContractTests
         Diagnostic diagnostic = SingleExpected(
             diagnostics.Where(item => string.Equals(item.Id, "NAM1007", StringComparison.Ordinal)));
         Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
-        Assert.Equal("pool -> value", diagnostic.Properties["NAM.Provenance"]);
+        Assert.Equal("arena -> value", diagnostic.Properties["NAM.Provenance"]);
     }
 
     [Fact]
@@ -1685,10 +1288,10 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(int iterations)
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativePool<int> pool = new();
                     for (int index = 0; index < iterations; index++)
                     {
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                        Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                         value.Dispose();
                     }
 
@@ -1711,16 +1314,16 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(int value, bool continueLoop)
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativePool<int> pool = new();
                     while (continueLoop)
                     {
                         switch (value)
                         {
                             case 1:
-                                ConcurrentPooled<int> switched = pool.Rent(1, static writer => writer.Fill(default!));
+                                Pooled<int> switched = pool.Rent(1, static writer => writer.Fill(default!));
                                 break;
                             default:
-                                ConcurrentPooled<int> continued = pool.Rent(1, static writer => writer.Fill(default!));
+                                Pooled<int> continued = pool.Rent(1, static writer => writer.Fill(default!));
                                 continue;
                         }
 
@@ -1747,9 +1350,9 @@ public sealed class AnalyzerContractTests
             {
                 public static void GotoPath()
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativePool<int> pool = new();
                     {
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                        Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                         goto Done;
                     }
 
@@ -1759,19 +1362,19 @@ public sealed class AnalyzerContractTests
 
                 public static int ReturnPath()
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativePool<int> pool = new();
                     {
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                        Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                         return 42;
                     }
                 }
 
                 public static void ExceptionPath()
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativePool<int> pool = new();
                     try
                     {
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                        Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                         throw new InvalidOperationException();
                     }
                     catch (InvalidOperationException)
@@ -1798,23 +1401,23 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(int value)
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativePool<int> pool = new();
                     switch (value)
                     {
                         case 1:
-                            pool.ReturnMemoryToNativeMemory();
+                            pool.Dispose();
                             break;
                     }
 
                     try
                     {
-                        pool.ReturnMemoryToGarbageCollector();
+                        pool.Dispose();
                     }
                     catch (InvalidOperationException)
                     {
                     }
 
-                    pool.LeaseFromMemory();
+                    using Pooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
                 }
             }
             """);
@@ -1831,9 +1434,9 @@ public sealed class AnalyzerContractTests
 
             public static class Sample
             {
-                public static void Run(bool condition, bool shouldReturn)
+                public static void Run(bool condition, bool shouldClose)
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativePool<int> pool = new();
                 Retry:
                     if (condition)
                     {
@@ -1841,12 +1444,12 @@ public sealed class AnalyzerContractTests
                         goto Retry;
                     }
 
-                    if (shouldReturn)
+                    if (shouldClose)
                     {
-                        pool.ReturnMemoryToNativeMemory();
+                        pool.Dispose();
                     }
 
-                    pool.LeaseFromMemory();
+                    using Pooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
                 }
             }
             """);
@@ -1865,8 +1468,8 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(bool condition)
                 {
-                    NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-                    ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                    NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                     if (condition)
                     {
                         goto Done;
@@ -1895,8 +1498,8 @@ public sealed class AnalyzerContractTests
             {
                 public static int Run(bool condition)
                 {
-                    NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                    NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
                     if (condition)
                     {
                         return 42;
@@ -1930,8 +1533,8 @@ public sealed class AnalyzerContractTests
                     using (new DisposableThing())
                     {
                         NativeRegion region = new();
-                        NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-                        ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                        NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                        Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
                     }
                 }
             }
@@ -1955,24 +1558,24 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(bool condition)
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ConditionalReturn(pool, condition);
-                    Action deferred = () => pool.ReturnMemoryToNativeMemory();
+                    NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    ConditionalDispose(pool, condition);
+                    Action deferred = () => pool.Dispose();
                     deferred();
-                    pool.LeaseFromMemory();
                 }
 
-                private static void ConditionalReturn(NativeConcurrentPool<int> pool, bool condition)
+                private static void ConditionalDispose(NativePool<int> pool, bool condition)
                 {
                     if (condition)
                     {
-                        pool.ReturnMemoryToNativeMemory();
+                        pool.Dispose();
                     }
                 }
             }
             """);
 
-        Assert.Contains("NAM1009", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+        Assert.Contains("NAM1001", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+        Assert.Contains("NAM1003", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
     }
 
     [Fact]
@@ -1987,32 +1590,20 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    Multiple(pool);
-                    TryReturn(pool);
-                    pool.LeaseFromMemory();
+                    NativeArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    Multiple(arena);
                 }
 
-                private static void Multiple(NativeConcurrentPool<int> pool)
+                private static void Multiple(NativeArena arena)
                 {
-                    pool.ReturnMemoryToNativeMemory();
-                    pool.ReturnMemoryToGarbageCollector();
-                }
-
-                private static void TryReturn(NativeConcurrentPool<int> pool)
-                {
-                    try
-                    {
-                        pool.ReturnMemoryToNativeMemory();
-                    }
-                    finally
-                    {
-                    }
+                    arena.Reset();
+                    arena.Dispose();
                 }
             }
             """);
 
-        Assert.Contains("NAM1009", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+        Assert.Contains("NAM1001", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+        Assert.Contains("NAM1003", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
     }
 
     [Fact]
@@ -2025,7 +1616,7 @@ public sealed class AnalyzerContractTests
 
             public sealed class Sample : IDisposable
             {
-                private readonly NativeConcurrentPool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                private readonly NativePool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
 
                 public void Dispose()
                 {
@@ -2053,14 +1644,14 @@ public sealed class AnalyzerContractTests
 
             public sealed class Delegated : IDisposable
             {
-                private readonly NativeConcurrentPool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                private readonly NativePool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
                 public void Dispose() => Release();
                 private void Release() => _pool.Dispose();
             }
 
             public sealed class Explicit : IDisposable
             {
-                private readonly NativeConcurrentPool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                private readonly NativePool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
                 void IDisposable.Dispose() => _pool.Dispose();
             }
             """);
@@ -2079,19 +1670,15 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ReturnPool(pool);
-                    pool.LeaseFromMemory();
-                    ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
-                    value.Dispose();
-                    pool.Dispose();
+                    NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    ClosePool(pool);
                 }
 
-                private static void ReturnPool(NativeConcurrentPool<int> pool)
+                private static void ClosePool(NativePool<int> pool)
                 {
                     try
                     {
-                        pool.ReturnMemoryToNativeMemory();
+                        pool.Dispose();
                     }
                     finally
                     {
@@ -2100,7 +1687,7 @@ public sealed class AnalyzerContractTests
             }
             """);
 
-        Assert.DoesNotContain("NAM1009", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+        Assert.Empty(NativeDiagnostics(diagnostics));
     }
 
     [Fact]
@@ -2114,30 +1701,22 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ReturnOuter(pool);
-                    pool.LeaseFromMemory();
-                    ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
-                    values.Dispose();
-                    pool.Dispose();
+                    NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    CloseOuter(pool);
 
-                    NativeConcurrentPool<int> second = new();
-                    ReturnThenMaybeExit(second, condition: true);
-                    second.LeaseFromMemory();
-                    ConcurrentPooled<int> secondValues = second.Rent(1, static writer => writer.Fill(default!));
-                    secondValues.Dispose();
-                    second.Dispose();
+                    NativePool<int> second = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    CloseThenMaybeExit(second, condition: true);
                 }
 
-                private static void ReturnOuter(NativeConcurrentPool<int> pool)
-                    => ReturnInner(pool);
+                private static void CloseOuter(NativePool<int> pool)
+                    => CloseInner(pool);
 
-                private static void ReturnInner(NativeConcurrentPool<int> pool)
-                    => pool.ReturnMemoryToNativeMemory();
+                private static void CloseInner(NativePool<int> pool)
+                    => pool.Dispose();
 
-                private static void ReturnThenMaybeExit(NativeConcurrentPool<int> pool, bool condition)
+                private static void CloseThenMaybeExit(NativePool<int> pool, bool condition)
                 {
-                    pool.ReturnMemoryToNativeMemory();
+                    pool.Dispose();
                     if (condition)
                     {
                         return;
@@ -2146,7 +1725,7 @@ public sealed class AnalyzerContractTests
             }
             """);
 
-        Assert.DoesNotContain("NAM1009", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+        Assert.Empty(NativeDiagnostics(diagnostics));
     }
 
     [Fact]
@@ -2161,27 +1740,26 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(bool condition)
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ReturnMaybe(pool, condition);
-                    ReturnWithCatch(pool);
-                    pool.LeaseFromMemory();
+                    NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    CloseMaybe(pool, condition);
+                    CloseWithCatch(pool);
                 }
 
-                private static void ReturnMaybe(NativeConcurrentPool<int> pool, bool condition)
+                private static void CloseMaybe(NativePool<int> pool, bool condition)
                 {
                     if (condition)
                     {
                         return;
                     }
 
-                    pool.ReturnMemoryToNativeMemory();
+                    pool.Dispose();
                 }
 
-                private static void ReturnWithCatch(NativeConcurrentPool<int> pool)
+                private static void CloseWithCatch(NativePool<int> pool)
                 {
                     try
                     {
-                        pool.ReturnMemoryToNativeMemory();
+                        pool.Dispose();
                     }
                     catch (InvalidOperationException)
                     {
@@ -2190,7 +1768,8 @@ public sealed class AnalyzerContractTests
             }
             """);
 
-        Assert.Contains("NAM1009", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+        Assert.Contains("NAM1001", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+        Assert.Contains("NAM1003", NativeDiagnostics(diagnostics), StringComparer.Ordinal);
     }
 
     [Fact]
@@ -2203,7 +1782,7 @@ public sealed class AnalyzerContractTests
 
             public class Base : IDisposable
             {
-                protected readonly NativeConcurrentPool<int> BasePool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                protected readonly NativePool<int> BasePool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
 
                 public void Dispose() => Dispose(disposing: true);
 
@@ -2218,7 +1797,7 @@ public sealed class AnalyzerContractTests
 
             public sealed class Derived : Base
             {
-                private readonly NativeConcurrentPool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                private readonly NativePool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
 
                 protected override void Dispose(bool disposing)
                 {
@@ -2244,7 +1823,7 @@ public sealed class AnalyzerContractTests
 
             public class Sample : IDisposable
             {
-                private readonly NativeConcurrentPool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                private readonly NativePool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
 
                 public void Dispose()
                 {
@@ -2275,7 +1854,7 @@ public sealed class AnalyzerContractTests
 
             public sealed class Sample : IDisposable
             {
-                private readonly NativeConcurrentPool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                private readonly NativePool<int> _pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
 
                 public void Dispose()
                 {
@@ -2305,24 +1884,24 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(bool first, bool second)
                 {
-                    using NativeConcurrentPool<int> one = new();
-                    using NativeConcurrentPool<int> two = new();
-                    using NativeConcurrentPool<int> three = new();
-                    using NativeConcurrentPool<int> four = new();
-                    using NativeConcurrentPool<int> five = new();
-                    using NativeConcurrentPool<int> six = new();
-                    using ConcurrentPooled<int> values = one.Rent(4, static writer => writer.Fill(default!));
+                    using NativePool<int> one = new();
+                    using NativePool<int> two = new();
+                    using NativePool<int> three = new();
+                    using NativePool<int> four = new();
+                    using NativePool<int> five = new();
+                    using NativePool<int> six = new();
+                    using Pooled<int> values = one.Rent(4, static writer => writer.Fill(default!));
                     if (first)
                     {
-                        values[0] = 1;
+                        values.Access(static view => view[0] = 1);
                     }
                     else if (second)
                     {
-                        values[0] = 2;
+                        values.Access(static view => view[0] = 2);
                     }
                     else
                     {
-                        values[0] = 3;
+                        values.Access(static view => view[0] = 3);
                     }
                 }
             }
@@ -2342,17 +1921,17 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run(bool endLease)
                 {
-                    using NativeConcurrentPool<int> one = new();
-                    using NativeConcurrentPool<int> two = new();
-                    using NativeConcurrentPool<int> three = new();
-                    ConcurrentPooled<int> values = one.Rent(4, static writer => writer.Fill(default!));
+                    using NativePool<int> one = new();
+                    using NativePool<int> two = new();
+                    using NativePool<int> three = new();
+                    Pooled<int> values = one.Rent(4, static writer => writer.Fill(default!));
                     if (endLease)
                     {
                         values.Dispose();
                         return;
                     }
 
-                    values[0] = 1;
+                    values.Access(static view => view[0] = 1);
                 }
             }
             """);
@@ -2371,14 +1950,14 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
+                    using NativePool<int> pool = new();
                     Fill(pool);
                 }
 
-                private static void Fill(NativeConcurrentPool<int> pool)
+                private static void Fill(NativePool<int> pool)
                 {
-                    using ConcurrentPooled<int> values = pool.Rent(4, static writer => writer.Fill(default!));
-                    values[0] = 1;
+                    using Pooled<int> values = pool.Rent(4, static writer => writer.Fill(default!));
+                    values.Access(static view => view[0] = 1);
                 }
             }
             """);
@@ -2396,32 +1975,32 @@ public sealed class AnalyzerContractTests
 
             public static class Sample
             {
-                private static NativeConcurrentPool<int>? _retained;
+                private static NativePool<int>? _retained;
 
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> first = new();
-                    using NativeConcurrentPool<int> second = new();
-                    using NativeConcurrentPool<int> third = new();
+                    using NativePool<int> first = new();
+                    using NativePool<int> second = new();
+                    using NativePool<int> third = new();
                     Retain(first);
                     Alias(second);
                     Capture(third);
                 }
 
-                private static void Retain(NativeConcurrentPool<int> pool)
+                private static void Retain(NativePool<int> pool)
                 {
                     _retained = pool;
                 }
 
-                private static void Alias(NativeConcurrentPool<int> pool)
+                private static void Alias(NativePool<int> pool)
                 {
-                    NativeConcurrentPool<int> alias = pool;
+                    NativePool<int> alias = pool;
                     _ = alias;
                 }
 
-                private static void Capture(NativeConcurrentPool<int> pool)
+                private static void Capture(NativePool<int> pool)
                 {
-                    Action callback = () => pool.LeaseFromMemory();
+                    Action callback = () => _ = pool.TrimRetainedMemory();
                     _ = callback;
                 }
             }
@@ -2441,14 +2020,14 @@ public sealed class AnalyzerContractTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
-                    using NativeConcurrentArena arena = new();
+                    using NativePool<int> pool = new();
+                    using NativeArena arena = new();
                     _ = PeekPool(pool);
                     _ = PeekArena(arena);
                 }
-                private static NativeOwnerDiagnosticSnapshot PeekPool(NativeConcurrentPool<int> pool)
+                private static NativeOwnerDiagnosticSnapshot PeekPool(NativePool<int> pool)
                     => pool.CaptureDiagnosticSnapshot();
-                private static NativeOwnerDiagnosticSnapshot PeekArena(NativeConcurrentArena arena)
+                private static NativeOwnerDiagnosticSnapshot PeekArena(NativeArena arena)
                     => arena.CaptureDiagnosticSnapshot();
             }
             """);
@@ -2464,13 +2043,13 @@ public sealed class AnalyzerContractTests
             using Supprocom.NativeAllocationManagement;
             public static class Sample
             {
-                private static NativeConcurrentPool<int>? _saved;
+                private static NativePool<int>? _saved;
                 public static void Run()
                 {
-                    using NativeConcurrentPool<int> pool = new();
+                    using NativePool<int> pool = new();
                     _ = CaptureDiagnosticSnapshot(pool);
                 }
-                private static NativeOwnerDiagnosticSnapshot CaptureDiagnosticSnapshot(NativeConcurrentPool<int> pool)
+                private static NativeOwnerDiagnosticSnapshot CaptureDiagnosticSnapshot(NativePool<int> pool)
                 {
                     _saved = pool;
                     return pool.CaptureDiagnosticSnapshot();
@@ -2500,11 +2079,10 @@ public sealed class AnalyzerContractTests
         List<MetadataReference> references =
         [
             ..GetTrustedPlatformReferences(),
-            MetadataReference.CreateFromFile(typeof(NativeConcurrentPool<int>).Assembly.Location)
+            MetadataReference.CreateFromFile(typeof(NativePool<int>).Assembly.Location)
         ];
         if (librarySource is not null)
         {
-            // A second compilation as a reference assembly (no private members requested), so the analyzer sees metadata types as a consumer's build does.
             using MemoryStream image = new();
             EmitResult emitted = CSharpCompilation.Create(
                 "NativeAllocationAnalyzerLibrary",
@@ -2540,7 +2118,6 @@ public sealed class AnalyzerContractTests
             ImmutableArray.Create<DiagnosticAnalyzer>(
                 new NativeAllocationAnalyzer(),
                 new NativeBuilderWriteAnalyzer(),
-                new NativeLeaseStateAnalyzer(),
                 new NativeSpanLifetimeAnalyzer(),
                 new NativeObjectUsageAnalyzer()));
         return treatWarningsAsErrors
@@ -2558,7 +2135,7 @@ public sealed class AnalyzerContractTests
         [
             ..GetTrustedPlatformReferences(),
             MetadataReference.CreateFromFile(
-                typeof(NativeConcurrentPool<int>).Assembly.Location)
+                typeof(NativePool<int>).Assembly.Location)
         ];
         CSharpCompilation compilation = CSharpCompilation.Create(
             assemblyName: "NativeAllocationCompilerContract",

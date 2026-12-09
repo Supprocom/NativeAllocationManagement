@@ -289,7 +289,7 @@ internal static class NativeBuilderBenchmark
                 - statisticsBefore.AllocationCount,
             measured.Checksum,
             exactHash,
-            GetInformationalVersion(typeof(NativeConcurrentPool<>).Assembly),
+            GetInformationalVersion(typeof(NativePool<>).Assembly),
             GetInformationalVersion(typeof(NativeBuilderBenchmark).Assembly),
             Environment.GetEnvironmentVariable(
                 "DOTNET_TieredCompilation") ?? "unset",

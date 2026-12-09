@@ -6,50 +6,17 @@ namespace Supprocom.NativeAllocationManagement;
 /// <typeparam name="T">The element type in the new lease.</typeparam>
 public readonly ref struct NativeLeaseWriter<T>
 {
-    private readonly NativeAllocation? _allocation;
     private readonly Span<T> _directValues;
     private readonly int _length;
     private readonly ref int _initializedLength;
-
-    internal NativeLeaseWriter(
-        NativeAllocation allocation,
-        ref int initializedLength)
-    {
-        // Fields are assigned in statements only; see NativeLeaseView.
-        _allocation = allocation;
-        _initializedLength = ref initializedLength;
-        if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            _directValues = allocation.AsSpan<T>();
-        }
-
-        _length = allocation.Length;
-    }
-
-    // A thread-cached lease of values without references: its span is known.
-    internal NativeLeaseWriter(
-        NativeAllocation allocation,
-        Span<T> directValues,
-        ref int initializedLength)
-    {
-        _allocation = allocation;
-        _initializedLength = ref initializedLength;
-        _directValues = directValues;
-        _length = directValues.Length;
-    }
 
     internal unsafe NativeLeaseWriter(
         IntPtr pointer,
         int length,
         ref int initializedLength)
     {
-        _allocation = null;
         _initializedLength = ref initializedLength;
-        if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            _directValues = new Span<T>((void*)pointer, length);
-        }
-
+        _directValues = new Span<T>((void*)pointer, length);
         _length = length;
     }
 
@@ -78,15 +45,7 @@ public readonly ref struct NativeLeaseWriter<T>
                 "The native lease initializer wrote more elements than the lease contains.");
         }
 
-        if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            _directValues[index] = value;
-        }
-        else
-        {
-            _allocation!.SetInitialValue(index, value);
-        }
-
+        _directValues[index] = value;
         _initializedLength = index + 1;
     }
 
@@ -101,9 +60,7 @@ public readonly ref struct NativeLeaseWriter<T>
                 "The native lease initializer cannot read an element before it writes that element.");
         }
 
-        return !RuntimeHelpers.IsReferenceOrContainsReferences<T>()
-            ? _directValues[index]
-            : _allocation!.GetValue<T>(index);
+        return _directValues[index];
     }
 
     /// <summary>Writes the next element or replaces an element that is already initialized.</summary>
@@ -118,19 +75,7 @@ public readonly ref struct NativeLeaseWriter<T>
                 "The native lease initializer must write elements in order before it replaces them.");
         }
 
-        if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            _directValues[index] = value;
-        }
-        else if (index == initializedLength)
-        {
-            _allocation!.SetInitialValue(index, value);
-        }
-        else
-        {
-            _allocation!.SetValue(index, value);
-        }
-
+        _directValues[index] = value;
         if (index == initializedLength)
         {
             _initializedLength = index + 1;
@@ -149,21 +94,9 @@ public readonly ref struct NativeLeaseWriter<T>
                 nameof(source));
         }
 
-        if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            Span<T> copyTarget = _directValues[start..];
-            NativeMemoryAccounting.CopyRange(source, copyTarget);
-            _initializedLength = start + source.Length;
-            return;
-        }
-
-        for (int index = 0; index < source.Length; index++)
-        {
-            _allocation!.SetInitialValue(
-                start + index,
-                source[index]);
-            _initializedLength = start + index + 1;
-        }
+        Span<T> copyTarget = _directValues[start..];
+        NativeMemoryAccounting.CopyRange(source, copyTarget);
+        _initializedLength = start + source.Length;
     }
 
     /// <summary>Writes one value to all remaining elements.</summary>
@@ -171,18 +104,8 @@ public readonly ref struct NativeLeaseWriter<T>
     public void Fill(T value)
     {
         int start = _initializedLength;
-        if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            _directValues[start..].Fill(value);
-            _initializedLength = Length;
-            return;
-        }
-
-        for (int index = start; index < Length; index++)
-        {
-            _allocation!.SetInitialValue(index, value);
-            _initializedLength = index + 1;
-        }
+        _directValues[start..].Fill(value);
+        _initializedLength = Length;
     }
 
     /// <summary>Fills a range without creating a gap in the initialized prefix.</summary>
@@ -206,25 +129,9 @@ public readonly ref struct NativeLeaseWriter<T>
         }
 
         int end = start + length;
-        if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            _directValues.Slice(start, length).Fill(value);
-            _initializedLength = Math.Max(
-                initializedLength,
-                end);
-            return;
-        }
-
-        for (int index = start; index < end; index++)
-        {
-            if (index < initializedLength)
-            {
-                _allocation!.SetValue(index, value);
-                continue;
-            }
-
-            _allocation!.SetInitialValue(index, value);
-            _initializedLength = index + 1;
-        }
+        _directValues.Slice(start, length).Fill(value);
+        _initializedLength = Math.Max(
+            initializedLength,
+            end);
     }
 }

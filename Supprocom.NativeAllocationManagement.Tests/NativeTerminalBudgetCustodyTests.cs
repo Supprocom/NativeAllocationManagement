@@ -13,28 +13,16 @@ public sealed class NativeTerminalBudgetCustodyTests
     [InlineData(2, 128)]
     [InlineData(3, 0)]
     [InlineData(3, 128)]
-    [InlineData(4, 0)]
-    [InlineData(4, 128)]
-    [InlineData(5, 0)]
-    [InlineData(5, 128)]
-    [InlineData(6, 0)]
-    [InlineData(6, 128)]
-    [InlineData(7, 0)]
-    [InlineData(7, 128)]
     [InlineData(8, 0)]
     [InlineData(8, 128)]
     [InlineData(9, 0)]
     [InlineData(9, 128)]
-    [InlineData(10, 0)]
-    [InlineData(10, 128)]
-    [InlineData(11, 0)]
-    [InlineData(11, 128)]
     public void ClosedClassOwnersDoNotKeepReturnedDomainsOrTraceBuffers(int model, int traceCapacity)
     {
         using IDisposable owner = CreateClosedClass(model, traceCapacity,
             out WeakReference<NativeMemoryBudget> budget, out NativeMemoryBudgetStatistics terminal);
         AssertReturned(terminal);
-        Assert.Equal(model switch { 8 => 8, 9 => 2, 1 or 3 or 5 or 7 => 1, _ => 0 }, terminal.AllocationCount);
+        Assert.Equal(model switch { 8 => 8, 9 => 2, 1 or 3 => 1, _ => 0 }, terminal.AllocationCount);
         Assert.Equal(traceCapacity, terminal.TraceCapacity);
         if (traceCapacity == 0) Assert.Equal(0, terminal.TraceCount);
         Collect();
@@ -64,8 +52,6 @@ public sealed class NativeTerminalBudgetCustodyTests
     [Theory]
     [InlineData(0)]
     [InlineData(2)]
-    [InlineData(4)]
-    [InlineData(6)]
     public void EmptyActiveOwnersKeepTheirDomainForFutureGrowth(int model)
     {
         using IDisposable owner = CreateClassWithOnlyWeakDomain(model, NativeMemoryReturn.Free,
@@ -129,43 +115,20 @@ public sealed class NativeTerminalBudgetCustodyTests
         Assert.False(owner.TryGetTarget(out _));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ReleasedGenerationAndStaleSegmentDoNotKeepTheirDomain(bool detach)
-    {
-        NativeGenerationOwner owner = CreateReleasedGeneration(detach,
-            out NativeSegment staleSegment, out WeakReference<NativeMemoryBudget> budget,
-            out NativeMemoryBudgetStatistics terminal);
-        AssertReturned(terminal);
-        Assert.Equal(1, terminal.AllocationCount);
-        Assert.Equal(detach ? 5 : 4, terminal.TraceCount);
-        Collect();
-        Assert.False(IsAlive(budget));
-        Assert.Equal(IntPtr.Zero, staleSegment.Pointer);
-        owner.ReleaseToNative();
-        staleSegment.FreeNow();
-        GC.KeepAlive(owner);
-        GC.KeepAlive(staleSegment);
-    }
-
     [Fact]
-    public void PendingUniqueReturnKeepsItsTraceDomainAndRefusesAllocatorClosure()
+    public void PendingUniqueReturnKeepsItsTraceDomainUntilUniqueDispose()
     {
-        NativeTransfer<int> transfer = CreatePendingLateReturn(out NativeConcurrentPool<int> owner,
-            out WeakReference<NativeMemoryBudget> budget);
+        NativeTransfer<int> transfer = CreatePendingLateReturn(out WeakReference<NativeMemoryBudget> budget);
         NativeTransfer<int> stale = transfer;
         try
         {
             Collect();
             Assert.True(IsAlive(budget));
-            Assert.Throws<NativeAllocationInUseException>(owner.Dispose);
             Assert.True(Observe(budget).CommittedBytes > 0);
         }
         finally
         {
             _ = ReturnUniqueAndObserve(transfer, budget);
-            owner.Dispose();
             AssertReturned(Observe(budget));
         }
         Collect();
@@ -174,39 +137,6 @@ public sealed class NativeTerminalBudgetCustodyTests
         Assert.Equal(0, stale.CaptureSnapshot().OwnedBackingBytes);
         Assert.False(stale.CaptureSnapshot().HasReturnObligation);
         GC.KeepAlive(stale);
-        GC.KeepAlive(owner);
-    }
-
-    [Fact]
-    public async Task DetachAndReleasePreserveEveryCommittedTraceWithoutNewSynchronization()
-    {
-        for (int iteration = 0; iteration < 32; iteration++)
-        {
-            NativeMemoryTestHooks.Reset();
-            NativeMemoryBudget budget = new(64, 16);
-            NativeGenerationOwner owner = CreateGeneration(budget, out NativeSegment segment);
-            using ManualResetEventSlim start = new(false);
-            Task detach = Task.Run(() => { start.Wait(); owner.Detach(); });
-            Task release = Task.Run(() => { start.Wait(); owner.ReleaseToNative(); });
-            try
-            {
-                start.Set();
-                await Task.WhenAll(detach, release);
-                AssertReturned(budget.CaptureStatistics());
-                Assert.Equal(1, budget.CaptureStatistics().AllocationCount);
-                Assert.Equal(1, CountTrace(budget, NativeMemoryTraceKind.GenerationReleased));
-                Assert.Equal(NativeMemoryDiagnostics.Snapshot().DetachedGenerationCount,
-                    CountTrace(budget, NativeMemoryTraceKind.GenerationDetached));
-                Assert.Equal(IntPtr.Zero, segment.Pointer);
-                Assert.Equal(0, NativeMemoryDiagnostics.Snapshot().OutstandingNativeBytes);
-            }
-            finally
-            {
-                owner.ReleaseToNative();
-                segment.FreeNow();
-                NativeMemoryTestHooks.Reset();
-            }
-        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -226,12 +156,8 @@ public sealed class NativeTerminalBudgetCustodyTests
     {
         0 or 1 => new NativePool<int>(budget, model == 0 ? 0 : 4, 0, policy),
         2 or 3 => new NativeArena(budget, model == 2 ? 0U : 64U, policy),
-        4 or 5 => new NativeConcurrentPool<int>(budget, model == 4 ? 0 : 4, 0, policy, false),
-        6 or 7 => new NativeConcurrentArena(budget, model == 6 ? 0U : 64U, policy, false),
         8 => new NativePreparedPool<int>(new NativePoolPreparation(16, 4, 2), budget),
         9 => new NativeArena(new NativeArenaPreparation(64, 64), budget),
-        10 => new NativeConcurrentPool<int>(budget, 0, 0, policy, true),
-        11 => new NativeConcurrentArena(budget, 0, policy, true),
         _ => throw new ArgumentOutOfRangeException(nameof(model))
     };
 
@@ -240,8 +166,6 @@ public sealed class NativeTerminalBudgetCustodyTests
         NativePool<int> pool => pool.CaptureDiagnosticSnapshot(),
         NativePreparedPool<int> pool => pool.CaptureDiagnosticSnapshot(),
         NativeArena arena => arena.CaptureDiagnosticSnapshot(),
-        NativeConcurrentPool<int> pool => pool.CaptureDiagnosticSnapshot(),
-        NativeConcurrentArena arena => arena.CaptureDiagnosticSnapshot(),
         _ => throw new ArgumentException("Unknown owner model.", nameof(owner))
     };
 
@@ -282,13 +206,6 @@ public sealed class NativeTerminalBudgetCustodyTests
             case NativeArena arena:
                 Assert.Equal(42, arena.Scratch<int>(1, static writer => writer.Write(42)).Read(static view => view[0]));
                 break;
-            case NativeConcurrentPool<int> pool:
-                using (ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Write(42)))
-                    Assert.Equal(42, lease.Read(static view => view[0]));
-                break;
-            case NativeConcurrentArena arena:
-                Assert.Equal(42, arena.Scratch<int>(1, static writer => writer.Write(42)).Read(static view => view[0]));
-                break;
             default:
                 throw new ArgumentException("Unknown owner model.", nameof(owner));
         }
@@ -324,42 +241,13 @@ public sealed class NativeTerminalBudgetCustodyTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeGenerationOwner CreateReleasedGeneration(bool detach, out NativeSegment segment,
-        out WeakReference<NativeMemoryBudget> observed, out NativeMemoryBudgetStatistics terminal)
-    {
-        NativeMemoryBudget budget = new(64, 16);
-        observed = new(budget);
-        NativeGenerationOwner owner = CreateGeneration(budget, out segment);
-        try
-        {
-            if (detach) owner.Detach();
-            Assert.Equal(64, budget.CaptureStatistics().CommittedBytes);
-        }
-        finally { owner.ReleaseToNative(); }
-        terminal = budget.CaptureStatistics();
-        Assert.Equal(1, CountTrace(budget, NativeMemoryTraceKind.GenerationReleased));
-        Assert.Equal(detach ? 1 : 0, CountTrace(budget, NativeMemoryTraceKind.GenerationDetached));
-        GC.KeepAlive(budget);
-        return owner;
-    }
-
-    private static NativeGenerationOwner CreateGeneration(NativeMemoryBudget budget, out NativeSegment segment)
-    {
-        NativeGenerationOwner owner = new(7, budget, 42);
-        segment = NativeSegment.Allocate(64, "TerminalCustodyTest", 7, "prepare", NativeOwnerLifecycle.Active, false, budget);
-        try { owner.AddSegment(segment); }
-        catch { segment.FreeNow(); owner.ReleaseToNative(); throw; }
-        return owner;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeTransfer<int> CreatePendingLateReturn(out NativeConcurrentPool<int> owner,
-        out WeakReference<NativeMemoryBudget> observed)
+    private static NativeTransfer<int> CreatePendingLateReturn(out WeakReference<NativeMemoryBudget> observed)
     {
         NativeMemoryBudget budget = new(64, 128);
         observed = new(budget);
-        owner = new(budget, 4, 0, NativeMemoryReturn.Free, false);
-        NativeTransfer<int> transfer = owner.RentTransferable(1, static writer => writer.Write(42));
+        using NativeBuilder<int> builder = new(budget, 4);
+        builder.Append(42);
+        NativeTransfer<int> transfer = builder.Complete();
         Assert.Equal(42, transfer.Read(static view => view[0]));
         return transfer;
     }

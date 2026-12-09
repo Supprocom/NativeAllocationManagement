@@ -39,17 +39,11 @@ internal static class NativeRegionPhaseBenchmark
         RegionPhaseEvidence[] phases =
         [
             MeasureNewConstruction(),
-            MeasureLegacyConstruction(),
             MeasureNewLeasePhase(),
-            MeasureLegacyLeasePhase(),
             MeasureNewInitializationPhase(),
-            MeasureLegacyInitializationPhase(),
             MeasureNewAccessPhase(),
-            MeasureLegacyAccessPhase(),
             MeasureNewGrowthPhase(),
-            MeasureLegacyGrowthPhase(),
-            MeasureNewDisposal(),
-            MeasureLegacyDisposal()
+            MeasureNewDisposal()
         ];
 
         RegionPhaseEvidence[] combined =
@@ -59,11 +53,6 @@ internal static class NativeRegionPhaseBenchmark
                 "NativeRegion",
                 CombinedIterations,
                 RunNewCombined),
-            Measure(
-                "combined",
-                "general Region kernel",
-                CombinedIterations,
-                RunLegacyCombined),
             Measure(
                 "combined",
                 "ArrayPool<T>.Shared",
@@ -133,39 +122,6 @@ internal static class NativeRegionPhaseBenchmark
             kernels.Length);
     }
 
-    private static RegionPhaseEvidence MeasureLegacyConstruction()
-    {
-        NativeOwnerKernel[] kernels =
-            new NativeOwnerKernel[ConstructionIterations];
-        Collect();
-        int[] collectionsBefore = CollectionCounts();
-        long allocatedBefore =
-            GC.GetAllocatedBytesForCurrentThread();
-        long start = Stopwatch.GetTimestamp();
-        foreach (ref NativeOwnerKernel kernel in kernels.AsSpan())
-        {
-            kernel = CreateLegacyKernel(64);
-        }
-
-        long elapsed = Stopwatch.GetTimestamp() - start;
-        long allocated = GC.GetAllocatedBytesForCurrentThread()
-            - allocatedBefore;
-        int[] collections = CollectionDeltas(collectionsBefore);
-        foreach (NativeOwnerKernel kernel in kernels)
-        {
-            kernel.Dispose();
-        }
-
-        return Evidence(
-            "construction",
-            "general Region kernel",
-            ConstructionIterations,
-            elapsed,
-            allocated,
-            collections,
-            kernels.Length);
-    }
-
     private static RegionPhaseEvidence MeasureNewLeasePhase()
     {
         NativeRegionKernel kernel = new(
@@ -185,39 +141,6 @@ internal static class NativeRegionPhaseBenchmark
                         index++)
                     {
                         _ = kernel.LeaseInitialized(
-                            4,
-                            FillIntegers);
-                        checksum++;
-                    }
-
-                    return checksum;
-                });
-        }
-        finally
-        {
-            kernel.Dispose();
-        }
-    }
-
-    private static RegionPhaseEvidence MeasureLegacyLeasePhase()
-    {
-        NativeOwnerKernel kernel = CreateLegacyKernel(
-            checked((nuint)LeaseIterations * 16u));
-        try
-        {
-            return Measure(
-                "warm lease",
-                "general Region kernel",
-                LeaseIterations,
-                () =>
-                {
-                    long checksum = 0;
-                    for (int index = 0;
-                        index < LeaseIterations;
-                        index++)
-                    {
-                        _ = LeaseLegacy(
-                            kernel,
                             4,
                             FillIntegers);
                         checksum++;
@@ -266,52 +189,6 @@ internal static class NativeRegionPhaseBenchmark
         return evidence;
     }
 
-    private static RegionPhaseEvidence MeasureLegacyInitializationPhase()
-    {
-        NativeOwnerKernel kernel = CreateLegacyKernel(1_024);
-        try
-        {
-            NativeRegionAllocation allocation =
-                LeaseLegacy(kernel, 64, FillIntegers);
-            return Measure(
-                "initialization",
-                "general Region kernel",
-                InitializationIterations,
-                () =>
-                {
-                    for (int index = 0;
-                        index < InitializationIterations;
-                        index++)
-                    {
-                        NativeOperationToken token =
-                            kernel.EnterOperation(
-                                allocation.GenerationState,
-                                allocation.AllocationState,
-                                allocation.Generation,
-                                allocation.AllocationId,
-                                "phase initialization");
-                        try
-                        {
-                            token.GetView<int>().Fill(7);
-                        }
-                        finally
-                        {
-                            token.Dispose();
-                        }
-                    }
-
-                    return ReadLegacy<int>(
-                        allocation,
-                        kernel,
-                        0);
-                });
-        }
-        finally
-        {
-            kernel.Dispose();
-        }
-    }
-
     private static RegionPhaseEvidence MeasureNewAccessPhase()
     {
         NativeRegionKernel kernel = new(
@@ -339,45 +216,6 @@ internal static class NativeRegionPhaseBenchmark
             checksum);
         kernel.Dispose();
         return evidence;
-    }
-
-    private static RegionPhaseEvidence MeasureLegacyAccessPhase()
-    {
-        NativeOwnerKernel kernel = CreateLegacyKernel(64);
-        try
-        {
-            NativeRegionAllocation allocation =
-                LeaseLegacy(kernel, 1, FillIntegers);
-            return Measure(
-                "bounded access",
-                "general Region kernel",
-                AccessIterations,
-                () =>
-                {
-                    long checksum = 0;
-                    for (int index = 0;
-                        index < AccessIterations;
-                        index++)
-                    {
-                        _ = kernel.ValidateHandle(
-                            allocation.GenerationState,
-                            allocation.AllocationState,
-                            allocation.Generation,
-                            allocation.AllocationId,
-                            "phase get_Item");
-                        checksum += ReadLegacy<int>(
-                            allocation,
-                            kernel,
-                            0);
-                    }
-
-                    return checksum;
-                });
-        }
-        finally
-        {
-            kernel.Dispose();
-        }
     }
 
     private static RegionPhaseEvidence MeasureNewGrowthPhase()
@@ -420,45 +258,6 @@ internal static class NativeRegionPhaseBenchmark
         }
     }
 
-    private static RegionPhaseEvidence MeasureLegacyGrowthPhase()
-    {
-        NativeOwnerKernel[] kernels =
-            new NativeOwnerKernel[GrowthIterations];
-        foreach (ref NativeOwnerKernel kernel in kernels.AsSpan())
-        {
-            kernel = CreateLegacyKernel(1);
-        }
-
-        try
-        {
-            return Measure(
-                "segment growth",
-                "general Region kernel",
-                GrowthIterations,
-                () =>
-                {
-                    long checksum = 0;
-                    foreach (NativeOwnerKernel kernel in kernels)
-                    {
-                        _ = LeaseLegacy(
-                            kernel,
-                            1_024,
-                            FillGrowth);
-                        checksum++;
-                    }
-
-                    return checksum;
-                });
-        }
-        finally
-        {
-            foreach (NativeOwnerKernel kernel in kernels)
-            {
-                kernel.Dispose();
-            }
-        }
-    }
-
     private static RegionPhaseEvidence MeasureNewDisposal()
     {
         NativeRegionKernel[] kernels =
@@ -476,29 +275,6 @@ internal static class NativeRegionPhaseBenchmark
             () =>
             {
                 foreach (NativeRegionKernel kernel in kernels)
-                {
-                    kernel.Dispose();
-                }
-
-                return kernels.Length;
-            });
-    }
-
-    private static RegionPhaseEvidence MeasureLegacyDisposal()
-    {
-        NativeOwnerKernel[] kernels =
-            new NativeOwnerKernel[DisposalIterations];
-        foreach (ref NativeOwnerKernel kernel in kernels.AsSpan())
-        {
-            kernel = CreateLegacyKernel(64);
-        }
-
-        return MeasurePreparedDisposal(
-            "general Region kernel",
-            kernels.Length,
-            () =>
-            {
-                foreach (NativeOwnerKernel kernel in kernels)
                 {
                     kernel.Dispose();
                 }
@@ -569,28 +345,6 @@ internal static class NativeRegionPhaseBenchmark
         return checksum;
     }
 
-    private static long RunLegacyLeases()
-    {
-        NativeOwnerKernel kernel = CreateLegacyKernel(
-            checked((nuint)LeaseIterations * 16u));
-        long checksum = 0;
-        try
-        {
-            for (int index = 0; index < LeaseIterations; index++)
-            {
-                NativeRegionAllocation allocation =
-                    LeaseLegacy(kernel, 4, FillIntegers);
-                checksum += ReadLegacy<int>(allocation, kernel, 0);
-            }
-
-            return checksum;
-        }
-        finally
-        {
-            kernel.Dispose();
-        }
-    }
-
     private static long RunNewCombined()
     {
         using NativeRegion region = new(
@@ -614,49 +368,6 @@ internal static class NativeRegionPhaseBenchmark
         }
 
         return checksum;
-    }
-
-    private static long RunLegacyCombined()
-    {
-        NativeOwnerKernel kernel = CreateLegacyKernel(
-            checked(
-                (nuint)CombinedIterations
-                * CombinedReservationBytes));
-        long checksum = 0;
-        try
-        {
-            for (int index = 0;
-                index < CombinedIterations;
-                index++)
-            {
-                checksum += ReadLegacy<byte>(
-                    LeaseLegacy(kernel, 32, FillBytes),
-                    kernel,
-                    0);
-                checksum += ReadLegacy<int>(
-                    LeaseLegacy(kernel, 16, FillIntegers),
-                    kernel,
-                    0);
-                checksum += ReadLegacy<long>(
-                    LeaseLegacy(kernel, 8, FillLongs),
-                    kernel,
-                    0);
-                checksum += (long)ReadLegacy<double>(
-                    LeaseLegacy(kernel, 8, FillDoubles),
-                    kernel,
-                    0);
-                checksum += ReadLegacy<PhaseCell>(
-                    LeaseLegacy(kernel, 4, FillCells),
-                    kernel,
-                    0).Wide;
-            }
-
-            return checksum;
-        }
-        finally
-        {
-            kernel.Dispose();
-        }
     }
 
     private static long RunArrayPoolCombined()
@@ -739,56 +450,20 @@ internal static class NativeRegionPhaseBenchmark
         int length)
         where T : unmanaged
     {
-        int alignment = checked((int)NativeTypeLayout.Alignment<T>());
+        int size = Unsafe.SizeOf<T>();
+        int limit = Math.Min(size, IntPtr.Size);
+        int alignment = 1;
+        while (alignment <= limit / 2)
+        {
+            alignment *= 2;
+        }
+
         int aligned = checked(
             (cursor + alignment - 1) & -alignment);
-        int byteLength = checked(length * Unsafe.SizeOf<T>());
+        int byteLength = checked(length * size);
         cursor = checked(aligned + byteLength);
         return MemoryMarshal.Cast<byte, T>(
             storage.AsSpan(aligned, byteLength));
-    }
-
-    private static NativeOwnerKernel CreateLegacyKernel(
-        nuint preAllocateBytes) =>
-        NativeOwnerKernel.CreateRegion(
-            preAllocateBytes,
-            "general Region kernel",
-            NativeMemoryReturn.Free,
-            containsReferences: false,
-            doNotLeaseOnDeclaration: false);
-
-    private static NativeRegionAllocation LeaseLegacy<T>(
-        NativeOwnerKernel kernel,
-        int length,
-        NativeLeaseInitializer<T> initializer)
-        where T : unmanaged =>
-        kernel.LeaseBumpInitialized(
-            length,
-            Unsafe.SizeOf<T>(),
-            NativeTypeLayout.Alignment<T>(),
-            scoped: false,
-            containsReferences: false,
-            initializer);
-
-    private static T ReadLegacy<T>(
-        NativeRegionAllocation allocation,
-        NativeOwnerKernel kernel,
-        int index)
-    {
-        NativeOperationToken token = kernel.EnterOperation(
-            allocation.GenerationState,
-            allocation.AllocationState,
-            allocation.Generation,
-            allocation.AllocationId,
-            "phase read");
-        try
-        {
-            return token.GetValue<T>(index);
-        }
-        finally
-        {
-            token.Dispose();
-        }
     }
 
     private static long ReadFirstRepeatedly(
@@ -846,9 +521,7 @@ internal static class NativeRegionPhaseBenchmark
     private static void Warm()
     {
         _ = RunNewLeases();
-        _ = RunLegacyLeases();
         _ = RunNewCombined();
-        _ = RunLegacyCombined();
         _ = RunArrayPoolCombined();
         _ = RunManagedMonotonicCombined();
     }
