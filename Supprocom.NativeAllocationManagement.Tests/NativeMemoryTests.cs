@@ -269,25 +269,6 @@ public sealed class NativeMemoryTests
     }
 
     [Fact]
-    public void PooledTransferMemoryRoundTripsAndDefersTheFree()
-    {
-        using NativeConcurrentPool<byte> pool = new();
-        NativeTransfer<byte> transfer = pool.RentTransferable(32, (byte)3);
-        Memory<byte> memory = transfer.AsMemory();
-        Assert.Equal(3, memory.Span[31]);
-        MemoryHandle handle = memory.Pin();
-        transfer.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => memory.Span.Length);
-        unsafe
-        {
-            Assert.Equal(3, ((byte*)handle.Pointer)[5]);
-        }
-
-        handle.Dispose();
-        Assert.Equal(1, transfer.CaptureSnapshot().PayloadReturnCount);
-    }
-
-    [Fact]
     public void SharedMemoryReadsAndThrowsAfterDispose()
     {
         NativeTransfer<byte>? source = NativeTransfer<byte>.Create(new byte[] { 9, 8, 7, 6 });

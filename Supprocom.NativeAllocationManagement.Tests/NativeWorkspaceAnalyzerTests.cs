@@ -117,7 +117,7 @@ public sealed class NativeWorkspaceAnalyzerTests
 
             public static class Sample
             {
-                public static int Run(NativeConcurrentPool<int> pool)
+                public static int Run()
                 {
                     using NativeWorkspace<int> workspace =
                         new NativeWorkspace<int>(preLease: 16);
@@ -141,7 +141,7 @@ public sealed class NativeWorkspaceAnalyzerTests
 
             public static class Sample
             {
-                public static int Run(NativeConcurrentPool<int> pool)
+                public static int Run()
                 {
                     using NativeWorkspace<int> workspace =
                         new NativeWorkspace<int>(preLease: 16);
@@ -187,7 +187,7 @@ public sealed class NativeWorkspaceAnalyzerTests
             {
                 private static Action? retained;
 
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     using NativeWorkspace<int> workspace =
                         new NativeWorkspace<int>(preLease: 16);
@@ -223,7 +223,6 @@ public sealed class NativeWorkspaceAnalyzerTests
             public static class Sample
             {
                 public static void Run(
-                    NativeConcurrentPool<int> pool,
                     bool stop)
                 {
                     NativeWorkspace<int> workspace =
@@ -260,7 +259,7 @@ public sealed class NativeWorkspaceAnalyzerTests
 
             public static class Sample
             {
-                public static int Run(NativeConcurrentPool<int> pool)
+                public static int Run()
                 {
                     using NativeWorkspace<int> workspace =
                         new NativeWorkspace<int>(preLease: 8);
@@ -296,10 +295,6 @@ public sealed class NativeWorkspaceAnalyzerTests
                     CancellationToken token,
                     bool condition)
                 {
-                    using NativeConcurrentPool<float> pool = new(
-                        preLease: 51_200,
-                        returnMemoryOnDispose:
-                            NativeMemoryReturn.Free);
                     using NativeWorkspace<float> workspace =
                         new NativeWorkspace<float>(preLease: 51_200);
                     int lastValue = 0;
@@ -382,7 +377,7 @@ public sealed class NativeWorkspaceAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeWorkspace<int> workspace =
                         new NativeWorkspace<int>(preLease: 8);
@@ -405,7 +400,6 @@ public sealed class NativeWorkspaceAnalyzerTests
             public static class Sample
             {
                 public static void Run(
-                    NativeConcurrentPool<int> pool,
                     bool dispose)
                 {
                     NativeWorkspace<int> workspace =
@@ -430,7 +424,7 @@ public sealed class NativeWorkspaceAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeWorkspace<int> workspace =
                         new NativeWorkspace<int>(preLease: 8);
@@ -456,13 +450,12 @@ public sealed class NativeWorkspaceAnalyzerTests
 
             public static class Sample
             {
-                public static NativeWorkspace<int> Return(
-                    NativeConcurrentPool<int> pool)
+                public static NativeWorkspace<int> Return()
                 {
                     return new NativeWorkspace<int>(preLease: 8);
                 }
 
-                public static void Discard(NativeConcurrentPool<int> pool)
+                public static void Discard()
                 {
                     _ = new NativeWorkspace<int>(preLease: 8);
                     Drop(new NativeWorkspace<int>(preLease: 8));
@@ -539,7 +532,7 @@ public sealed class NativeWorkspaceAnalyzerTests
 
             public static class Sample
             {
-                public static void Run(NativeConcurrentPool<int> pool)
+                public static void Run()
                 {
                     NativeWorkspace<int> workspace =
                         new NativeWorkspace<int>(preLease: 8);
@@ -567,15 +560,14 @@ public sealed class NativeWorkspaceAnalyzerTests
 
             public static class Sample
             {
-                public static NativeWorkspace<int> Return(
-                    NativeConcurrentPool<int> pool)
+                public static NativeWorkspace<int> Return()
                 {
                     NativeWorkspace<int> workspace =
                         new NativeWorkspace<int>(preLease: 8);
                     return workspace;
                 }
 
-                public static void Store(NativeConcurrentPool<int> pool)
+                public static void Store()
                 {
                     NativeWorkspace<int> workspace =
                         new NativeWorkspace<int>(preLease: 8);
@@ -601,7 +593,7 @@ public sealed class NativeWorkspaceAnalyzerTests
 
             public static class Sample
             {
-                public static async Task Run(NativeConcurrentPool<int> pool)
+                public static async Task Run()
                 {
                     NativeWorkspace<int> workspace =
                         new NativeWorkspace<int>(preLease: 8);

@@ -176,8 +176,8 @@ public sealed class NativeCopyAccountingTests
         NativeMemoryTestHooks.Reset();
         try
         {
-            using NativeConcurrentPool<int> pool = new(8, NativeMemoryReturn.Free);
-            using ConcurrentPooled<int> value = pool.Rent(4, static writer => writer.Write(Input.AsSpan()));
+            using NativePool<int> pool = new(8, 0, NativeMemoryReturn.Free);
+            using Pooled<int> value = pool.Rent(4, static writer => writer.Write(Input.AsSpan()));
             Assert.Equal(16, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
             int[] exported = new int[4];
             value.Access(view => view.CopyTo(exported));
@@ -188,9 +188,8 @@ public sealed class NativeCopyAccountingTests
             value.Access(static view => view.CopyFrom(view.AsSpan()));
             value.Access(static view => view.CopyTo(view.AsSpan()));
             Assert.Equal(48, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
-            int processed = value.Process(2, exported, static (view, destination) =>
+            int processed = value.Process(2, exported, static (span, destination) =>
             {
-                Span<int> span = view.AsSpan();
                 span.Fill(42);
                 span.CopyTo(destination);
                 return span[1];
@@ -222,27 +221,4 @@ public sealed class NativeCopyAccountingTests
         }
         finally { NativeMemoryTestHooks.Reset(); }
     }
-
-    [Fact]
-    public void ManagedRootAssignmentDoesNotPretendToCopyUnmanagedPayloadBytes()
-    {
-        NativeMemoryTestHooks.Reset();
-        try
-        {
-            using NativeConcurrentPool<string> pool = new(0, NativeMemoryReturn.Free);
-            using ConcurrentPooled<string> value = pool.Rent(2, static writer =>
-            {
-                writer.Write("first");
-                writer.Write("second");
-            });
-            string[] exported = new string[2];
-            value.Access(view => view.CopyTo(exported));
-            value.Access(view => view.CopyFrom(exported));
-            Assert.Equal("second", value.Read(static view => view[1]));
-            Assert.Equal(0, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
-            Assert.Equal(2, pool.CaptureDiagnosticSnapshot().ReferenceRoots);
-        }
-        finally { NativeMemoryTestHooks.Reset(); }
-    }
-
 }

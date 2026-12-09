@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using Supprocom.NativeAllocationManagement;
 
@@ -11,11 +10,7 @@ public sealed class NativeTransferTests
     [Fact]
     public void MoveInvalidatesTheSourceAndAllOldAliases()
     {
-        using NativeConcurrentPool<int> pool = new(
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-        NativeTransfer<int>? source = pool.RentTransferable(
-            4,
-            static writer => writer.Write([1, 2, 3, 4]));
+        NativeTransfer<int>? source = NativeTransfer<int>.Create([1, 2, 3, 4]);
         NativeTransfer<int> alias = source.Value;
         TransferHolder<int> holder = new();
 
@@ -40,18 +35,13 @@ public sealed class NativeTransferTests
         holder.Destination.Dispose();
         Assert.Throws<ObjectDisposedException>(
             () => holder.Destination.Dispose());
-        Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
     }
 
     [Fact]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures arbitrary callback or worker failures for lifecycle assertions.")]
     public void BoundedChannelTransfersTheLeaseAcrossThreads()
     {
-        using NativeConcurrentPool<uint> pool = new(
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-        NativeTransfer<uint>? source = pool.RentTransferable(
-            4,
-            static writer => writer.Write([3U, 5U, 7U, 11U]));
+        NativeTransfer<uint>? source = NativeTransfer<uint>.Create([3U, 5U, 7U, 11U]);
         Channel<NativeTransfer<uint>> channel =
             Channel.CreateBounded<NativeTransfer<uint>>(1);
         NativeTransfer<uint> outbound =
@@ -99,17 +89,12 @@ public sealed class NativeTransferTests
         Assert.NotEqual(senderThread, receiverThread);
         Assert.Equal(26U, sum);
         Assert.Null(source);
-        Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
     }
 
     [Fact]
     public async Task ConcurrentMovesPublishExactlyOneDestination()
     {
-        using NativeConcurrentPool<int> pool = new(
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-        NativeTransfer<int>? original = pool.RentTransferable(
-            1,
-            static writer => writer.Write(37));
+        NativeTransfer<int>? original = NativeTransfer<int>.Create(1, 37);
         TransferRaceHolder<int> holder = new()
         {
             First = original,
@@ -144,17 +129,12 @@ public sealed class NativeTransferTests
             37,
             destination.Read(static view => view.AsSpan()[0]));
         destination.Dispose();
-        Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
     }
 
     [Fact]
     public async Task MoveDuringAccessConsumesAndReturnsTheSource()
     {
-        using NativeConcurrentPool<int> pool = new(
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-        NativeTransfer<int>? source = pool.RentTransferable(
-            1,
-            static writer => writer.Write(41));
+        NativeTransfer<int>? source = NativeTransfer<int>.Create(1, 41);
         NativeTransfer<int> alias = source.Value;
         using ManualResetEventSlim entered = new(false);
         using ManualResetEventSlim release = new(false);
@@ -177,17 +157,12 @@ public sealed class NativeTransferTests
 
         Assert.Throws<ObjectDisposedException>(
             () => alias.Access(static _ => { }));
-        Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
     }
 
     [Fact]
     public void CallbackExceptionKeepsTheDestinationUsable()
     {
-        using NativeConcurrentPool<int> pool = new(
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-        NativeTransfer<int>? source = pool.RentTransferable(
-            2,
-            static writer => writer.Write([13, 17]));
+        NativeTransfer<int>? source = NativeTransfer<int>.Create([13, 17]);
         NativeTransfer<int> destination =
             NativeTransfer<int>.Move(ref source);
 
@@ -203,46 +178,15 @@ public sealed class NativeTransferTests
     }
 
     [Fact]
-    public void InitializerExceptionReturnsTheUnpublishedLease()
-    {
-        using NativeConcurrentPool<int> pool = new(
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-
-        Assert.Throws<TransferMarkerException>(
-            () => pool.RentTransferable(
-                4,
-                static writer =>
-                {
-                    writer.Write(1);
-                    throw new TransferMarkerException();
-                }));
-
-        Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
-        NativeTransfer<int> next = pool.RentTransferable(
-            4,
-            static writer => writer.Fill(9));
-        Assert.Equal(
-            9,
-            next.Read(static view => view.AsSpan()[3]));
-        next.Dispose();
-    }
-
-    [Fact]
     public async Task CanceledChannelWriteReturnsTheMovedDestination()
     {
-        using NativeConcurrentPool<int> pool = new(
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
         Channel<NativeTransfer<int>> channel =
             Channel.CreateBounded<NativeTransfer<int>>(1);
-        NativeTransfer<int>? firstSource = pool.RentTransferable(
-            1,
-            static writer => writer.Write(1));
+        NativeTransfer<int>? firstSource = NativeTransfer<int>.Create(1, 1);
         NativeTransfer<int> first =
             NativeTransfer<int>.Move(ref firstSource);
         Assert.True(channel.Writer.TryWrite(first));
-        NativeTransfer<int>? secondSource = pool.RentTransferable(
-            1,
-            static writer => writer.Write(2));
+        NativeTransfer<int>? secondSource = NativeTransfer<int>.Create(1, 2);
         NativeTransfer<int> second =
             NativeTransfer<int>.Move(ref secondSource);
         using CancellationTokenSource cancellation = new();
@@ -258,155 +202,13 @@ public sealed class NativeTransferTests
 
         Assert.Null(firstSource);
         Assert.Null(secondSource);
-        Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
-    }
-
-    [Fact]
-    public async Task OwnerShutdownRejectsAnActiveReceiverCallback()
-    {
-        NativeConcurrentPool<int> pool = new(
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-        NativeTransfer<int> transfer = pool.RentTransferable(
-            1,
-            static writer => writer.Write(23));
-        using ManualResetEventSlim entered = new(false);
-        using ManualResetEventSlim release = new(false);
-        Task access = Task.Run(
-            () => transfer.Access(
-                static (view, state) =>
-                {
-                    state.Entered.Set();
-                    state.Release.Wait();
-                    Assert.Equal(23, view.AsSpan()[0]);
-                },
-                (Entered: entered, Release: release)));
-
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
-        Assert.Throws<NativeAllocationInUseException>(
-            () => pool.Dispose());
-        release.Set();
-        await access.ConfigureAwait(true);
-
-        Assert.Throws<NativeAllocationInUseException>(
-            () => pool.Dispose());
-        transfer.Dispose();
-        pool.Dispose();
-        Assert.Throws<ObjectDisposedException>(
-            () => transfer.Access(static _ => { }));
-    }
-
-    [Fact]
-    public void IdleOwnerShutdownIsRefusedWhileTheTransferIsLive()
-    {
-        NativeConcurrentPool<int> pool = new(
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-        NativeTransfer<int> transfer = pool.RentTransferable(
-            1,
-            static writer => writer.Write(29));
-
-        Assert.Throws<NativeAllocationInUseException>(
-            () => pool.Dispose());
-        Assert.Equal(29, transfer.Read(static view => view.AsSpan()[0]));
-        transfer.Dispose();
-        pool.Dispose();
-        Assert.Throws<ObjectDisposedException>(
-            () => transfer.Access(static _ => { }));
-        Assert.Throws<ObjectDisposedException>(
-            () => transfer.Dispose());
-    }
-
-    [Fact]
-    public void OwnerDisposalIsRefusedWhileASourceOrMovedDestinationIsLive()
-    {
-        NativeConcurrentPool<int> pool = new(
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-        NativeTransfer<int>? source = pool.RentTransferable(
-            1,
-            static writer => writer.Write(31));
-        NativeTransfer<int> alias = source.Value;
-
-        Assert.Throws<NativeAllocationInUseException>(
-            () => pool.Dispose());
-        NativeTransfer<int> destination =
-            NativeTransfer<int>.Move(ref source);
-        Assert.Null(source);
-        Assert.Throws<InvalidOperationException>(
-            () => alias.Access(static _ => { }));
-        Assert.Throws<NativeAllocationInUseException>(
-            () => pool.Dispose());
-        destination.Dispose();
-        pool.Dispose();
-    }
-
-    [Fact]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures arbitrary callback or worker failures for lifecycle assertions.")]
-    public async Task OwnerDisposalDuringAMoveIsRefusedAndTheMovePublishesItsDestination()
-    {
-        NativeMemoryTestHooks.Reset();
-        NativeConcurrentPool<int> pool = new(
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-        NativeTransfer<int>? source = pool.RentTransferable(
-            1,
-            static writer => writer.Write(43));
-        NativeTransfer<int> alias = source.Value;
-        using ManualResetEventSlim moveReachedOwner = new(false);
-        using ManualResetEventSlim releaseMove = new(false);
-        NativeMemoryTestHooks.SetBeforeOperationEntry(
-            operation =>
-            {
-                if (!string.Equals(operation, "NativeTransfer.Move", StringComparison.Ordinal))
-                {
-                    return;
-                }
-
-                moveReachedOwner.Set();
-                releaseMove.Wait();
-            });
-        Exception? moveFailure = null;
-        NativeTransfer<int>? destination = null;
-        try
-        {
-            Task move = Task.Run(
-                () =>
-                {
-                    try
-                    {
-                        destination = NativeTransfer<int>.Move(ref source);
-                    }
-                    catch (Exception exception)
-                    {
-                        moveFailure = exception;
-                    }
-                });
-
-            Assert.True(moveReachedOwner.Wait(TimeSpan.FromSeconds(5)));
-            Assert.Throws<NativeAllocationInUseException>(
-                () => pool.Dispose());
-            releaseMove.Set();
-            await move.ConfigureAwait(true);
-            // Before the destination is disposed: the move invalidated the alias, not the pool.
-            Assert.Throws<InvalidOperationException>(
-                () => alias.Access(static _ => { }));
-        }
-        finally
-        {
-            releaseMove.Set();
-            NativeMemoryTestHooks.Reset();
-            destination?.Dispose();
-            pool.Dispose();
-        }
-
-        Assert.Null(moveFailure);
-        Assert.Null(source);
-        Assert.NotNull(destination);
     }
 
     [Fact]
     public void AbandonedReceiverFinalizerReturnsTheLease()
     {
-        using NativeConcurrentPool<int> pool = new(
-            returnMemoryOnDispose: NativeMemoryReturn.Free);
-        WeakReference abandoned = CreateAbandonedReceiver(pool);
+        NativeMemoryBudget budget = new(64);
+        WeakReference abandoned = CreateAbandonedReceiver(budget);
 
         for (int attempt = 0;
             attempt < 10 && abandoned.IsAlive;
@@ -418,7 +220,7 @@ public sealed class NativeTransferTests
         }
 
         Assert.False(abandoned.IsAlive);
-        Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures arbitrary callback or worker failures for lifecycle assertions.")]
@@ -442,12 +244,11 @@ public sealed class NativeTransferTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference CreateAbandonedReceiver(
-        NativeConcurrentPool<int> pool)
+    private static WeakReference CreateAbandonedReceiver(NativeMemoryBudget budget)
     {
-        NativeTransfer<int>? source = pool.RentTransferable(
-            8,
-            static writer => writer.Fill(31));
+        using NativeBuilder<int> builder = new(budget, 8);
+        for (int index = 0; index < 8; index++) builder.Append(31);
+        NativeTransfer<int>? source = builder.Complete();
         NativeTransfer<int> receiver =
             NativeTransfer<int>.Move(ref source);
         return new WeakReference(receiver.ControlForTest()!);
@@ -480,36 +281,6 @@ public sealed class NativeTransferTests
         public TransferMarkerException(string message, Exception innerException)
             : base(message, innerException)
         {
-        }
-    }
-
-    private sealed unsafe class AlignedTestBuffer : SafeBuffer
-    {
-        internal AlignedTestBuffer(nuint byteLength)
-            : base(ownsHandle: true)
-        {
-            void* pointer = NativeMemory.AlignedAlloc(
-                byteLength,
-                NativeSegment.Alignment);
-            if (pointer is null)
-            {
-                // Test SafeBuffer mirrors AlignedAlloc's null-on-failure contract.
-#pragma warning disable CA2201
-                throw new OutOfMemoryException();
-#pragma warning restore CA2201
-            }
-
-            SetHandle((nint)pointer);
-            Initialize(checked((ulong)byteLength));
-        }
-
-        internal int ReleaseCount { get; private set; }
-
-        protected override bool ReleaseHandle()
-        {
-            NativeMemory.AlignedFree((void*)handle);
-            ReleaseCount++;
-            return true;
         }
     }
 }

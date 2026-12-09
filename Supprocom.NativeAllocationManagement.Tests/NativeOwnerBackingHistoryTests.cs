@@ -67,7 +67,7 @@ public sealed class NativeOwnerBackingHistoryTests
     public void ProcessMeasurementResetDoesNotReconstructOrResetOwnerLifetimePeaks()
     {
         NativeMemoryBudget budget = new(512);
-        using NativeConcurrentPool<byte> pool = new(budget, 0, 64, NativeMemoryReturn.Free, false);
+        using NativePool<byte> pool = new(budget, 0, 64, NativeMemoryReturn.Free);
         using NativeRegion region = new(budget, 64, NativeMemoryReturn.Free);
         long regionExtent = region.GetStatistics().RetainedBytes;
         try
@@ -214,7 +214,7 @@ public sealed class NativeOwnerBackingHistoryTests
     {
         NativeMemoryBudget budget = new(512);
         using NativePool<byte> first = new(budget, 0, 64, NativeMemoryReturn.Free);
-        using NativeConcurrentPool<byte> second = new(budget, 0, 128, NativeMemoryReturn.Free, false);
+        using NativePool<byte> second = new(budget, 0, 128, NativeMemoryReturn.Free);
         AssertBacking(first.CaptureDiagnosticSnapshot(), 64, 0, 64);
         AssertBacking(second.CaptureDiagnosticSnapshot(), 128, 0, 128);
         Assert.Equal(192, budget.CaptureStatistics().PeakCommittedBytes);
@@ -224,54 +224,13 @@ public sealed class NativeOwnerBackingHistoryTests
         AssertMatches(second.GetStatistics(), second.CaptureDiagnosticSnapshot());
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void SynchronizedPeakSurvivesTrimAndGenerationChanges(bool arenaKind)
-    {
-        NativeMemoryBudget budget = new(512);
-        NativeOwnerKernel kernel = arenaKind
-            ? NativeOwnerKernel.CreateArena(64, "BackingTest", NativeMemoryReturn.Free, false, budget)
-            : NativeOwnerKernel.CreatePool(0, 64, sizeof(byte), "BackingTest", NativeMemoryReturn.Free, false, false, budget);
-        try
-        {
-            AssertBacking(kernel.GetDiagnosticSnapshot(), 64, 0, 64);
-            AssertMatches(kernel.GetStatistics(), kernel.GetDiagnosticSnapshot());
-            Assert.Equal((nuint)64, kernel.TrimRetainedMemory());
-            AssertBacking(kernel.GetDiagnosticSnapshot(), 0, 0, 64);
-            kernel.ReturnMemoryToNativeMemory();
-            kernel.LeaseFromMemory();
-            AssertBacking(kernel.GetDiagnosticSnapshot(), 64, 0, 64);
-            kernel.Dispose();
-            AssertBacking(kernel.GetDiagnosticSnapshot(), 0, 0, 64);
-        }
-        finally { kernel.Dispose(); }
-    }
-
-    [Fact]
-    public void InternalSynchronizedRegionUsesTheSameRealBackingHistory()
-    {
-        NativeMemoryBudget budget = new(128);
-        NativeOwnerKernel kernel = NativeOwnerKernel.CreateRegion(64, "RegionBackingTest",
-            NativeMemoryReturn.Free, false, false, budget);
-        try
-        {
-            Assert.Equal(NativeOwnerModel.SynchronizedRegion, kernel.GetStatistics().Model);
-            AssertBacking(kernel.GetDiagnosticSnapshot(), 64, 0, 64);
-            AssertMatches(kernel.GetStatistics(), kernel.GetDiagnosticSnapshot());
-            kernel.Dispose();
-            AssertBacking(kernel.GetDiagnosticSnapshot(), 0, 0, 64);
-        }
-        finally { kernel.Dispose(); }
-    }
-
     [Fact]
     public void FailedBackendAndRejectedBudgetNeverBecomePhysicalOwnerPeaks()
     {
         NativeMemoryBudget refused = new(0);
         NativeMemoryBudget admitted = new(128);
         using NativePool<int> pool = new(refused, 0, 0, NativeMemoryReturn.Free);
-        using NativeConcurrentPool<int> synchronized = new(admitted, 0, 0, NativeMemoryReturn.Free, false);
+        using NativePool<int> second = new(admitted, 0, 0, NativeMemoryReturn.Free);
         try
         {
             Assert.Throws<NativeMemoryBudgetExceededException>(() =>
@@ -281,10 +240,10 @@ public sealed class NativeOwnerBackingHistoryTests
             NativeMemoryTestHooks.FailNextAllocation();
             Assert.Throws<NativeAllocationFailedException>(() =>
             {
-                using ConcurrentPooled<int> lease = synchronized.Rent(1, static writer => writer.Write(1));
+                using Pooled<int> lease = second.Rent(1, static writer => writer.Write(1));
             });
             AssertBacking(pool.CaptureDiagnosticSnapshot(), 0, 0, 0);
-            AssertBacking(synchronized.CaptureDiagnosticSnapshot(), 0, 0, 0);
+            AssertBacking(second.CaptureDiagnosticSnapshot(), 0, 0, 0);
             Assert.Equal(0, admitted.CaptureStatistics().CommittedBytes);
             Assert.Equal(0, admitted.CaptureStatistics().ReservedBytes);
             Assert.Equal(0, admitted.CaptureStatistics().AllocationCount);
@@ -295,8 +254,9 @@ public sealed class NativeOwnerBackingHistoryTests
     [Fact]
     public void RepeatedCapturesWithRealBackingAllocateNoManagedStorage()
     {
-        using NativeConcurrentPool<byte> pool = new(preLease: 0, preAllocateBytes: 64, returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using NativeConcurrentArena arena = new(preAllocateBytes: 64, returnMemoryOnDispose: NativeMemoryReturn.Free);
+        using NativePool<byte> pool = new(preLease: 0, preAllocateBytes: 64, returnMemoryOnDispose: NativeMemoryReturn.Free);
+        using NativeArena arena = new(preAllocateBytes: 64, returnMemoryOnDispose: NativeMemoryReturn.Free);
+        long arenaExtent = arena.GetStatistics().RetainedBytes;
         _ = pool.CaptureDiagnosticSnapshot();
         _ = arena.CaptureDiagnosticSnapshot();
         long before = GC.GetAllocatedBytesForCurrentThread();
@@ -308,7 +268,7 @@ public sealed class NativeOwnerBackingHistoryTests
         }
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(0, allocated);
-        Assert.Equal(1_024 * 128, observed);
+        Assert.Equal(1_024 * (64 + arenaExtent), observed);
     }
 
     [Fact]
@@ -316,14 +276,12 @@ public sealed class NativeOwnerBackingHistoryTests
     {
         NativeMemoryBudget budget = new(64);
         NativeOwnerBackingHistory history = new(1);
-        NativeGenerationOwner owner = new(0, budget, 1);
-        owner.ReleaseToNative();
         NativeSegment segment = NativeSegment.Allocate(64, "BackingTest", 0, "publication",
             NativeOwnerLifecycle.Active, false, budget, backingHistory: history);
         try
         {
             Assert.Equal((64L, 0L, 64L), history.Capture());
-            Assert.Throws<InvalidOperationException>(() => owner.AddSegment(segment));
+            segment.FreeNow();
             Assert.Equal((0L, 0L, 64L), history.Capture());
             Assert.False(segment.MarkDetached());
             segment.FreeNow();
@@ -353,75 +311,6 @@ public sealed class NativeOwnerBackingHistoryTests
             Assert.Throws<NativeAllocationFailedException>(static () => new NativeWorkspace<byte>(1));
         }
         finally { field.SetValue(history, 0L); NativeMemoryTestHooks.Reset(); }
-    }
-
-    [Fact]
-    public void DetachedOldGenerationAndFreshStorageShareOneLifetimePeakUntilRealFree()
-    {
-        NativeMemoryBudget budget = new(256);
-        using NativeConcurrentPool<string> pool = new(budget, 0, 64, NativeMemoryReturn.Free, false);
-        NativeGenerationOwner old = CaptureAndDetach(pool);
-        try
-        {
-            AssertBacking(pool.CaptureDiagnosticSnapshot(), 128, 64, 128);
-            AssertMatches(pool.GetStatistics(), pool.CaptureDiagnosticSnapshot());
-            Assert.Equal(64, pool.GetStatistics().RetainedBytes);
-            Assert.Equal(128, budget.CaptureStatistics().CommittedBytes);
-            old.ReleaseToNative();
-            AssertBacking(pool.CaptureDiagnosticSnapshot(), 64, 0, 128);
-            old.ReleaseToNative();
-            AssertBacking(pool.CaptureDiagnosticSnapshot(), 64, 0, 128);
-            pool.Dispose();
-            AssertBacking(pool.CaptureDiagnosticSnapshot(), 0, 0, 128);
-        }
-        finally { old.ReleaseToNative(); }
-    }
-
-    [Fact]
-    public void DetachedSegmentFinalizersCanDebitWhileTheOwnerAndFreshGenerationStayAlive()
-    {
-        NativeMemoryBudget budget = new(256);
-        using NativeConcurrentPool<string> pool = new(budget, 0, 64, NativeMemoryReturn.Free, false);
-        WeakReference old = AbandonDetachedGeneration(pool);
-        for (int attempt = 0; attempt < 8 && pool.CaptureDiagnosticSnapshot().DetachedNativeBytes != 0; attempt++)
-        {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-        }
-        Assert.False(old.IsAlive);
-        AssertBacking(pool.CaptureDiagnosticSnapshot(), 64, 0, 128);
-        Assert.Equal(64, budget.CaptureStatistics().CommittedBytes);
-        using ConcurrentPooled<string> fresh = pool.Rent(1, static writer => writer.Write("42"));
-        Assert.Equal("42", fresh.Read(static view => view[0]));
-        GC.KeepAlive(pool);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference AbandonDetachedGeneration(NativeConcurrentPool<string> pool) =>
-        new(CaptureAndDetach(pool));
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeGenerationOwner CaptureAndDetach(NativeConcurrentPool<string> pool)
-    {
-        NativeGenerationOwner? owner = null;
-        NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner((operation, entered) =>
-        {
-            if (string.Equals(operation, nameof(ConcurrentPooled<string>.Access), StringComparison.Ordinal)) { owner = entered; }
-        });
-        try
-        {
-            using ConcurrentPooled<string> lease = pool.Rent(1, static writer => writer.Write("7"));
-            lease.Access(static view => Assert.Equal("7", view[0]));
-            Assert.NotNull(owner);
-            lease.Dispose();
-            pool.ReturnMemoryToGarbageCollector();
-            AssertBacking(pool.CaptureDiagnosticSnapshot(), 64, 64, 64);
-            pool.LeaseFromMemory();
-            AssertBacking(pool.CaptureDiagnosticSnapshot(), 128, 64, 128);
-            return owner;
-        }
-        finally { NativeMemoryTestHooks.SetOperationEnteredWithGenerationOwner(null); }
     }
 
     private static void AssertMatches(NativeOwnerStatistics statistics, NativeOwnerDiagnosticSnapshot snapshot)

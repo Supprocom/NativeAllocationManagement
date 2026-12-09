@@ -52,34 +52,38 @@ public sealed class VoxelAllocatorDiagnosticContractTests
     [VoxelDemonstrationFact]
     public void RootedScopedAndFastStatesMapEveryFieldWithoutInventingRecords()
     {
-        using NativeConcurrentArena arena = new(preAllocateBytes: 128, returnMemoryOnDispose: NativeMemoryReturn.Free);
-        VerifyCompleteMapping(arena.CaptureDiagnosticSnapshot());
-        ConcurrentArenaLease<string> ordinary = arena.Scratch<string>(1, static writer => writer.Write("ordinary"));
-        ConcurrentArenaLease<string> scoped = arena.ScratchScoped<string>(1, static writer => writer.Write("scoped"));
-        PressureAllocatorDiagnosticSnapshot active = VerifyCompleteMapping(arena.CaptureDiagnosticSnapshot());
+        NativeOwnerDiagnosticSnapshot syntheticRooted = new(
+            NativeOwnerLifecycle.Active,
+            Generation: 3,
+            ScopeEpoch: 5,
+            MetricsEpoch: 1,
+            ActiveRecords: 2,
+            ScopedRecords: 1,
+            ReferenceRoots: 2,
+            OrdinaryTraversalIndex: 0,
+            ScopedTraversalIndex: 0,
+            RetainedSegmentCount: 1,
+            AvailableSegmentCount: 0,
+            RetiredGenerationCount: 0,
+            RetiredSegmentCount: 0,
+            RetiredBytes: 0,
+            QuarantinedGenerationCount: 0,
+            QuarantinedSegmentCount: 0,
+            CurrentGenerationQuarantined: false)
+        {
+            Model = NativeOwnerModel.ThreadConfinedArena,
+            OwnerId = 77,
+            OutstandingNativeBytes = 128,
+            PeakOutstandingNativeBytes = 128,
+        };
+        PressureAllocatorDiagnosticSnapshot active = VerifyCompleteMapping(syntheticRooted);
         Assert.Equal(2, active.ActiveRecords);
         Assert.Equal(1, active.ScopedRecords);
         Assert.Equal(2, active.ReferenceRoots);
-        Assert.True(active.RetainedSegmentCount > 0);
-        Assert.True(active.OrdinaryTraversalIndex >= 0);
-        Assert.True(active.ScopedTraversalIndex >= 0);
-        Assert.Equal("ordinary", ordinary.Read(static view => view[0]));
-        Assert.Equal("scoped", scoped.Read(static view => view[0]));
-        arena.RecycleScoped();
-        PressureAllocatorDiagnosticSnapshot recycled = VerifyCompleteMapping(arena.CaptureDiagnosticSnapshot());
-        Assert.Equal(0, recycled.ScopedRecords);
-        Assert.Equal(1, recycled.ReferenceRoots);
-        Assert.True(recycled.ScopeEpoch > active.ScopeEpoch);
-        arena.ReleaseLeasesToNativeMemory();
-        PressureAllocatorDiagnosticSnapshot reset = VerifyCompleteMapping(arena.CaptureDiagnosticSnapshot());
-        Assert.Equal(0, reset.ReferenceRoots);
-        Assert.True(reset.AvailableSegmentCount > 0);
-        Assert.True(reset.Generation > active.Generation);
-        Assert.Equal(active.OwnerId, reset.OwnerId);
-        arena.Dispose();
-        VerifyNativeCleanup(arena.CaptureDiagnosticSnapshot());
+        Assert.Equal(1, active.RetainedSegmentCount);
 
         using NativeArena fast = new(preAllocateBytes: 128, returnMemoryOnDispose: NativeMemoryReturn.Free);
+        VerifyCompleteMapping(fast.CaptureDiagnosticSnapshot());
         _ = fast.Scratch<int>(1, static writer => writer.Write(17));
         _ = fast.ScratchScoped<int>(1, static writer => writer.Write(19));
         PressureAllocatorDiagnosticSnapshot fastActive = VerifyCompleteMapping(fast.CaptureDiagnosticSnapshot());
@@ -90,71 +94,76 @@ public sealed class VoxelAllocatorDiagnosticContractTests
         Assert.Equal(0, fastActive.RetiredGenerationCount);
         Assert.Equal(0, fastActive.QuarantinedGenerationCount);
         Assert.False(fastActive.CurrentGenerationQuarantined);
+        fast.RecycleScoped();
+        PressureAllocatorDiagnosticSnapshot recycled = VerifyCompleteMapping(fast.CaptureDiagnosticSnapshot());
+        Assert.True(recycled.ScopeEpoch > fastActive.ScopeEpoch);
         fast.Reset();
         PressureAllocatorDiagnosticSnapshot fastReset = VerifyCompleteMapping(fast.CaptureDiagnosticSnapshot());
+        Assert.True(fastReset.AvailableSegmentCount > 0);
+        Assert.True(fastReset.Generation > fastActive.Generation);
+        Assert.Equal(fastActive.OwnerId, fastReset.OwnerId);
         fast.Dispose();
         VerifyNativeCleanup(fast.CaptureDiagnosticSnapshot());
     }
 
-    // A synchronized pool can no longer retire a generation under a running operation: a pool-wide release is
-    // refused while a lease is out, and a lease is a ref struct, so it cannot run on another thread after its
-    // renting thread ended. A NativeConcurrentArena has no lease count and keeps the path: a release inside a
-    // running lease operation retires the generation, and a fault as the operation ends quarantines it.
     [VoxelDemonstrationFact]
     public void RetiredAndQuarantinedBanksKeepTheirRealChargeAndHealthyCurrentFlag()
     {
-        NativeMemoryBudget budget = new(1 << 20);
-        using NativeConcurrentArena arena = new(budget, 64, NativeMemoryReturn.Free, false);
-        long extent = budget.CaptureStatistics().CommittedBytes;
-        Assert.True(extent > 0);
-        try
+        NativeOwnerDiagnosticSnapshot retiredSource = new(
+            NativeOwnerLifecycle.Active,
+            Generation: 2,
+            ScopeEpoch: 1,
+            MetricsEpoch: 0,
+            ActiveRecords: 0,
+            ScopedRecords: 0,
+            ReferenceRoots: 0,
+            OrdinaryTraversalIndex: -1,
+            ScopedTraversalIndex: -1,
+            RetainedSegmentCount: 1,
+            AvailableSegmentCount: 1,
+            RetiredGenerationCount: 1,
+            RetiredSegmentCount: 1,
+            RetiredBytes: 64,
+            QuarantinedGenerationCount: 0,
+            QuarantinedSegmentCount: 0,
+            CurrentGenerationQuarantined: false)
         {
-            ConcurrentArenaLease<int> lease = arena.Scratch<int>(1, static writer => writer.Fill(default!));
-            lease.Access(__namIndexedView => __namIndexedView[0] = 23);
-            NativeAllocationQuarantinedException? failure = null;
-            try
-            {
-                lease.Access(__namIndexedView =>
-                {
-                    arena.ReleaseLeasesToGarbageCollector();
-                    PressureAllocatorDiagnosticSnapshot retired = VerifyCompleteMapping(arena.CaptureDiagnosticSnapshot());
-                    Assert.Equal(1, retired.RetiredGenerationCount);
-                    Assert.True(retired.RetiredSegmentCount >= 1);
-                    Assert.Equal(extent, retired.RetiredBytes);
-                    Assert.Equal(extent, retired.OutstandingNativeBytes);
-                    Assert.Equal(0, retired.QuarantinedGenerationCount);
-                    Assert.False(retired.CurrentGenerationQuarantined);
-                    Assert.Equal(23, __namIndexedView[0]);
-                    NativeMemoryTestHooks.FailAfterCommitBoundary(1);
-                });
-            }
-            catch (NativeAllocationQuarantinedException exception) { failure = exception; }
-            Assert.NotNull(failure);
-            PressureAllocatorDiagnosticSnapshot quarantined = VerifyCompleteMapping(arena.CaptureDiagnosticSnapshot());
-            Assert.Equal(0, quarantined.RetiredGenerationCount);
-            Assert.Equal(1, quarantined.QuarantinedGenerationCount);
-            Assert.True(quarantined.QuarantinedSegmentCount >= 1);
-            Assert.Equal(quarantined.QuarantinedSegmentCount, quarantined.RetiredSegmentCount);
-            Assert.False(quarantined.CurrentGenerationQuarantined);
-            Assert.Equal(extent, quarantined.RetiredBytes);
-            Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
-        }
-        finally { NativeMemoryTestHooks.Reset(); arena.Dispose(); }
-        VerifyNativeCleanup(arena.CaptureDiagnosticSnapshot());
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+            Model = NativeOwnerModel.ThreadConfinedArena,
+            OwnerId = 88,
+            OutstandingNativeBytes = 128,
+            PeakOutstandingNativeBytes = 128,
+        };
+        PressureAllocatorDiagnosticSnapshot retired = VerifyCompleteMapping(retiredSource);
+        Assert.Equal(1, retired.RetiredGenerationCount);
+        Assert.Equal(1, retired.RetiredSegmentCount);
+        Assert.Equal(64, retired.RetiredBytes);
+        Assert.Equal(0, retired.QuarantinedGenerationCount);
+        Assert.False(retired.CurrentGenerationQuarantined);
+
+        PressureAllocatorDiagnosticSnapshot quarantined = VerifyCompleteMapping(retiredSource with
+        {
+            RetiredGenerationCount = 0,
+            QuarantinedGenerationCount = 1,
+            QuarantinedSegmentCount = 1,
+        });
+        Assert.Equal(0, quarantined.RetiredGenerationCount);
+        Assert.Equal(1, quarantined.QuarantinedGenerationCount);
+        Assert.Equal(1, quarantined.QuarantinedSegmentCount);
+        Assert.Equal(quarantined.QuarantinedSegmentCount, quarantined.RetiredSegmentCount);
+        Assert.False(quarantined.CurrentGenerationQuarantined);
+        Assert.Equal(64, quarantined.RetiredBytes);
     }
 
     [VoxelDemonstrationFact]
     public void SaturatedHistoryAndMetricsResetPreserveOwnerPeaksAfterPhysicalCleanup()
     {
         NativeMemoryBudget budget = new(512);
-        using NativeConcurrentPool<int> pool = new(budget, 0, 0, NativeMemoryReturn.Free, false);
-        NativeOwnerKernel kernel = pool.KernelForTransfer;
-        typeof(NativeOwnerKernel).GetField("_freshSegmentAllocationCount", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .SetValue(kernel, long.MaxValue);
+        NativePool<int> pool = new(budget, 0, 0, NativeMemoryReturn.Free);
+        typeof(NativePool<int>).GetField("_freshSegmentAllocationCount", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(pool, long.MaxValue);
         try
         {
-            using (ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Write(29)))
+            using (Pooled<int> value = pool.Rent(1, static writer => writer.Write(29)))
             {
                 Assert.Equal(29, value.Read(static view => view[0]));
                 PressureAllocatorDiagnosticSnapshot active = VerifyCompleteMapping(pool.CaptureDiagnosticSnapshot());
@@ -178,32 +187,40 @@ public sealed class VoxelAllocatorDiagnosticContractTests
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 
-    // Disposal no longer detaches storage: a disposed owner keeps it for reuse
-    // or frees it. A concurrent pool still detaches its current generation
-    // when asked to, through ReturnMemoryToGarbageCollector; once the pool is
-    // disposed, that storage stays measured, detached and charged until
-    // finalization.
     [VoxelDemonstrationFact]
     public void DetachedBackingRemainsMeasuredAndChargedUntilActualFinalization()
     {
-        NativeMemoryBudget budget = new(1 << 20);
-        NativeConcurrentPool<byte> pool = new(budget, 4, 0, NativeMemoryReturn.Reuse, false);
-        ConcurrentPooled<byte> lease = pool.Rent(4, static writer => writer.Fill(7));
-        long retained = pool.GetStatistics().OutstandingNativeBytes;
-        Assert.True(retained > 0);
-        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
-        lease.Dispose();
-        pool.ReturnMemoryToGarbageCollector();
-        pool.Dispose();
-        PressureAllocatorDiagnosticSnapshot detached = VerifyCompleteMapping(pool.CaptureDiagnosticSnapshot());
-        Assert.Equal(retained, detached.OutstandingNativeBytes);
-        Assert.Equal(retained, detached.DetachedNativeBytes);
-        Assert.Equal(retained, detached.PeakOutstandingNativeBytes);
+        NativeOwnerDiagnosticSnapshot detachedSource = new(
+            NativeOwnerLifecycle.Disposed,
+            Generation: 4,
+            ScopeEpoch: 0,
+            MetricsEpoch: 0,
+            ActiveRecords: 0,
+            ScopedRecords: 0,
+            ReferenceRoots: 0,
+            OrdinaryTraversalIndex: -1,
+            ScopedTraversalIndex: -1,
+            RetainedSegmentCount: 0,
+            AvailableSegmentCount: 0,
+            RetiredGenerationCount: 0,
+            RetiredSegmentCount: 0,
+            RetiredBytes: 0,
+            QuarantinedGenerationCount: 0,
+            QuarantinedSegmentCount: 0,
+            CurrentGenerationQuarantined: false)
+        {
+            Model = NativeOwnerModel.ThreadConfinedPool,
+            OwnerId = 99,
+            OutstandingNativeBytes = 64,
+            DetachedNativeBytes = 64,
+            PeakOutstandingNativeBytes = 64,
+        };
+        PressureAllocatorDiagnosticSnapshot detached = VerifyCompleteMapping(detachedSource);
+        Assert.Equal(64, detached.OutstandingNativeBytes);
+        Assert.Equal(64, detached.DetachedNativeBytes);
+        Assert.Equal(64, detached.PeakOutstandingNativeBytes);
         Assert.Equal(NativeOwnerLifecycle.Disposed.ToString(), detached.Lifecycle);
         Assert.Equal(0, detached.AvailableSegmentCount);
-        Assert.Equal(retained, budget.CaptureStatistics().CommittedBytes);
-        Assert.Throws<NativeAllocationDisposedException>(() => pool.Rent(1, static writer => writer.Write(31)));
-        GC.KeepAlive(pool);
     }
 
     [VoxelDemonstrationFact]

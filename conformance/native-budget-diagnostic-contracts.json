@@ -31,7 +31,7 @@
       "definition": "Complete successfully acquired backing extents, including prepared-unpublished, retained, retired and detached storage until actual release. Realloc replaces the previous extent exactly once.",
       "implementation": ["NativeMemoryBudget.cs#_committedBytes += bytes;", "NativeMemoryBudget.cs#_committedBytes = _committedBytes - previousBytes + bytes;", "NativeMemoryBudget.cs#_committedBytes -= bytes;", "NativeMemoryAdmission.cs#_committedBytes += bytes;"],
       "overflow": "Exact nonnegative gauge bounded by CapacityBytes, independent of saturated event histories.",
-      "additionalProofs": ["NativeMemoryBudgetTests.CompletedAndMovedTransferKeepsItsFullBackingCharge", "NativeMemoryTraceTests.DetachedGenerationRemainsChargedUntilItsActualFinalizer", "NativeBudgetHistoryTests.SaturatedCompletedHistoriesDoNotBlockNewBackingOrPhysicalRelease"]
+      "additionalProofs": ["NativeMemoryBudgetTests.CompletedAndMovedTransferKeepsItsFullBackingCharge", "NativeTransferTests.AbandonedReceiverFinalizerReturnsTheLease", "NativeBudgetHistoryTests.SaturatedCompletedHistoriesDoNotBlockNewBackingOrPhysicalRelease"]
     },
     {
       "name": "ReservedBytes", "units": "bytes", "role": "gauge",

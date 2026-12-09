@@ -150,30 +150,17 @@ internal static class VoxelHandoffBenchmark
             SHA256.HashData(exactOutput));
         long perItemChecksum = ConsumeUpload(exactOutput);
         bool exactParity;
-        using NativeConcurrentPool<uint>? pool =
-            implementation == VoxelHandoffImplementation.Native
-                ? new NativeConcurrentPool<uint>(
-                    options.WordCount,
-                    NativeMemoryReturn.Free)
-                : null;
-        TransferInitializer? initializer = null;
         if (implementation == VoxelHandoffImplementation.Native)
         {
-            initializer = new TransferInitializer(source);
-            using NativeTransfer<uint> verification = pool!.RentTransferable(
-                options.WordCount,
-                initializer.Action);
+            using NativeTransfer<uint> verification = NativeTransfer<uint>.Create(
+                CollectionsMarshal.AsSpan(source));
             exactParity = verification.Read(view =>
                 MemoryMarshal.AsBytes(view.AsSpan()).SequenceEqual(exactOutput));
+            PrepareNativeHandoffStorage(options.WordCount);
         }
         else
         {
             exactParity = CreateManagedUpload(source).AsSpan().SequenceEqual(exactOutput);
-        }
-
-        if (pool is not null)
-        {
-            PrepareNativeHandoffStorage(pool, options.WordCount, initializer!.Action);
         }
 
         setupClock.Stop();
@@ -181,9 +168,7 @@ internal static class VoxelHandoffBenchmark
         BatchResult warmup = implementation == VoxelHandoffImplementation.Managed
             ? await RunManagedBatchAsync(source, options.WarmupIterations).ConfigureAwait(false)
             : await RunNativeBatchAsync(
-                pool!,
-                initializer!,
-                options.WordCount,
+                source,
                 options.WarmupIterations).ConfigureAwait(false);
         warmupClock.Stop();
         long expectedWarmupChecksum = unchecked(
@@ -200,13 +185,11 @@ internal static class VoxelHandoffBenchmark
         int gen2Before = GC.CollectionCount(2);
         using Process process = Process.GetCurrentProcess();
         long workingSetBefore = process.WorkingSet64;
-        NativeOwnerStatistics statisticsBefore = pool?.GetStatistics() ?? default;
+        NativeMemoryTestMetrics statisticsBefore = NativeMemoryTestHooks.Snapshot();
         BatchResult measured = implementation == VoxelHandoffImplementation.Managed
             ? await RunManagedBatchAsync(source, options.Iterations).ConfigureAwait(false)
             : await RunNativeBatchAsync(
-                pool!,
-                initializer!,
-                options.WordCount,
+                source,
                 options.Iterations).ConfigureAwait(false);
         process.Refresh();
         long workingSetAfter = process.WorkingSet64;
@@ -218,7 +201,16 @@ internal static class VoxelHandoffBenchmark
                 "The measured handoff changed the output checksum.");
         }
 
-        NativeOwnerStatistics statistics = pool?.GetStatistics() ?? default;
+        NativeMemoryTestMetrics statistics = NativeMemoryTestHooks.Snapshot();
+        long retainedBytes = implementation == VoxelHandoffImplementation.Native
+            ? statistics.RetainedNativeBytes
+            : 0;
+        long allocationCount = implementation == VoxelHandoffImplementation.Native
+            ? statistics.AllocationCount
+            : 0;
+        long allocationDelta = implementation == VoxelHandoffImplementation.Native
+            ? statistics.AllocationCount - statisticsBefore.AllocationCount
+            : 0;
         long logicalBytes = checked(
             (long)options.WordCount
             * sizeof(uint)
@@ -240,13 +232,12 @@ internal static class VoxelHandoffBenchmark
             GC.CollectionCount(2) - gen2Before,
             workingSetBefore,
             workingSetAfter,
-            statistics.RetainedBytes,
-            statistics.FreshSegmentAllocationCount,
-            statistics.FreshSegmentAllocationCount
-                - statisticsBefore.FreshSegmentAllocationCount,
+            retainedBytes,
+            allocationCount,
+            allocationDelta,
             measured.Checksum,
             exactHash,
-            GetInformationalVersion(typeof(NativeConcurrentPool<>).Assembly),
+            GetInformationalVersion(typeof(NativePool<>).Assembly),
             GetInformationalVersion(typeof(VoxelHandoffBenchmark).Assembly),
             Environment.GetEnvironmentVariable("DOTNET_TieredCompilation")
                 ?? "unset",
@@ -319,18 +310,12 @@ internal static class VoxelHandoffBenchmark
         List<uint> source,
         byte[] expected)
     {
+        ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(expected);
-        using NativeConcurrentPool<uint> pool = new(
-            source.Count,
-            NativeMemoryReturn.Free);
-        TransferInitializer initializer = new(source);
-        NativeTransfer<uint> transfer = pool.RentTransferable(
-            source.Count,
-            initializer.Action);
-        bool equal = transfer.Read(view =>
+        using NativeTransfer<uint> transfer = NativeTransfer<uint>.Create(
+            CollectionsMarshal.AsSpan(source));
+        return transfer.Read(view =>
             MemoryMarshal.AsBytes(view.AsSpan()).SequenceEqual(expected));
-        transfer.Dispose();
-        return equal;
     }
 
     private static async Task<BatchResult> RunManagedBatchAsync(
@@ -378,23 +363,30 @@ internal static class VoxelHandoffBenchmark
             clock.Elapsed.TotalMilliseconds);
     }
 
-    internal static void PrepareNativeHandoffStorage(
-        NativeConcurrentPool<uint> pool,
-        int wordCount,
-        NativeLeaseInitializer<uint> initializer)
+    // Capacity one still allows consumer + queue + producer to hold three live
+    // transfers simultaneously, while async worker hops can populate multiple
+    // 8-control per-thread magazines before spilling back to the depot.
+    internal static void PrepareNativeHandoffStorage(int wordCount)
     {
-        ArgumentNullException.ThrowIfNull(pool);
-        // Capacity one does not mean one live payload: the consumer, queue, and
-        // producer can each own a transfer. Hold the complete bound together.
-        using NativeTransfer<uint> consumed = pool.RentTransferable(wordCount, initializer);
-        using NativeTransfer<uint> queued = pool.RentTransferable(wordCount, initializer);
-        using NativeTransfer<uint> produced = pool.RentTransferable(wordCount, initializer);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(wordCount);
+        long payloadBytes = checked((long)wordCount * sizeof(uint));
+        int count = Math.Clamp((int)((1792L * 1024L) / Math.Max(1L, payloadBytes)), 3, 56);
+        PrepareRecursive(wordCount, count);
+
+        static void PrepareRecursive(int length, int remaining)
+        {
+            if (remaining == 0)
+            {
+                return;
+            }
+
+            using NativeTransfer<uint> reserved = NativeTransfer<uint>.Create(length, 0u);
+            PrepareRecursive(length, remaining - 1);
+        }
     }
 
     private static async Task<BatchResult> RunNativeBatchAsync(
-        NativeConcurrentPool<uint> pool,
-        TransferInitializer initializer,
-        int wordCount,
+        List<uint> source,
         int iterations)
     {
         Channel<NativeTransfer<uint>> channel =
@@ -430,11 +422,10 @@ internal static class VoxelHandoffBenchmark
         {
             for (int iteration = 0; iteration < iterations; iteration++)
             {
-                NativeTransfer<uint>? source = pool.RentTransferable(
-                    wordCount,
-                    initializer.Action);
+                NativeTransfer<uint>? payload = NativeTransfer<uint>.Create(
+                    CollectionsMarshal.AsSpan(source));
                 await channel.Writer.WriteAsync(
-                    NativeTransfer<uint>.Move(ref source)).ConfigureAwait(false);
+                    NativeTransfer<uint>.Move(ref payload)).ConfigureAwait(false);
             }
         }
         finally
@@ -650,24 +641,6 @@ internal static class VoxelHandoffBenchmark
         };
         options.Converters.Add(new JsonStringEnumConverter());
         return options;
-    }
-
-    private sealed class TransferInitializer
-    {
-        private readonly List<uint> _source;
-
-        internal TransferInitializer(List<uint> source)
-        {
-            _source = source;
-            Action = Initialize;
-        }
-
-        internal NativeLeaseInitializer<uint> Action { get; }
-
-        private void Initialize(scoped NativeLeaseWriter<uint> writer)
-        {
-            writer.Write(CollectionsMarshal.AsSpan(_source));
-        }
     }
 
     private sealed class NativeConsumer

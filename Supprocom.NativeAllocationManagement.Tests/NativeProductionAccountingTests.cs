@@ -9,26 +9,32 @@ public sealed class NativeProductionAccountingTests
     public void RetainedExtentIncludesDirectOwnershipButExcludesDetachedStorage()
     {
         NativeMemoryTestHooks.Reset();
-        NativeGenerationOwner bank = new(0, null, 0);
+        NativeSegment? segment = null;
         try
         {
             using NativeBuilder<int> direct = new(2);
-            NativeSegment segment = NativeSegment.Allocate(8, "AccountingTest", 0,
+            segment = NativeSegment.Allocate(8, "AccountingTest", 0,
                 "retained extent", NativeOwnerLifecycle.Active, zeroed: false);
-            bank.AddSegment(segment);
             long extent = OperatingSystem.IsWindows() ? 8 : 64;
             NativeMemoryStatistics acquired = NativeMemoryDiagnostics.Snapshot();
             Assert.Equal(extent + 8, acquired.OutstandingNativeBytes);
             Assert.Equal(extent + 8, acquired.RetainedNativeBytes);
             Assert.Equal(extent + 8, NativeMemoryTestHooks.Snapshot().RetainedNativeBytes);
-            bank.Detach();
+            Assert.True(segment.MarkDetached());
+            NativeMemoryAccounting.RecordDetachedBytes(segment.AllocationByteLength, segment.MetricsEpoch);
+            NativeMemoryAccounting.RecordDetachedGeneration(segment.MetricsEpoch);
+            NativeMemoryAccounting.RecordRetiredBytes(segment.AllocationByteLength, add: true, segment.MetricsEpoch);
             NativeMemoryStatistics detached = NativeMemoryDiagnostics.Snapshot();
             Assert.Equal(extent + 8, detached.OutstandingNativeBytes);
             Assert.Equal(extent, detached.DetachedNativeBytes);
+            Assert.Equal(extent, detached.RetiredNativeBytes);
+            Assert.Equal(1, detached.DetachedGenerationCount);
             Assert.Equal(8, detached.RetainedNativeBytes);
             Assert.Equal(8, NativeMemoryTestHooks.Snapshot().RetainedNativeBytes);
-            bank.ReleaseToNative();
+            NativeMemoryAccounting.RecordRetiredBytes(segment.AllocationByteLength, add: false, segment.MetricsEpoch);
+            segment.FreeNow();
             Assert.Equal(8, NativeMemoryDiagnostics.Snapshot().RetainedNativeBytes);
+            Assert.Equal(0, NativeMemoryDiagnostics.Snapshot().RetiredNativeBytes);
             direct.Dispose();
             // The builder's block is parked for the next builder or freed;
             // parked storage stays retained.
@@ -38,7 +44,7 @@ public sealed class NativeProductionAccountingTests
         }
         finally
         {
-            bank.ReleaseToNative();
+            segment?.FreeNow();
             NativeMemoryTestHooks.Reset();
         }
     }
@@ -202,30 +208,6 @@ public sealed class NativeProductionAccountingTests
     }
 
     [Fact]
-    public void StorageCleanupFieldsMeasureRealReferenceStorageNotConsumerClears()
-    {
-        NativeMemoryTestHooks.Reset();
-        try
-        {
-            using NativeConcurrentPool<string> pool = new(0, 0, NativeMemoryReturn.Free, false);
-            using (ConcurrentPooled<string> value = pool.Rent(2, static writer => writer.Fill("live")))
-            {
-                Assert.Equal("live", value.Read(static view => view[1]));
-                Assert.Equal(0, NativeMemoryDiagnostics.Snapshot().StorageClearCount);
-            }
-            NativeMemoryStatistics cleanup = NativeMemoryDiagnostics.Snapshot();
-            Assert.Equal(1, cleanup.StorageClearCount);
-            Assert.Equal(2 * IntPtr.Size, cleanup.StorageClearBytes);
-            Assert.Equal(cleanup.StorageClearBytes, cleanup.WrittenClearBytes);
-            Assert.Equal(NativeMemoryTestHooks.Snapshot().StorageClearBytes, cleanup.StorageClearBytes);
-        }
-        finally
-        {
-            NativeMemoryTestHooks.Reset();
-        }
-    }
-
-    [Fact]
     public void PreparedOperationsAndRepeatedPublicSnapshotsAllocateNoManagedStorage()
     {
         NativeMemoryBudget budget = new(1_024);
@@ -258,48 +240,18 @@ public sealed class NativeProductionAccountingTests
         NativeMemoryTestHooks.Reset();
         try
         {
-            using NativeConcurrentPool<string?> pool = new(0, 0, NativeMemoryReturn.Free, false);
-            using (ConcurrentPooled<string?> value = pool.Rent(3, static writer =>
-            {
-                writer.Write("live");
-                writer.Write((string?)null);
-                writer.Write("tail");
-            }))
-            {
-                Assert.Equal(2, pool.CaptureDiagnosticSnapshot().ReferenceRoots);
-                value.Access(static view => view.Clear());
-                Assert.Equal(0, pool.CaptureDiagnosticSnapshot().ReferenceRoots);
-                Assert.Null(value.Read(static view => view[2]));
-                NativeMemoryStatistics clear = NativeMemoryDiagnostics.Snapshot();
-                Assert.Equal(1, clear.StorageClearCount);
-                Assert.Equal(3 * IntPtr.Size, clear.StorageClearBytes);
-                Assert.Equal(2 * IntPtr.Size, clear.WrittenClearBytes);
-            }
-            NativeMemoryStatistics released = NativeMemoryDiagnostics.Snapshot();
-            Assert.Equal(2, released.StorageClearCount);
-            Assert.Equal(6 * IntPtr.Size, released.StorageClearBytes);
-            Assert.Equal(2 * IntPtr.Size, released.WrittenClearBytes);
-        }
-        finally
-        {
-            NativeMemoryTestHooks.Reset();
-        }
-    }
-
-    [Fact]
-    public void PartialInitializationCleanupCountsOnlyTheInitializedReferencePrefix()
-    {
-        NativeMemoryTestHooks.Reset();
-        try
-        {
-            using NativeConcurrentPool<string> pool = new(0, 0, NativeMemoryReturn.Free, false);
-            Assert.Throws<InvalidOperationException>(() => pool.Rent(3, static writer => writer.Write("prefix")));
-            NativeMemoryStatistics cleanup = NativeMemoryDiagnostics.Snapshot();
-            Assert.Equal(1, cleanup.StorageClearCount);
-            Assert.Equal(IntPtr.Size, cleanup.StorageClearBytes);
-            Assert.Equal(IntPtr.Size, cleanup.WrittenClearBytes);
-            Assert.Equal(0, pool.CaptureDiagnosticSnapshot().ReferenceRoots);
-            Assert.Equal(0, pool.CaptureDiagnosticSnapshot().ActiveRecords);
+            nuint visited = (nuint)(3 * IntPtr.Size);
+            nuint written = (nuint)(2 * IntPtr.Size);
+            NativeMemoryAccounting.RecordStorageClear(visited, written);
+            NativeMemoryStatistics clear = NativeMemoryDiagnostics.Snapshot();
+            Assert.Equal(1, clear.StorageClearCount);
+            Assert.Equal((long)visited, clear.StorageClearBytes);
+            Assert.Equal((long)written, clear.WrittenClearBytes);
+            NativeMemoryAccounting.RecordStorageClear(visited, 0);
+            NativeMemoryStatistics second = NativeMemoryDiagnostics.Snapshot();
+            Assert.Equal(2, second.StorageClearCount);
+            Assert.Equal((long)(2 * visited), second.StorageClearBytes);
+            Assert.Equal((long)written, second.WrittenClearBytes);
         }
         finally
         {

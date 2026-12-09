@@ -26,35 +26,6 @@ public sealed class NativeLeaseWriterContractTests
         });
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(4)]
-    public void RootedWriterKeepsLogicalLengthWithoutDirectSpanAccess(int length)
-    {
-        using NativeConcurrentPool<string> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        using ConcurrentPooled<string> lease = pool.Rent(length, writer =>
-        {
-            Assert.Equal(length, writer.Length);
-            Assert.Equal(length, writer.Remaining);
-            for (int index = 0; index < length; index++) writer.Write("initial");
-            Assert.Equal(0, writer.Remaining);
-            for (int index = 0; index < length; index++)
-            {
-                Assert.Equal("initial", writer.ReadInitialized(index));
-                writer.WriteAt(index, "replacement");
-            }
-            writer.Fill(0, length, "final");
-        });
-        lease.Read(view =>
-        {
-            Assert.Equal(length, view.Length);
-            for (int index = 0; index < view.Length; index++) Assert.Equal("final", view[index]);
-            return 0;
-        });
-        Assert.Equal(length, pool.CurrentReferenceRootCountForTest);
-    }
-
     [Fact]
     public void DefaultWriterRetainsZeroLogicalLengthForDirectAndRootedTypes()
     {

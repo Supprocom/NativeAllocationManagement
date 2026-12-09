@@ -59,9 +59,7 @@ public sealed class PersistentFieldPoolAnalyzerTests
 
                 public NativeTransfer<int> CreateTransfer()
                 {
-                    NativeTransfer<int>? transfer = _pool.RentTransferable(
-                        4,
-                        static writer => writer.Fill(default));
+                    NativeTransfer<int>? transfer = NativeTransfer<int>.Create(4, 0);
                     try
                     {
                         return NativeTransfer<int>.Move(ref transfer);
@@ -126,26 +124,26 @@ public sealed class PersistentFieldPoolAnalyzerTests
 
             public sealed class Worker : IDisposable
             {
-                private readonly NativeConcurrentPool<int> _pool = new(preLease: 16);
+                private readonly NativeArena _arena = new();
 
                 public void Run()
                 {
-                    ConcurrentPooled<int> lease = _pool.Rent(
+                    ArenaLease<int> lease = _arena.Scratch<int>(
                         8,
                         static writer => writer.Fill(default));
-                    _pool.ReleaseLeasesToNativeMemory();
+                    _arena.Reset();
                     lease.Access(static values => values[0] = 1);
-                    lease.Dispose();
-                    _pool.Dispose();
+                    _arena.Dispose();
                     for (int index = 0; index < 2; index++)
                     {
-                        using ConcurrentPooled<int> invalid = _pool.Rent(
+                        ArenaLease<int> invalid = _arena.Scratch<int>(
                             1,
                             static writer => writer.Fill(default));
+                        _ = invalid.Length;
                     }
                 }
 
-                public void Dispose() => _pool.Dispose();
+                public void Dispose() => _arena.Dispose();
             }
             """);
 

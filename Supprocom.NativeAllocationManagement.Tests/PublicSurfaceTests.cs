@@ -21,23 +21,20 @@ public sealed class PublicSurfaceTests
         Assert.Null(typeof(NativePool<int>).GetMethod("ReturnMemoryToGarbageCollector"));
         Assert.Null(typeof(NativePool<int>).GetMethod("ReleaseLeasesToNativeMemory"));
         Assert.Null(typeof(NativePool<int>).GetMethod("ReleaseLeasesToGarbageCollector"));
-        Assert.NotNull(typeof(NativeConcurrentPool<int>).GetMethod("ReturnMemoryToNativeMemory"));
-        Assert.NotNull(typeof(NativeConcurrentPool<int>).GetMethod("ReturnMemoryToGarbageCollector"));
-        Assert.NotNull(typeof(NativeConcurrentPool<int>).GetMethod("ReleaseLeasesToNativeMemory"));
-        Assert.NotNull(typeof(NativeConcurrentPool<int>).GetMethod("ReleaseLeasesToGarbageCollector"));
         Assert.Contains(typeof(NativeArena).GetMethods(), static method => string.Equals(method.Name, "Scratch", StringComparison.Ordinal));
         Assert.Contains(typeof(NativeArena).GetMethods(), static method => string.Equals(method.Name, "ScratchScoped", StringComparison.Ordinal));
-        Assert.Null(typeof(NativeConcurrentArena).GetMethod(
-            "ScratchTransferable"));
-        Assert.Null(typeof(ConcurrentPooled<int>).GetProperty("Item"));
-        Assert.Contains(
-            typeof(ConcurrentPooled<int>).GetMethods(),
-            method => string.Equals(method.Name, "Process", StringComparison.Ordinal) && method.GetGenericArguments().Length == 2
-                && method.GetParameters().Length == 3);
         Assert.Contains(
             assembly.GetTypes(),
             type => string.Equals(type.Name, "NativeLeaseStateFunc`3", StringComparison.Ordinal));
-        Assert.Null(typeof(ConcurrentArenaLease<int>).GetProperty("Item"));
+        Assert.DoesNotContain(
+            assembly.GetTypes(),
+            type => string.Equals(type.Name, "ConcurrentPooled`1", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            assembly.GetTypes(),
+            type => string.Equals(type.Name, "ConcurrentArenaLease`1", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            assembly.GetTypes(),
+            type => string.Equals(type.Name, "NativeTransferPoolExtensions", StringComparison.Ordinal));
         Assert.Contains(typeof(NativeRegion).GetMethods(), static method => string.Equals(method.Name, "Lease", StringComparison.Ordinal));
         Assert.NotNull(typeof(NativePool<int>).GetMethod("GetStatistics"));
         Assert.NotNull(typeof(NativeArena).GetMethod("GetStatistics"));
@@ -62,7 +59,6 @@ public sealed class PublicSurfaceTests
             type => type.Name.Contains("Mesh", StringComparison.OrdinalIgnoreCase));
         Assert.NotNull(typeof(NativeArena).GetMethod("RecycleScoped"));
         Assert.Null(typeof(NativePool<int>).GetMethod("RecycleScoped"));
-        Assert.NotNull(typeof(NativeConcurrentPool<int>).GetMethod("RecycleScoped"));
         Assert.Null(typeof(NativeRegion).GetMethod("RecycleScoped"));
         Assert.Null(typeof(ArenaLease<int>).GetMethod("Dispose"));
         Assert.Null(typeof(Pooled<int>).GetMethod("TrimRetainedMemory"));
@@ -135,14 +131,9 @@ public sealed class PublicSurfaceTests
             poolConstructors.SelectMany(
                 constructor => constructor.GetParameters()),
             parameter => string.Equals(parameter.Name, "initialCapacity", StringComparison.Ordinal));
-        ConstructorInfo[] concurrentPoolConstructors =
-            typeof(NativeConcurrentPool<int>).GetConstructors();
-        Assert.Equal(3, concurrentPoolConstructors.Length);
-        Assert.All(
-            concurrentPoolConstructors,
-            constructor => Assert.Contains(
-                constructor.GetParameters(),
-                parameter => string.Equals(parameter.Name, "doNotLeaseOnDeclaration", StringComparison.Ordinal)));
+        Type concurrentPoolType = assembly.GetType("Supprocom.NativeAllocationManagement.NativeConcurrentPool`1", throwOnError: true)!;
+        Assert.Empty(concurrentPoolType.GetConstructors());
+        Assert.True(concurrentPoolType.GetCustomAttribute<ObsoleteAttribute>()?.IsError);
         ConstructorInfo[] builderConstructors = typeof(NativeBuilder<int>).GetConstructors();
         Assert.Equal(3, builderConstructors.Length);
         ConstructorInfo builderConstructor = SingleExpected(
@@ -228,12 +219,8 @@ public sealed class PublicSurfaceTests
         Assert.Equal(typeof(nuint), retentionArenaConstructor.GetParameters()[2].ParameterType);
         Assert.Equal(typeof(NativeMemoryReturn), retentionArenaConstructor.GetParameters()[3].ParameterType);
         Assert.All(retentionArenaConstructor.GetParameters(), static parameter => Assert.False(parameter.IsOptional));
-        ConstructorInfo[] concurrentArenaConstructors = typeof(NativeConcurrentArena).GetConstructors();
-        Assert.Equal(2, concurrentArenaConstructors.Length);
-        ConstructorInfo concurrentArenaConstructor = SingleExpected(concurrentArenaConstructors,
-            static constructor => constructor.GetParameters().Length == 3);
-        Assert.Contains(
-            concurrentArenaConstructor.GetParameters(),
-            parameter => string.Equals(parameter.Name, "doNotLeaseOnDeclaration", StringComparison.Ordinal));
+        Type concurrentArenaType = assembly.GetType("Supprocom.NativeAllocationManagement.NativeConcurrentArena", throwOnError: true)!;
+        Assert.Empty(concurrentArenaType.GetConstructors());
+        Assert.True(concurrentArenaType.GetCustomAttribute<ObsoleteAttribute>()?.IsError);
     }
 }

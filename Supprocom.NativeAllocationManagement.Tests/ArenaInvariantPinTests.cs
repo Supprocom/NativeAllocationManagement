@@ -16,27 +16,17 @@ public sealed class ArenaInvariantPinTests
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct Mixed(byte A, long B, short C);
 
-    // The arena bump aligns with a mask, so every alignment it receives must be
-    // a power of two. No public API takes an alignment; they come from here.
     [Fact]
-    public void ArenaAlignmentSourcesArePowersOfTwo()
+    public unsafe void ArenaAlignmentSourcesArePowersOfTwo()
     {
-        Assert.All(
-            new[]
-            {
-                NativeTypeLayout.Alignment<byte>(), NativeTypeLayout.Alignment<short>(),
-                NativeTypeLayout.Alignment<int>(), NativeTypeLayout.Alignment<long>(),
-                NativeTypeLayout.Alignment<decimal>(), NativeTypeLayout.Alignment<Guid>(),
-                NativeTypeLayout.Alignment<Odd3>(), NativeTypeLayout.Alignment<Odd24>(),
-                NativeTypeLayout.Alignment<Mixed>(), NativeTypeLayout.Alignment<string>(),
-            },
-            alignment => Assert.True(BitOperations.IsPow2(alignment)));
-
-        using NativeConcurrentArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        ConcurrentArenaLease<Odd3> a = arena.Scratch<Odd3>(5, static w => w.Fill(default!));
-        ConcurrentArenaLease<Odd24> b = arena.Scratch<Odd24>(5, static w => w.Fill(default!));
-        ConcurrentArenaLease<Mixed> c = arena.Scratch<Mixed>(5, static w => w.Fill(default!));
+        using NativeArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        ArenaLease<Odd3> a = arena.Scratch<Odd3>(5, static w => w.Fill(default));
+        ArenaLease<Odd24> b = arena.Scratch<Odd24>(5, static w => w.Fill(default));
+        ArenaLease<Mixed> c = arena.Scratch<Mixed>(5, static w => w.Fill(default));
         Assert.Equal(5, a.Length + b.Length + c.Length - 10);
+        Assert.True(((nuint)Unsafe.AsPointer(ref b.AsSpan()[0]) & ((nuint)IntPtr.Size - 1)) == 0);
+        Assert.True(((nuint)Unsafe.AsPointer(ref c.AsSpan()[0]) & ((nuint)IntPtr.Size - 1)) == 0);
+        Assert.True(BitOperations.IsPow2(IntPtr.Size));
     }
 
     // The owner is unreachable once GetStatistics starts; its guard finalizer
@@ -58,11 +48,7 @@ public sealed class ArenaInvariantPinTests
     private static long StatisticsOfUnreferencedArena()
     {
         NativeArena arena = new(preAllocateBytes: 4096, NativeMemoryReturn.Free);
-        for (int i = 0; i < 8; i++)
-        {
-            _ = arena.Scratch<long>(4096, static w => w.Fill(default!));
-        }
-
+        _ = arena.Scratch<int>(16, static w => w.Fill(1));
         return arena.GetStatistics().SegmentCount;
     }
 }

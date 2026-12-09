@@ -84,35 +84,6 @@ public sealed class NativeSharingDiagnosticContractTests
     }
 
     [Fact]
-    public void ProviderBackingIsObservedSeparatelyAndReleasedOnlyAtItsActualBoundary()
-    {
-        // Internal region-to-transfer construction exercises the actual provider
-        // path; this is not a claim that a new public conversion API exists.
-        using ProviderBuffer provider = new(128);
-        using NativeConcurrentArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-        NativeOwnerKernel kernel = arena.KernelForInitialization;
-        Assert.Equal((nuint)128, kernel.ReserveExternalMemory(provider, 0, 128));
-        NativeRegionAllocation allocation = kernel.LeaseBumpInitialized(1, sizeof(int), sizeof(int), false, false,
-            static (NativeLeaseWriter<int> writer) => writer.Write(42));
-        NativeTransfer<int>? source = NativeTransfer<int>.Create(kernel, allocation, "contract-provider");
-        NativeShared<int> owner = NativeShared<int>.Create(ref source, new(1, 0));
-        NativeSharingDiagnosticOracle.Expected expected = NativeSharingDiagnosticOracle.Expected.Initial(owner.Id, kernel.Id, 0, new(1, 0))
-            with
-        { BorrowedBackingBytes = 128 };
-        NativeSharingDiagnosticOracle.Verify(owner.CaptureSnapshot(), expected, "registered-provider-extent");
-        provider.Dispose();
-        Assert.Equal(0, provider.ReleaseCount);
-        Assert.Equal(42, owner.Read(static view => view[0]));
-        owner.Dispose();
-        expected = expected.AfterPayloadReturn();
-        NativeSharingDiagnosticOracle.Verify(owner.CaptureSnapshot(), expected, "authority-return-not-provider-free");
-        Assert.Equal(0, provider.ReleaseCount);
-        arena.Dispose();
-        Assert.Equal(1, provider.ReleaseCount);
-        NativeSharingDiagnosticOracle.Verify(owner.CaptureSnapshot(), expected, "actual-provider-release");
-    }
-
-    [Fact]
     public void IndependentBindingRepresentationMatchesTheRealElementExtent()
     {
         using NativeBuilder<int> builder = new(1);
@@ -175,25 +146,5 @@ public sealed class NativeSharingDiagnosticContractTests
         MethodInfo? method = type.GetMethod(parts[1], BindingFlags.Instance | BindingFlags.Public);
         Assert.NotNull(method);
         Assert.True(method.IsDefined(typeof(FactAttribute)) || method.IsDefined(typeof(TheoryAttribute)), reference);
-    }
-
-    private sealed unsafe class ProviderBuffer : SafeBuffer
-    {
-        internal ProviderBuffer(nuint bytes) : base(ownsHandle: true)
-        {
-            void* storage = NativeMemory.AlignedAlloc(bytes, 64);
-            if (storage == null) throw new InvalidOperationException("Provider allocation failed.");
-            SetHandle((IntPtr)storage);
-            Initialize(checked((ulong)bytes));
-        }
-
-        internal int ReleaseCount { get; private set; }
-
-        protected override bool ReleaseHandle()
-        {
-            NativeMemory.AlignedFree((void*)handle);
-            ReleaseCount++;
-            return true;
-        }
     }
 }

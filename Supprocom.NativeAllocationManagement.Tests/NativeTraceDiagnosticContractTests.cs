@@ -23,7 +23,25 @@ public sealed class NativeTraceDiagnosticContractTests
     public void OwnerlessRefusalHasUnavailableIdentitiesNotInventedZeros() => NativeTraceDiagnosticOracle.RunOwnerlessRefusal();
 
     [Fact]
-    public void RealGenerationZeroDiffersFromUnavailableGeneration() => NativeTraceDiagnosticOracle.RunGenerationZero();
+    public void RealGenerationZeroDiffersFromUnavailableGeneration()
+    {
+        NativeMemoryBudget budget = new(64, traceCapacity: 8);
+        long before = Stopwatch.GetTimestamp();
+        long owner;
+        using (NativeWorkspace<byte> workspace = new(budget, 1))
+        {
+            owner = workspace.Id;
+        }
+        budget.RecordGenerationTransition(NativeMemoryTraceKind.GenerationReleased, owner, generation: 0, bytes: 0);
+        NativeTraceDiagnosticOracle.Expected[] expected =
+        [
+            NativeTraceDiagnosticOracle.Event(1, before, budget.Id, owner, NativeMemoryTraceKind.Admitted, 1, 0, 1),
+            NativeTraceDiagnosticOracle.Event(2, before, budget.Id, owner, NativeMemoryTraceKind.Allocated, 1, 1, 0, ordinal: 1),
+            NativeTraceDiagnosticOracle.Event(3, before, budget.Id, owner, NativeMemoryTraceKind.Released, 1, 0, 0, ordinal: 1),
+            NativeTraceDiagnosticOracle.Event(4, before, budget.Id, owner, NativeMemoryTraceKind.GenerationReleased, 0, 0, 0, correlation: 0, generation: 0)
+        ];
+        NativeTraceDiagnosticOracle.VerifyHistory(budget, expected, Stopwatch.GetTimestamp());
+    }
 
     [Fact]
     public void FailedBackingPreparationRetainsPermissionChargeAndRetryRecordsOnlyRealAcquisition()

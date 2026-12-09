@@ -61,9 +61,9 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     {
         if (budget is null
             && !NativeMemoryTestHooks.FaultInjectionPending
-            && (thread.GetTyped<ParkedControls>(s_parkedSlot) is { Count: > 0 } stack
+            && ((thread.GetTyped<ParkedControls>(s_parkedSlot) is { Count: > 0 } stack
                 ? stack.TakeCurrent(thread, byteLength)
-                : TakeFromOtherThreads(thread, byteLength)) is NativeBuilderControl<T> parked)
+                : null) ?? TakeFromOtherThreads(thread, byteLength)) is NativeBuilderControl<T> parked)
         {
             parked.BeginLifetime(parked.TakeSpare(byteLength, ownerId), ownerId);
             return parked;
@@ -77,16 +77,24 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static NativeBuilderControl<T>? TakeFromOtherThreads(NativeThreadState thread, nuint byteLength)
     {
+        ParkedControls stack = thread.GetTyped<ParkedControls>(s_parkedSlot) ?? CreateParkedControls(thread);
         if (Depot.HasFull && !NativeBuilderDepotForTest.Disabled)
         {
-            ParkedControls stack = thread.GetTyped<ParkedControls>(s_parkedSlot) ?? CreateParkedControls(thread);
-            if (stack.Count == 0 && Depot.TryRefill(thread, stack))
+            if (stack.Count == 0 && Depot.TryRefill(thread, stack)
+                && stack.TakeCurrent(thread, byteLength) is NativeBuilderControl<T> refilled)
             {
-                return stack.TakeCurrent(thread, byteLength);
+                return refilled;
+            }
+
+            if (Depot.TryTakeOne(byteLength) is NativeBuilderControl<T> single)
+            {
+                return single;
             }
         }
 
-        return SharedPartition.TryTake(s_shared, byteLength);
+        return (stack.Count == 0 || !NativeBuilderDepotForTest.Disabled)
+            ? SharedPartition.TryTake(s_shared, byteLength)
+            : null;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -507,7 +515,9 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
         internal static bool TrySpill(ParkedControls stack)
         {
-            if (stack.Count == 0 || Volatile.Read(ref s_fullCount) == MagazineLimit)
+            if (stack.Count == 0
+                || (Volatile.Read(ref s_fullCount) == MagazineLimit
+                    && Volatile.Read(ref s_epoch) == NativeStorageReuse.SharedEpoch))
             {
                 return false;
             }
@@ -594,6 +604,53 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 }
 
                 return true;
+            }
+        }
+
+        internal static NativeBuilderControl<T>? TryTakeOne(nuint byteLength)
+        {
+            lock (s_gate)
+            {
+                DiscardIfStale();
+                for (int magIndex = s_fullCount - 1; magIndex >= 0; magIndex--)
+                {
+                    Magazine magazine = s_full[magIndex]!;
+                    for (int itemIndex = magazine.Count - 1; itemIndex >= 0; itemIndex--)
+                    {
+                        NativeBuilderControl<T> candidate = magazine.Items[itemIndex]!;
+                        nuint bytes = candidate._spare.ByteLength;
+                        if (!Fits(bytes, byteLength))
+                        {
+                            continue;
+                        }
+
+                        int lastItem = --magazine.Count;
+                        magazine.Items[itemIndex] = magazine.Items[lastItem];
+                        magazine.Items[lastItem] = null;
+                        magazine.Bytes -= bytes;
+                        s_bytes -= bytes;
+                        if (lastItem == 0)
+                        {
+                            int tailCount = s_fullCount - 1 - magIndex;
+                            if (tailCount > 0)
+                            {
+                                Array.Copy(s_full, magIndex + 1, s_full, magIndex, tailCount);
+                            }
+
+                            int newFullCount = s_fullCount - 1;
+                            s_full[newFullCount] = null;
+                            Volatile.Write(ref s_fullCount, newFullCount);
+                            if (s_emptyCount != MagazineLimit)
+                            {
+                                s_empty[s_emptyCount++] = magazine;
+                            }
+                        }
+
+                        return candidate;
+                    }
+                }
+
+                return null;
             }
         }
 

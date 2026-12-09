@@ -4,10 +4,10 @@ using System.Numerics;
 
 namespace Supprocom.NativeAllocationManagement.Performance;
 
-/// <summary>Stress modes for NativeConcurrentArena: churn on every thread's lane, and lane owners exiting while others work.</summary>
+/// <summary>Stress modes for per-thread NativeArena instances: churn and short-lived worker threads.</summary>
 internal static class ArenaStress
 {
-    private const long ReleaseAtBytes = 32L << 20;
+    private const long ReleaseAtBytes = 8L << 20;
 
     internal static int Run(int threads, int seconds, string scenario)
     {
@@ -21,69 +21,62 @@ internal static class ArenaStress
             throw new ArgumentException("Scenario must be churn, threads or all.", nameof(scenario));
         }
 
-        using NativeConcurrentArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         ConcurrentDictionary<nint, byte> marks = new();
-        // Arena ranges are only freed together, so workers hold the read side per batch and the release takes the write side.
-        using ReaderWriterLockSlim gate = new();
         return StressRun.Run(
             "stress-arena",
             scenario,
             threads,
-            extra: 1,
+            extra: 0,
             seconds,
             (run, i) =>
-                i == threads ? Maintain(arena, run, gate, marks)
-                : scenario is "threads" && i / 2 % 2 == 1 ? (i % 2 == 0 ? Spawn<int>(arena, run, gate, marks, i) : Spawn<byte>(arena, run, gate, marks, i))
-                : i % 2 == 0 ? Churn<int>(arena, run, gate, marks, i, long.MaxValue) : Churn<byte>(arena, run, gate, marks, i, long.MaxValue),
-            run =>
-            {
-                arena.ReleaseLeasesToNativeMemory();
-                NativeOwnerStatistics stats = arena.GetStatistics();
-                if (stats.RequestedBytes != 0 || stats.BorrowedBytes != 0)
-                {
-                    run.Fail($"arena: {stats.RequestedBytes} requested and {stats.BorrowedBytes} borrowed bytes after release");
-                }
-
-                arena.Dispose();
-                stats = arena.GetStatistics();
-                if (stats.OutstandingNativeBytes != 0)
-                {
-                    run.Fail($"arena: {stats.OutstandingNativeBytes} outstanding native bytes after dispose");
-                }
-            });
+                scenario is "threads" && i / 2 % 2 == 1
+                    ? (i % 2 == 0 ? Spawn<int>(run, marks, i) : Spawn<byte>(run, marks, i))
+                    : (i % 2 == 0 ? Churn<int>(run, marks, i, long.MaxValue) : Churn<byte>(run, marks, i, long.MaxValue)),
+            _ => marks.Clear());
     }
 
-    private static long Churn<T>(NativeConcurrentArena arena, StressRun run, ReaderWriterLockSlim gate, ConcurrentDictionary<nint, byte> marks, int id, long limit)
+    private static long Churn<T>(StressRun run, ConcurrentDictionary<nint, byte> marks, int id, long limit)
         where T : unmanaged, INumber<T>
     {
+        using NativeArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         Random rng = new();
         long n = 0;
         while (n < limit && !run.Stopped)
         {
-            gate.EnterReadLock();
-            try
+            for (int batch = 0; batch < 32 && n < limit; batch++, n++)
             {
-                for (int batch = 0; batch < 32 && n < limit; batch++, n++)
-                {
-                    ChurnOnce<T>(arena, run, rng, ((long)id << 40) + (n * 131), marks);
-                }
+                ChurnOnce<T>(arena, run, rng, ((long)id << 40) + (n * 131), marks);
             }
-            finally
+
+            if (arena.GetStatistics().RequestedBytes >= ReleaseAtBytes)
             {
-                gate.ExitReadLock();
+                arena.Reset();
             }
+            else
+            {
+                arena.RecycleScoped();
+            }
+        }
+
+        arena.Reset();
+        NativeOwnerStatistics stats = arena.GetStatistics();
+        if (stats.RequestedBytes != 0 || stats.BorrowedBytes != 0)
+        {
+            run.Fail($"arena: {stats.RequestedBytes} requested and {stats.BorrowedBytes} borrowed bytes after reset");
         }
 
         return n;
     }
 
-    private static void ChurnOnce<T>(NativeConcurrentArena arena, StressRun run, Random rng, long tag, ConcurrentDictionary<nint, byte> marks)
+    private static void ChurnOnce<T>(NativeArena arena, StressRun run, Random rng, long tag, ConcurrentDictionary<nint, byte> marks)
         where T : unmanaged, INumber<T>
     {
         int length = 1 << rng.Next(0, 12);
         length += rng.Next(length);
         T value = T.CreateTruncating(tag);
-        ConcurrentArenaLease<T> lease = arena.Scratch<T>(length, writer => writer.Fill(value));
+        scoped ArenaLease<T> lease = (tag & 1) == 0
+            ? arena.Scratch<T>(length, writer => writer.Fill(value))
+            : arena.ScratchScoped<T>(length, writer => writer.Fill(value));
         if (Run<T, StressCheck<T>>(lease, (tag, 0, null, false)) != 0)
         {
             run.Fail("Scratch(length, initializer) content is wrong");
@@ -99,19 +92,18 @@ internal static class ArenaStress
             Thread.Yield();
         }
 
-        if (Run<T, StressCheck<T>>(lease, (tag + 1, 1, marks, false)) != 0)
+        if (Run<T, StressCheck<T>>(lease, (tag + 1, 1, marks, true)) != 0)
         {
             run.Fail("tag read-back is wrong");
         }
     }
 
-    private static int Run<T, TProcessor>(ConcurrentArenaLease<T> lease, StressState state)
+    private static int Run<T, TProcessor>(scoped ArenaLease<T> lease, StressState state)
         where T : unmanaged, INumber<T>
         where TProcessor : struct, INativeSpanProcessor<T, StressState, int> =>
         lease.Read(view => TProcessor.Invoke(view.AsSpan(), in state));
 
-    // Each child thread becomes a lane owner for a few batches, then exits.
-    private static long Spawn<T>(NativeConcurrentArena arena, StressRun run, ReaderWriterLockSlim gate, ConcurrentDictionary<nint, byte> marks, int id)
+    private static long Spawn<T>(StressRun run, ConcurrentDictionary<nint, byte> marks, int id)
         where T : unmanaged, INumber<T>
     {
         Random rng = new();
@@ -124,7 +116,7 @@ internal static class ArenaStress
             {
                 int slot = k;
                 long limit = 1 + rng.Next(40);
-                children[k] = new Thread(() => counts[slot] = Churn<T>(arena, run, gate, marks, (id * 1000) + slot, limit));
+                children[k] = new Thread(() => counts[slot] = Churn<T>(run, marks, (id * 1000) + slot, limit));
                 children[k].Start();
             }
 
@@ -137,38 +129,5 @@ internal static class ArenaStress
         }
 
         return total;
-    }
-
-    private static long Maintain(NativeConcurrentArena arena, StressRun run, ReaderWriterLockSlim gate, ConcurrentDictionary<nint, byte> marks)
-    {
-        long releases = 0;
-        while (!run.Stopped)
-        {
-            Thread.Sleep(1);
-            if (arena.GetStatistics().RequestedBytes < ReleaseAtBytes)
-            {
-                continue;
-            }
-
-            gate.EnterWriteLock();
-            try
-            {
-                marks.Clear();
-                if (releases++ % 2 == 0)
-                {
-                    arena.ReleaseLeasesToGarbageCollector();
-                }
-                else
-                {
-                    arena.ReleaseLeasesToNativeMemory();
-                }
-            }
-            finally
-            {
-                gate.ExitWriteLock();
-            }
-        }
-
-        return releases;
     }
 }

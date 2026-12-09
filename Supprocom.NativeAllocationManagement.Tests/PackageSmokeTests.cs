@@ -196,9 +196,8 @@ public sealed class PackageSmokeTests
                     NativeOwnerDiagnosticOracle.RunPool(capacity);
                     NativeOwnerDiagnosticOracle.RunArena(capacity);
                     NativeOwnerDiagnosticOracle.RunRegion(capacity);
-                    NativeOwnerDiagnosticOracle.RunSynchronizedPool(capacity);
                 }
-                System.Console.WriteLine("owner-oracle schemas=2 fields=47 tracing-modes=2 paths=builder,workspace,pool,arena,region,roots cleanup=complete");
+                System.Console.WriteLine("owner-oracle schemas=2 fields=47 tracing-modes=2 paths=builder,workspace,pool,arena,region cleanup=complete");
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
             CommandResult restore = await RunDotnetAsync(
@@ -208,7 +207,7 @@ public sealed class PackageSmokeTests
             Assert.True(build.ExitCode == 0, build.Output);
             CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
-            Assert.Contains("owner-oracle schemas=2 fields=47 tracing-modes=2 paths=builder,workspace,pool,arena,region,roots cleanup=complete", run.Output, StringComparison.Ordinal);
+            Assert.Contains("owner-oracle schemas=2 fields=47 tracing-modes=2 paths=builder,workspace,pool,arena,region cleanup=complete", run.Output, StringComparison.Ordinal);
         }
         finally { DeleteConsumerRoot(consumerRoot); }
     }
@@ -235,8 +234,7 @@ public sealed class PackageSmokeTests
                     NativeTraceDiagnosticOracle.RunReservation(capacity);
                 }
                 NativeTraceDiagnosticOracle.RunOwnerlessRefusal();
-                NativeTraceDiagnosticOracle.RunGenerationZero();
-                System.Console.WriteLine("trace-oracle schemas=1 fields=12 tracing-modes=3 paths=growth,reservation,ownerless,generation-zero cleanup=complete");
+                System.Console.WriteLine("trace-oracle schemas=1 fields=12 tracing-modes=3 paths=growth,reservation,ownerless cleanup=complete");
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
             CommandResult restore = await RunDotnetAsync(
@@ -246,7 +244,7 @@ public sealed class PackageSmokeTests
             Assert.True(build.ExitCode == 0, build.Output);
             CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
-            Assert.Contains("trace-oracle schemas=1 fields=12 tracing-modes=3 paths=growth,reservation,ownerless,generation-zero cleanup=complete", run.Output, StringComparison.Ordinal);
+            Assert.Contains("trace-oracle schemas=1 fields=12 tracing-modes=3 paths=growth,reservation,ownerless cleanup=complete", run.Output, StringComparison.Ordinal);
         }
         finally { DeleteConsumerRoot(consumerRoot); }
     }
@@ -513,10 +511,9 @@ public sealed class PackageSmokeTests
                 {
                     public static void Run()
                     {
-                        using NativeConcurrentPool<int> pool = new(doNotLeaseOnDeclaration: true);
-                        pool.LeaseFromMemory();
+                        using NativePool<int> pool = new();
                         {
-                            ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                            Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
                             values.Access(static view => view[0] = 7);
                             values.Dispose();
                         }
@@ -530,41 +527,30 @@ public sealed class PackageSmokeTests
                             local.Access(static values => values[0] = 7);
                         }
 
-                        using NativeConcurrentArena arena = new(doNotLeaseOnDeclaration: true);
-                        arena.LeaseFromMemory();
+                        using NativeArena arena = new();
                         {
-                            using ConcurrentPooled<int> faces = pool.Rent(1, static writer => writer.Fill(default!));
-                            using ConcurrentPooled<int> vertices = pool.Rent(1, static writer => writer.Fill(default!));
-                            using ConcurrentPooled<int> indices = pool.Rent(1, static writer => writer.Fill(default!));
-                            ConcurrentArenaLease<int> slices = arena.Scratch<int>(1, static writer => writer.Fill(default!));
-                            ConcurrentArenaLease<byte> upload = arena.Scratch<byte>(1, static writer => writer.Fill(default!));
+                            using Pooled<int> faces = pool.Rent(1, static writer => writer.Fill(default!));
+                            using Pooled<int> vertices = pool.Rent(1, static writer => writer.Fill(default!));
+                            ArenaLease<int> slices = arena.Scratch<int>(1, static writer => writer.Fill(default!));
+                            ArenaLease<byte> upload = arena.Scratch<byte>(1, static writer => writer.Fill(default!));
                             NativeLeaseOperations.Access(
                                 faces,
                                 vertices,
-                                indices,
-                                slices,
-                                upload,
-                                static (faceView, vertexView, indexView, sliceView, uploadView) =>
+                                static (faceView, vertexView) =>
                                 {
                                     faceView[0] = 1;
                                     vertexView[0] = faceView[0];
-                                    indexView[0] = vertexView[0];
-                                    sliceView[0] = indexView[0];
-                                    uploadView[0] = 1;
                                 });
-                        }
-                        {
-                            ConcurrentArenaLease<string> labels = arena.Scratch<string>(1, static writer => writer.Fill(default!));
-                            labels.Access(static view => view[0] = "package");
+                            slices.Access(static sliceView => sliceView[0] = 1);
+                            upload.Access(static uploadView => uploadView[0] = 1);
                         }
 
-                        arena.ReleaseLeasesToNativeMemory();
+                        arena.Reset();
                         _ = arena.TrimRetainedMemory();
                         _ = arena.TrimRetainedMemoryByBytes(1);
-                        _ = arena.TrimRetainedMemoryByLeaseSize<int>(1);
 
                         {
-                            scoped ConcurrentArenaLease<int> scopedValues = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                            scoped ArenaLease<int> scopedValues = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
                             scopedValues.Access(static view => view[0] = 9);
                         }
 
@@ -1333,95 +1319,6 @@ public sealed class PackageSmokeTests
     }
 
     [Fact]
-    public async Task PackageReferenceStorageUsesNativeSlotsForReferencesAcrossReuse()
-    {
-        PackageEvidence package = await GetPackageAsync();
-        WriteEvidence(package);
-        string consumerRoot = CreateConsumerRoot();
-        try
-        {
-            WriteConsumerProject(consumerRoot, package, excludeAnalyzer: false, suppressDiagnostics: false, executable: true);
-            await File.WriteAllTextAsync(
-                Path.Combine(consumerRoot, "Program.cs"),
-                """
-                using Supprocom.NativeAllocationManagement;
-
-                public struct ReferenceCell
-                {
-                    public string? Text { get; set; }
-                    public int Number { get; set; }
-                }
-
-                public static class Consumer
-                {
-                    public static int Main()
-                    {
-                        bool valid = true;
-                        NativeConcurrentPool<string> pool = new(preLease: 2);
-                        ConcurrentPooled<string> first = pool.Rent(2, static writer => writer.Fill(default!));
-                        first.Access(static view =>
-                        {
-                            view[0] = "first";
-                            view[1] = "second";
-                        });
-                        valid &= first.Read(static view =>
-                            view[0] == "first" && view[1] == "second");
-
-                        first.Dispose();
-                        ConcurrentPooled<string> reused = pool.Rent(2, static writer => writer.Fill(default!));
-                        valid &= reused.Read(static view =>
-                            view[0] is null && view[1] is null);
-
-                        reused.Dispose();
-                        pool.Dispose();
-
-                        NativeConcurrentArena arena = new();
-                        {
-                            ConcurrentArenaLease<ReferenceCell> firstArena = arena.Scratch<ReferenceCell>(1, static writer => writer.Fill(default!));
-                            firstArena.Access(static view =>
-                                view[0] = new ReferenceCell
-                                {
-                                    Text = "arena",
-                                    Number = 4
-                                });
-                            valid &= firstArena.Read(static view =>
-                                view[0].Text == "arena"
-                                && view[0].Number == 4);
-                        }
-
-                        arena.ReleaseLeasesToNativeMemory();
-                        {
-                            ConcurrentArenaLease<ReferenceCell> reusedArena = arena.Scratch<ReferenceCell>(1, static writer => writer.Fill(default!));
-                            valid &= reusedArena.Read(static view =>
-                                view[0].Text is null
-                                && view[0].Number == 0);
-                        }
-
-                        arena.Dispose();
-                        return valid ? 0 : 15;
-                    }
-                }
-                """);
-
-            string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
-            Assert.True(restore.ExitCode == 0, restore.Output);
-
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
-            Assert.True(build.ExitCode == 0, build.Output);
-
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
-            Assert.True(run.ExitCode == 0, run.Output);
-        }
-        finally
-        {
-            DeleteConsumerRoot(consumerRoot);
-        }
-    }
-
-    [Fact]
     public async Task PackageAnalyzerRejectsScopedAcquisitionThroughNonExclusiveArenaReceiver()
     {
         PackageEvidence package = await GetPackageAsync();
@@ -1437,9 +1334,9 @@ public sealed class PackageSmokeTests
 
                 public static class Consumer
                 {
-                    public static void Run(NativeConcurrentArena arena)
+                    public static void Run(NativeArena arena)
                     {
-                        scoped ConcurrentArenaLease<int> values = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                        scoped ArenaLease<int> values = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
                         values.Access(static view => view[0] = 1);
                         arena.RecycleScoped();
                     }
@@ -1755,9 +1652,9 @@ public sealed class PackageSmokeTests
                 {
                     public static void Run()
                     {
-                        NativeConcurrentPool<int> pool = new(doNotLeaseOnDeclaration: true);
-                        _ = pool.Rent(1, static writer => writer.Fill(default!));
+                        NativePool<int> pool = new();
                         pool.Dispose();
+                        using Pooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
 
                         using (NativeRegion region = new())
                         {
@@ -1802,7 +1699,7 @@ public sealed class PackageSmokeTests
                 {
                     public static void Run()
                     {
-                        using NativeConcurrentArena arena = new();
+                        using NativeArena arena = new();
                         _ = arena.Lease<int>(1);
                     }
                 }
@@ -1884,8 +1781,8 @@ public sealed class PackageSmokeTests
                 {
                     public static void Run()
                     {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                        NativePool<int> pool = new();
+                        Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                         _ = value.TrimRetainedMemory();
                         pool.ReturnToNativeMemory();
                     }
@@ -1928,9 +1825,9 @@ public sealed class PackageSmokeTests
                 {
                     public static void AbandonNestedLease()
                     {
-                        NativeConcurrentPool<int> pool = new();
+                        NativePool<int> pool = new();
                         {
-                            ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                            Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                         }
 
                         pool.Dispose();
@@ -1938,9 +1835,9 @@ public sealed class PackageSmokeTests
 
                     public static void AbandonNestedLeaseBeforeOwnerDispose()
                     {
-                        NativeConcurrentPool<int> pool = new();
+                        NativePool<int> pool = new();
                         {
-                            ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                            Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                         }
 
                         pool.Dispose();
@@ -1987,9 +1884,9 @@ public sealed class PackageSmokeTests
                 {
                     public static void Run()
                     {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> stale = pool.Rent(1, static writer => writer.Fill(default!));
-                        pool.ReturnMemoryToNativeMemory();
+                        using NativePool<int> pool = new();
+                        Pooled<int> stale = pool.Rent(1, static writer => writer.Fill(default!));
+                        stale.Dispose();
                         _ = stale.Length;
                     }
                 }
@@ -2030,8 +1927,8 @@ public sealed class PackageSmokeTests
                 {
                     public static void Run()
                     {
-                        using NativeConcurrentPool<int> pool = new();
-                        using ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
+                        using NativePool<int> pool = new();
+                        using Pooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
                         values.Access(static view => view[0] = 7);
                     }
                 }
@@ -2061,10 +1958,11 @@ public sealed class PackageSmokeTests
         {
             public static void Run()
             {
-                NativeConcurrentPool<int> pool = new();
-                ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
-                pool.ReturnMemoryToNativeMemory();
-                pool.Dispose();
+                NativeArena arena = new();
+                ArenaLease<int> value = arena.Scratch<int>(1, static writer => writer.Fill(default!));
+                arena.Reset();
+                value.Access(static view => view[0] = 1);
+                arena.Dispose();
             }
         }
         """;
@@ -2186,66 +2084,6 @@ public sealed class PackageSmokeTests
     }
 
     [Fact]
-    public async Task DeferredReturnWarningFollowsConsumerWarningsAsErrorsPolicy()
-    {
-        PackageEvidence package = await GetPackageAsync();
-        WriteEvidence(package);
-        string consumerRoot = CreateConsumerRoot();
-        try
-        {
-            WriteConsumerProject(
-                consumerRoot,
-                package,
-                excludeAnalyzer: false,
-                suppressDiagnostics: false);
-            await File.WriteAllTextAsync(
-                Path.Combine(consumerRoot, "Consumer.cs"),
-                """
-                using Supprocom.NativeAllocationManagement;
-
-                public static class Consumer
-                {
-                    public static void Run()
-                    {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> values = pool.Rent(1, static writer => writer.Fill(default!));
-                        pool.ReturnMemoryToGarbageCollector();
-                        pool.Dispose();
-                    }
-                }
-                """);
-
-            string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
-            Assert.True(restore.ExitCode == 0, restore.Output);
-
-            CommandResult warningBuild = await RunDotnetAsync(
-                $"build \"{project}\" --no-restore --nologo",
-                consumerRoot);
-            Assert.True(warningBuild.ExitCode == 0, warningBuild.Output);
-            Assert.Contains("warning NAM1017", warningBuild.Output, StringComparison.OrdinalIgnoreCase);
-
-            WriteConsumerProject(
-                consumerRoot,
-                package,
-                excludeAnalyzer: false,
-                suppressDiagnostics: false,
-                treatWarningsAsErrors: true);
-            CommandResult errorBuild = await RunDotnetAsync(
-                $"build \"{project}\" --no-restore --nologo",
-                consumerRoot);
-            Assert.True(errorBuild.ExitCode != 0, errorBuild.Output);
-            Assert.Contains("error NAM1017", errorBuild.Output, StringComparison.OrdinalIgnoreCase);
-        }
-        finally
-        {
-            DeleteConsumerRoot(consumerRoot);
-        }
-    }
-
-    [Fact]
     public async Task NativeMemoryReturnLiveRootIsAHardPackageAnalyzerError()
     {
         PackageEvidence package = await GetPackageAsync();
@@ -2263,10 +2101,11 @@ public sealed class PackageSmokeTests
                 {
                     public static void Run()
                     {
-                        NativeConcurrentPool<int> pool = new();
-                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
-                        pool.ReturnMemoryToNativeMemory();
-                        pool.Dispose();
+                        NativeArena arena = new();
+                        ArenaLease<int> value = arena.Scratch<int>(1, static writer => writer.Fill(default!));
+                        arena.Reset();
+                        value.Access(static view => view[0] = 1);
+                        arena.Dispose();
                     }
                 }
                 """);
@@ -2308,9 +2147,9 @@ public sealed class PackageSmokeTests
                 {
                     public static void Run()
                     {
-                        using NativeConcurrentArena arena = new();
+                        using NativeArena arena = new();
                         {
-                            scoped ConcurrentArenaLease<int> values = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
+                            scoped ArenaLease<int> values = arena.ScratchScoped<int>(1, static writer => writer.Fill(default!));
                             values.Access(static view => view[0] = 1);
                         }
                     }
@@ -2365,211 +2204,39 @@ public sealed class PackageSmokeTests
                 {
                     public static int Main()
                     {
-                        NativeConcurrentPool<int> deferredPool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-                        ConcurrentPooled<int> borrowed = deferredPool.Rent(1, static writer => writer.Fill(default!));
-                        bool deferredRefused = false;
-                        bool callbackCompleted = false;
-                        borrowed.Access(span =>
-                        {
-                            try
-                            {
-                                deferredPool.ReturnMemoryToGarbageCollector();
-                            }
-                            catch (NativeAllocationInUseException)
-                            {
-                                deferredRefused = true;
-                            }
-
-                            span[0] = 42;
-                            callbackCompleted = deferredRefused && span[0] == 42;
-                        });
-                        if (!callbackCompleted)
-                        {
-                            return 12;
-                        }
-
-                        borrowed.Dispose();
-                        deferredPool.ReturnMemoryToGarbageCollector();
-                        try
-                        {
-                            _ = borrowed.Read(static view => view.Length);
-                            return 13;
-                        }
-                        catch (System.Exception exception) when (exception is NativeAllocationException or System.ObjectDisposedException)
-                        {
-                        }
-
-                        deferredPool.LeaseFromMemory();
-                        ConcurrentPooled<int> current = deferredPool.Rent(1, static writer => writer.Fill(default!));
-                        if (current.Read(static view => view[0]) != 0)
-                        {
-                            return 14;
-                        }
-
-                        current.Dispose();
-                        deferredPool.Dispose();
-
-                        NativeConcurrentPool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-                        ConcurrentPooled<int> stale = pool.Rent(1, static writer => writer.Fill(default!));
-                        try
-                        {
-                            pool.ReturnMemoryToNativeMemory();
-                            return 15;
-                        }
-                        catch (NativeAllocationInUseException)
-                        {
-                            stale.Dispose();
-                        }
-
-                        pool.ReturnMemoryToNativeMemory();
+                        using NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                        Pooled<int> stale = pool.Rent(1, static writer => writer.Fill(default!));
+                        stale.Dispose();
                         try
                         {
                             _ = stale.Read(static view => view.Length);
                             return 10;
                         }
-                        catch (System.Exception exception) when (exception is NativeAllocationException or System.ObjectDisposedException)
+                        catch (NativeAllocationReturnedException)
                         {
-                            pool.Dispose();
                         }
 
-                        NativeConcurrentPool<int> guardedPool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-                        ConcurrentPooled<int> guarded = guardedPool.Rent(1, static writer => writer.Fill(default!));
+                        using NativeArena guardedArena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                        ArenaLease<int> guarded = guardedArena.Scratch<int>(1, static writer => writer.Fill(default!));
                         try
                         {
-                            guarded.Access(_ => guardedPool.ReturnMemoryToNativeMemory());
+                            guarded.Access(_ => guardedArena.Reset());
                             return 11;
                         }
                         catch (NativeAllocationInUseException)
                         {
-                            guarded.Dispose();
-                            guardedPool.Dispose();
+                        }
+
+                        guardedArena.Reset();
+                        try
+                        {
+                            _ = guarded.Read(static view => view.Length);
+                            return 12;
+                        }
+                        catch (NativeAllocationReturnedException)
+                        {
                             return 0;
                         }
-                    }
-                }
-                """);
-
-            string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
-            Assert.True(restore.ExitCode == 0, restore.Output);
-
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
-            Assert.True(build.ExitCode == 0, build.Output);
-
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
-            Assert.True(run.ExitCode == 0, run.Output);
-        }
-        finally
-        {
-            DeleteConsumerRoot(consumerRoot);
-        }
-    }
-
-    [Fact]
-    public async Task SuppressedAnalyzerStillGetsOwnerWideReturnAndDetachedGenerationGuards()
-    {
-        PackageEvidence package = await GetPackageAsync();
-        WriteEvidence(package);
-        string consumerRoot = CreateConsumerRoot();
-        try
-        {
-            WriteConsumerProject(consumerRoot, package, excludeAnalyzer: false, suppressDiagnostics: true, executable: true);
-            await File.WriteAllTextAsync(
-                Path.Combine(consumerRoot, "Program.cs"),
-                """
-                using Supprocom.NativeAllocationManagement;
-
-                public static class Consumer
-                {
-                    public static int Main()
-                    {
-                        NativeConcurrentPool<int> strictPool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-                        ConcurrentPooled<int> strictBorrow = strictPool.Rent(1, static writer => writer.Fill(default!));
-                        bool strictRejected = false;
-                        bool releaseRejected = false;
-                        strictBorrow.Access(span =>
-                        {
-                            try
-                            {
-                                strictPool.ReleaseLeasesToGarbageCollector();
-                            }
-                            catch (NativeAllocationInUseException)
-                            {
-                                releaseRejected = true;
-                            }
-
-                            try
-                            {
-                                strictPool.ReturnMemoryToNativeMemory();
-                            }
-                            catch (NativeAllocationInUseException)
-                            {
-                                strictRejected = true;
-                            }
-
-                            span[0] = 41;
-                            strictRejected &= releaseRejected && span[0] == 41;
-                        });
-
-                        if (!strictRejected)
-                        {
-                            return 1;
-                        }
-
-                        strictBorrow.Dispose();
-                        strictPool.ReturnMemoryToNativeMemory();
-                        strictPool.Dispose();
-
-                        NativeConcurrentPool<int> gcPool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
-                        ConcurrentPooled<int> detachedBorrow = gcPool.Rent(1, static writer => writer.Fill(default!));
-                        bool detachedOperationWasValid = false;
-                        detachedBorrow.Access(span =>
-                        {
-                            bool refused = false;
-                            try
-                            {
-                                gcPool.ReleaseLeasesToGarbageCollector();
-                            }
-                            catch (NativeAllocationInUseException)
-                            {
-                                refused = true;
-                            }
-
-                            try
-                            {
-                                gcPool.ReturnMemoryToGarbageCollector();
-                                refused = false;
-                            }
-                            catch (NativeAllocationInUseException)
-                            {
-                            }
-
-                            span[0] = 19;
-                            detachedOperationWasValid = refused && span[0] == 19;
-                        });
-
-                        if (!detachedOperationWasValid)
-                        {
-                            return 2;
-                        }
-
-                        detachedBorrow.Dispose();
-                        gcPool.ReleaseLeasesToGarbageCollector();
-                        gcPool.ReturnMemoryToGarbageCollector();
-                        gcPool.LeaseFromMemory();
-                        ConcurrentPooled<int> fresh = gcPool.Rent(1, static writer => writer.Fill(default!));
-                        bool freshWasZeroed = fresh.Read(static view => view[0]) == 0;
-                        fresh.Dispose();
-                        gcPool.ReturnMemoryToNativeMemory();
-                        gcPool.Dispose();
-                        if (!freshWasZeroed)
-                        {
-                            return 3;
-                        }
-
-                        return 0;
                     }
                 }
                 """);
@@ -2853,7 +2520,7 @@ public sealed class PackageSmokeTests
             """
             : string.Empty;
         string noWarn = suppressDiagnostics
-            ? "<NoWarn>$(NoWarn);NAM1003;NAM1004;NAM1007;NAM1009;NAM1017</NoWarn>"
+            ? "<NoWarn>$(NoWarn);NAM1003;NAM1004;NAM1007;NAM1009</NoWarn>"
             : string.Empty;
         File.WriteAllText(
             Path.Combine(consumerRoot, "Consumer.csproj"),

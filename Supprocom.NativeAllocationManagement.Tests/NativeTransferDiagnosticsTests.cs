@@ -168,28 +168,6 @@ public sealed class NativeTransferDiagnosticsTests
     }
 
     [Fact]
-    public void ReturnedAliasesDoNotRetainDetachedPooledPayloadStorage()
-    {
-        NativeMemoryBudget budget = new(128);
-        using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
-        NativeTransfer<int> alias = CreatePooledForCollection(pool);
-        long extent = budget.CaptureStatistics().CommittedBytes;
-        Assert.Equal(pool.Id, alias.CaptureSnapshot().OwnerId);
-        Assert.True(alias.CaptureSnapshot().AllocationId > 0);
-        Assert.Equal(extent, alias.CaptureSnapshot().OwnedBackingBytes);
-        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
-        alias.Dispose();
-        pool.ReturnMemoryToGarbageCollector();
-        Assert.Equal(1, alias.CaptureSnapshot().PayloadReturnCount);
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(extent, alias.CaptureSnapshot().PeakOwnedBackingBytes);
-        GC.KeepAlive(alias);
-    }
-
-    [Fact]
     public void ControlFieldStorageMatchesItsDeclaredRepresentationsWithoutInventedHeapHeaders()
     {
         using NativeTransfer<int> owner = CreateDirect(new(16));
@@ -216,21 +194,16 @@ public sealed class NativeTransferDiagnosticsTests
     [Theory]
     [InlineData(0, 0, false)]
     [InlineData(0, 1, false)]
-    [InlineData(1, 0, false)]
-    [InlineData(1, 1, false)]
     [InlineData(2, 0, false)]
     [InlineData(2, 1, false)]
     [InlineData(0, 0, true)]
     [InlineData(0, 1, true)]
-    [InlineData(1, 0, true)]
-    [InlineData(1, 1, true)]
     [InlineData(2, 0, true)]
     [InlineData(2, 1, true)]
     public void ReturnedControlKeepsScalarIdentityButNoDescriptorCustody(int acquisition, int length, bool share)
     {
         NativeMemoryBudget budget = new(1_024, 32);
-        using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
-        NativeTransfer<int>? source = AcquireDescriptorControl(acquisition, length, budget, pool);
+        NativeTransfer<int>? source = AcquireDescriptorControl(acquisition, length, budget);
         NativeTransfer<int> observed = source.Value;
         NativeTransferStatistics initial = observed.CaptureSnapshot();
         Assert.True(initial.OwnerId > 0);
@@ -279,7 +252,6 @@ public sealed class NativeTransferDiagnosticsTests
             .GetProperty("BackingOrdinal", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(observed.ControlForTest())!);
         Assert.Null(typeof(NativeTransferControl<int>)
             .GetField("_backingBytes", BindingFlags.Instance | BindingFlags.NonPublic));
-        pool.Dispose();
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
         Assert.Equal(0, budget.CaptureStatistics().ReservedBytes);
     }
@@ -290,56 +262,6 @@ public sealed class NativeTransferDiagnosticsTests
         NativeTransfer<int> value = default;
         Assert.Throws<NativeAllocationUninitializedException>(() => value.CaptureSnapshot());
         Assert.Throws<NativeAllocationUninitializedException>(() => value.TryCompletePayloadReturn());
-    }
-
-    [Fact]
-    public void AllocatorNativeReturnIsRefusedWhileOwnedAndThenLeavesNoControlCleanup()
-    {
-        NativeMemoryBudget budget = new(128);
-        using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
-        NativeTransfer<int> owner = pool.RentTransferable(1, static writer => writer.Write(42));
-        long extent = owner.CaptureSnapshot().OwnedBackingBytes;
-        Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
-        NativeTransferStatistics live = owner.CaptureSnapshot();
-        Assert.True(live.BindingIsActive);
-        Assert.Equal(1, live.LiveUniqueOwnerCount);
-        Assert.Equal(extent, live.OwnedBackingBytes);
-        Assert.True(live.HasReturnObligation);
-        Assert.Equal(0, live.PayloadReturnCount);
-        owner.Dispose();
-        Assert.False(owner.CaptureSnapshot().BindingIsActive);
-        Assert.Equal(0, owner.CaptureSnapshot().LiveUniqueOwnerCount);
-        pool.ReturnMemoryToNativeMemory();
-        Assert.Equal(NativeTransferLifecycle.Returned, owner.CaptureSnapshot().Lifecycle);
-        Assert.Equal(extent, owner.CaptureSnapshot().PeakOwnedBackingBytes);
-        Assert.False(owner.CaptureSnapshot().HasReturnObligation);
-        Assert.Equal(1, owner.CaptureSnapshot().PayloadReturnCount);
-        Assert.Equal(1, budget.CaptureStatistics().FreeCount);
-    }
-
-    [Fact]
-    public void EnteredBorrowRefusesGcDetachUntilTheTransferIsDisposed()
-    {
-        NativeMemoryBudget budget = new(128);
-        using NativeConcurrentPool<int> pool = new(budget, 4, 0, NativeMemoryReturn.Free, false);
-        NativeTransfer<int> owner = pool.RentTransferable(1, static writer => writer.Write(42));
-        long extent = owner.CaptureSnapshot().OwnedBackingBytes;
-        owner.Access(view =>
-        {
-            Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToGarbageCollector);
-            NativeTransferStatistics entered = owner.CaptureSnapshot();
-            Assert.Equal(1, entered.ActiveBorrowCount);
-            Assert.Equal(extent, entered.OwnedBackingBytes);
-            Assert.Equal(42, view[0]);
-        });
-        Assert.Equal(extent, owner.CaptureSnapshot().OwnedBackingBytes);
-        owner.Dispose();
-        pool.ReturnMemoryToGarbageCollector();
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        GC.KeepAlive(owner);
     }
 
     [Fact]
@@ -390,7 +312,7 @@ public sealed class NativeTransferDiagnosticsTests
     }
 
     private static NativeTransfer<int> AcquireDescriptorControl(int acquisition, int length,
-        NativeMemoryBudget budget, NativeConcurrentPool<int> pool)
+        NativeMemoryBudget budget)
     {
         switch (acquisition)
         {
@@ -400,8 +322,6 @@ public sealed class NativeTransferDiagnosticsTests
                     for (int index = 0; index < length; index++) builder.Append(42);
                     return builder.Complete();
                 }
-            case 1:
-                return pool.RentTransferable(length, static writer => writer.Fill(42));
             case 2:
                 Assert.True(budget.TryReserve<int>(length, out NativeMemoryReservation<int>? permission, out _));
                 return NativeMemoryReservation<int>.Activate(ref permission, static writer => writer.Fill(42));
@@ -423,8 +343,4 @@ public sealed class NativeTransferDiagnosticsTests
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long ReadAbandonedFailureCount(WeakReference control) =>
         ((NativeTransferControl<int>)control.Target!).CaptureSnapshot(1).PayloadReturnFailureCount;
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeTransfer<int> CreatePooledForCollection(NativeConcurrentPool<int> pool) =>
-        pool.RentTransferable(1, static writer => writer.Write(42));
 }

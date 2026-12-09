@@ -50,7 +50,7 @@ public sealed class ArenaAnalyzerContractTests
     }
 
     [Fact]
-    public async Task ConcurrentArenaTracksItsOwnerAndLease()
+    public async Task ArenaTracksItsOwnerAndLease()
     {
         ImmutableArray<Diagnostic> valid =
             await AnalyzerContractTests.AnalyzeAsync(
@@ -60,8 +60,8 @@ public sealed class ArenaAnalyzerContractTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentArena arena = new();
-                    ConcurrentArenaLease<int> values = arena.Scratch<int>(1, static writer => writer.Write(7));
+                    using NativeArena arena = new();
+                    ArenaLease<int> values = arena.Scratch<int>(1, static writer => writer.Write(7));
                     values.Access(static view => view[0] = 11);
                 }
             }
@@ -76,9 +76,9 @@ public sealed class ArenaAnalyzerContractTests
             {
                 public static void Run()
                 {
-                    using NativeConcurrentArena arena = new();
-                    ConcurrentArenaLease<int> values = arena.Scratch<int>(1, static writer => writer.Write(7));
-                    arena.ReleaseLeasesToNativeMemory();
+                    using NativeArena arena = new();
+                    ArenaLease<int> values = arena.Scratch<int>(1, static writer => writer.Write(7));
+                    arena.Reset();
                     values.Access(static view => view[0] = 11);
                 }
             }
@@ -160,20 +160,20 @@ public sealed class ArenaAnalyzerContractTests
             {
                 public static void Run(int count)
                 {
-                    NativeConcurrentPool<int> pool = new();
+                    NativeArena arena = new();
                     for (int index = 0; index < count; index++)
                     {
                         try
                         {
-                            { scoped ConcurrentPooled<int> first = pool.LeaseScoped(2, static writer => writer.Fill(default!)); first.Access(view => view[0] = index); }
-                            { scoped ConcurrentPooled<int> second = pool.LeaseScoped(2, static writer => writer.Fill(default!)); second.Access(view => view[0] = index + 1); }
+                            { scoped ArenaLease<int> first = arena.ScratchScoped<int>(2, static writer => writer.Fill(default!)); first.Access(view => view[0] = index); }
+                            { scoped ArenaLease<int> second = arena.ScratchScoped<int>(2, static writer => writer.Fill(default!)); second.Access(view => view[0] = index + 1); }
                         }
                         finally
                         {
-                            pool.RecycleScoped();
+                            arena.RecycleScoped();
                         }
                     }
-                    pool.Dispose();
+                    arena.Dispose();
                 }
             }
             """);
@@ -215,64 +215,6 @@ public sealed class ArenaAnalyzerContractTests
             }
             """);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(declaration));
-    }
-
-    [Fact]
-    public async Task DelayedActivationMustBeProvenBeforeEveryAcquisition()
-    {
-        ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
-            """
-            using Supprocom.NativeAllocationManagement;
-            public static class Sample
-            {
-                public static void Run(bool activate)
-                {
-                    NativeConcurrentArena arena = new(doNotLeaseOnDeclaration: true);
-                    if (activate) arena.LeaseFromMemory();
-                    ConcurrentArenaLease<int> values = arena.Scratch<int>(1, static writer => writer.Fill(default!));
-                    arena.Dispose();
-                }
-            }
-            """);
-        Assert.Contains("NAM1009", AnalyzerContractTests.NativeDiagnostics(diagnostics), StringComparer.Ordinal);
-    }
-
-    [Fact]
-    public async Task PoolScopedAcquisitionsRequireTheMatchingCompletion()
-    {
-        ImmutableArray<Diagnostic> valid = await AnalyzerContractTests.AnalyzeAsync(
-            """
-            using Supprocom.NativeAllocationManagement;
-            public static class Sample
-            {
-                public static void Run()
-                {
-                    NativeConcurrentPool<int> pool = new();
-                    { scoped ConcurrentPooled<int> pooled = pool.LeaseScoped(2, static writer => writer.Fill(default!)); pooled.Access(static view => view[0] = 1); }
-                    pool.RecycleScoped();
-                    pool.Dispose();
-                }
-            }
-            """);
-        Assert.Empty(AnalyzerContractTests.NativeDiagnostics(valid));
-
-        ImmutableArray<Diagnostic> invalid = await AnalyzerContractTests.AnalyzeAsync(
-            """
-            using Supprocom.NativeAllocationManagement;
-            public static class Sample
-            {
-                public static void Run()
-                {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> value = pool.LeaseScoped(1, static writer => writer.Fill(default!));
-                    value.Dispose();
-                    pool.Dispose();
-                }
-            }
-            """);
-        string[] invalidIds = AnalyzerContractTests.NativeDiagnostics(invalid);
-        Assert.Contains("NAM1018", invalidIds, StringComparer.Ordinal);
-        Assert.DoesNotContain("NAM1003", invalidIds, StringComparer.Ordinal);
     }
 
     [Fact]
@@ -374,9 +316,10 @@ public sealed class ArenaAnalyzerContractTests
             {
                 public static void Run()
                 {
-                    NativeConcurrentPool<int> pool = new();
-                    ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                    NativePool<int> pool = new();
+                    Pooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
                     value.Access(_ => pool.Dispose());
+                    value.Dispose();
                 }
             }
             """);

@@ -129,17 +129,18 @@ public sealed class NativeSpecializedPreparedSafetyAnalyzerTests
                 public static void Run()
                 {
                     using NativePreparedPool<int> pool = new(new NativePoolPreparation(2, 2, 2), null);
-                    using NativeConcurrentArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+                    using NativeArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
                     using PreparedPooled<int> first = pool.Rent(1, static writer => writer.Write(7));
                     using PreparedPooled<int> second = pool.Rent(1, static writer => writer.Write(11));
                     NativeLeaseOperations.Access(first, second, static (a, b) => a[0] = b[0]);
                     try
                     {
-                        NativeLeaseOperations.InitializeScoped<int, int, int, int, int>(first, arena, 1, 1, 1, 1,
-                            static (input, a, b, c, d) => { a.Fill(input[0]); b.Fill(11); c.Fill(13); d.Fill(17); },
-                            out ConcurrentArenaLease<int> a, out ConcurrentArenaLease<int> b,
-                            out ConcurrentArenaLease<int> c, out ConcurrentArenaLease<int> d);
-                        NativeLeaseOperations.Access(a, b, c, d, static (_, _, _, _) => { });
+                        {
+                            scoped ArenaLease<int> a = arena.ScratchScoped<int>(1, static writer => writer.Fill(7));
+                            scoped ArenaLease<int> b = arena.ScratchScoped<int>(1, static writer => writer.Fill(11));
+                            a.Access(static span => span[0] += 1);
+                            b.Access(static span => span[0] += 1);
+                        }
                     }
                     finally { arena.RecycleScoped(); }
                 }

@@ -92,52 +92,21 @@ public sealed class NativeEventDiagnosticContractTests
     }
 
     [Fact]
-    public void DetachedGenerationCompletesOneOfTheTwoLegalFinalizerOrders()
+    public void LegacyGenerationTraceKindsRemainValueRepresentable()
     {
-        nuint extent = OperatingSystem.IsWindows() ? 4u : 64u;
         NativeMemoryBudget budget = new(128, 64);
         long before = Stopwatch.GetTimestamp();
-        long owner = DetachGeneration(budget);
-        for (int attempt = 0; attempt < 8 && budget.CaptureStatistics().CommittedBytes != 0; attempt++)
-        { GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); }
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        NativeMemoryTraceEvent[] actual = new NativeMemoryTraceEvent[5];
-        Assert.Equal(5, budget.CopyTraceTo(actual));
-        long after = Stopwatch.GetTimestamp();
-        NativeTraceDiagnosticOracle.Expected[] expected =
+        budget.RecordGenerationTransition(NativeMemoryTraceKind.GenerationDetached, ownerId: 17, generation: 2, bytes: 64);
+        budget.RecordGenerationTransition(NativeMemoryTraceKind.GenerationRetired, ownerId: 17, generation: 2, bytes: 64);
+        budget.RecordGenerationTransition(NativeMemoryTraceKind.GenerationQuarantined, ownerId: 17, generation: 2, bytes: 64);
+        budget.RecordGenerationTransition(NativeMemoryTraceKind.GenerationReleased, ownerId: 17, generation: 2, bytes: 64);
+        NativeEventDiagnosticOracle.Verify(budget, before,
         [
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Admitted, extent, 0, (long)extent, owner),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Allocated, extent, (long)extent, 0, owner, ordinal: 1),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationDetached, extent, (long)extent, 0, owner, correlation: 0, generation: 0),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Released, extent, 0, 0, owner, ordinal: 1),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationReleased, extent, 0, 0, owner, correlation: 0, generation: 0)
-        ];
-        for (int index = 0; index < actual.Length; index++)
-        {
-            NativeTraceDiagnosticOracle.Expected declared = expected[index] with { Sequence = index + 1, TimestampTicks = before, BudgetId = budget.Id };
-            if (index == 4)
-            {
-                // Generation and segment finalizers are independently scheduled.
-                // Both complete, predeclared legal models must retain the exact
-                // physical free event; zero does not mean fabricated release.
-                Assert.True(actual[index].RequestedBytes == 0 || actual[index].RequestedBytes == extent);
-                Exception? retainedModel = Record.Exception(() => NativeTraceDiagnosticOracle.Verify(actual[index], declared, after));
-                if (retainedModel is not null) NativeTraceDiagnosticOracle.Verify(actual[index], declared with { RequestedBytes = 0 }, after);
-            }
-            else NativeTraceDiagnosticOracle.Verify(actual[index], declared, after);
-            if (index != 0) Assert.True(actual[index].TimestampTicks >= actual[index - 1].TimestampTicks);
-        }
-        Assert.Equal(1, budget.CaptureStatistics().FreeCount);
-        GC.KeepAlive(budget);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static long DetachGeneration(NativeMemoryBudget budget)
-    {
-        using NativeConcurrentPool<int> pool = new(budget, 1, 0, NativeMemoryReturn.Reuse, false);
-        long owner = pool.Id;
-        pool.ReturnMemoryToGarbageCollector();
-        return owner;
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationDetached, 64, 0, 0, 17, correlation: 2, generation: 2),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationRetired, 64, 0, 0, 17, correlation: 2, generation: 2),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationQuarantined, 64, 0, 0, 17, correlation: 2, generation: 2),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationReleased, 64, 0, 0, 17, correlation: 2, generation: 2)
+        ]);
     }
 
     [Fact]

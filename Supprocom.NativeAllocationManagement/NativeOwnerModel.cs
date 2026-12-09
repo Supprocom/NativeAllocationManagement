@@ -11,14 +11,8 @@ public enum NativeOwnerModel
     ThreadConfinedRegion,
     /// <summary>Thread-confined ordinary and scoped bump lanes with checked epochs.</summary>
     ThreadConfinedArena,
-    /// <summary>Synchronized typed storage with generations and managed-root support.</summary>
-    SynchronizedPool,
-    /// <summary>Synchronized lexical bump storage used by the runtime kernel.</summary>
-    SynchronizedRegion,
-    /// <summary>Synchronized ordinary/scoped bump storage with generations and fast lanes.</summary>
-    SynchronizedArena,
     /// <summary>One growable unmanaged block with exclusive builder admission and destructive completion.</summary>
-    SingleWriterBuilder,
+    SingleWriterBuilder = 7,
     /// <summary>One fixed zero-initialized unmanaged block with thread-confined bounded use.</summary>
-    ThreadConfinedWorkspace
+    ThreadConfinedWorkspace = 8
 }

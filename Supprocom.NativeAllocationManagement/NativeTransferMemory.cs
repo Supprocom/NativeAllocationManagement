@@ -39,11 +39,11 @@ internal partial class NativeTransferControl<T>
     // A direct block's pointer and length cannot change while one authority version is
     // Active: the shape is published before Active, and a move, disposal or sharing
     // conversion ends the version (and clears the manager's pointer, see RetireMemory)
-    // before the storage can go anywhere. A pooled lease can be invalidated by its pool,
-    // and an empty block has no address, so those managers keep the validating path.
+    // before the storage can go anywhere. An empty block has no address, so its manager
+    // keeps the validating path.
     private void ArmMemory(NativeTransferMemoryManager<T> manager, long authorityVersion)
     {
-        if (_kernel is null && _length > 0)
+        if (_length > 0)
         {
             manager.Arm(_block.Pointer);
             // Re-check after publishing the pointer: a disposal that ran meanwhile has already retired it.
@@ -65,38 +65,25 @@ internal partial class NativeTransferControl<T>
             ThrowMemoryDisposed();
         }
 
-        return MemoryExtent(out _);
+        return MemoryExtent();
     }
 
     // The storage this control holds, or an object-disposed failure when it has
     // been returned meanwhile (only a caller that races its own disposal sees it).
-    private unsafe Span<T> MemoryExtent(out NativeAllocation? allocation)
+    private unsafe Span<T> MemoryExtent()
     {
-        NativeOwnerKernel? kernel = _kernel;
-        allocation = null;
-        if (kernel is null)
+        IntPtr pointer = _block.Pointer;
+        if (pointer == IntPtr.Zero)
         {
-            IntPtr pointer = _block.Pointer;
-            if (pointer == IntPtr.Zero)
+            if (_length == 0 && Volatile.Read(ref _payloadReturned) == 0)
             {
-                if (_length == 0 && Volatile.Read(ref _payloadReturned) == 0)
-                {
-                    return default;
-                }
-
-                ThrowMemoryDisposed();
+                return default;
             }
 
-            return new Span<T>((void*)pointer, _length);
-        }
-
-        allocation = _allocationState;
-        if (allocation is null || !kernel.TransferAuthorityIsActive(allocation.GenerationState, allocation, _block.MetricsEpoch, _block.OwnerId))
-        {
             ThrowMemoryDisposed();
         }
 
-        return allocation.AsSpan<T>();
+        return new Span<T>((void*)pointer, _length);
     }
 
     internal unsafe void* PinMemory(long authorityVersion, int elementIndex)
@@ -104,20 +91,6 @@ internal partial class NativeTransferControl<T>
         if ((uint)elementIndex > (uint)_length)
         {
             throw new ArgumentOutOfRangeException(nameof(elementIndex));
-        }
-
-        // A pooled lease holds its generation for the pin, so the pool cannot
-        // be disposed or rolled over under it; a direct block needs no more
-        // than the count.
-        NativeOwnerKernel? kernel = _kernel;
-        NativeGeneration? generation = null;
-        if (kernel is not null)
-        {
-            generation = _allocationState?.GenerationState;
-            if (generation is null || !generation.TryEnterOperation())
-            {
-                ThrowMemoryDisposed();
-            }
         }
 
         // The increment is a full fence, as a borrow's admission is: either
@@ -130,30 +103,19 @@ internal partial class NativeTransferControl<T>
                 ThrowMemoryDisposed();
             }
 
-            Span<T> extent = MemoryExtent(out _);
+            Span<T> extent = MemoryExtent();
             return Unsafe.AsPointer(ref Unsafe.Add(ref MemoryMarshal.GetReference(extent), elementIndex));
         }
         catch
         {
-            ReleaseMemoryPin(kernel, generation);
+            UnpinMemory();
             throw;
         }
     }
 
     internal void UnpinMemory()
     {
-        NativeOwnerKernel? kernel = _kernel;
-        NativeGeneration? generation = kernel is null ? null : _allocationState?.GenerationState;
-        ReleaseMemoryPin(kernel, generation);
-    }
-
-    private void ReleaseMemoryPin(NativeOwnerKernel? kernel, NativeGeneration? generation)
-    {
         int remaining = Interlocked.Decrement(ref _pins);
-        if (generation is not null)
-        {
-            kernel!.ExitPinnedOperation(generation);
-        }
 
         // Dispose, or a move that found a callback, parked the control while
         // pinned; the last pin returns the storage.

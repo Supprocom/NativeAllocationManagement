@@ -48,10 +48,8 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         {
             (symbols.Region, symbols.Local),
             (symbols.Arena, symbols.ArenaLease),
-            (symbols.ConcurrentArena, symbols.ConcurrentArenaLease),
             (symbols.Pool, symbols.Pooled),
             (symbols.PreparedPool, symbols.PreparedPooled),
-            (symbols.ConcurrentPool, symbols.ConcurrentPooled),
         })
         {
             AddCanonicalAllocations(owner, lease);

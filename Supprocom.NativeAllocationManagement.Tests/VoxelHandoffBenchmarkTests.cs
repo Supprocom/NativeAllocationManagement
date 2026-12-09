@@ -3,8 +3,18 @@ using Supprocom.NativeAllocationManagement.Performance;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[Collection(ProcessCounterGroup.Name)]
 public sealed class VoxelHandoffBenchmarkTests
 {
+    private static void Settle()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        NativeEndedThreads.ReleaseEndedForTest();
+    }
+
     [VoxelDemonstrationFact]
     public void NativeUploadMatchesListMaterializationAndBlockCopy()
     {
@@ -20,6 +30,7 @@ public sealed class VoxelHandoffBenchmarkTests
     [VoxelDemonstrationFact]
     public async Task ManagedAndNativeWorkersProduceEquivalentEvidence()
     {
+        Settle();
         VoxelHandoffBenchmarkOptions options = new(
             WordCount: 8_192,
             Iterations: 4,
@@ -48,36 +59,37 @@ public sealed class VoxelHandoffBenchmarkTests
     [VoxelDemonstrationFact]
     public void NativePreparationCoversEverySimultaneousChannelOwner()
     {
-        using NativeConcurrentPool<uint> pool = new(8_192, NativeMemoryReturn.Free);
-        VoxelHandoffBenchmark.PrepareNativeHandoffStorage(pool, 8_192, static writer => writer.Fill(42));
-        long preparedAllocations = pool.GetStatistics().FreshSegmentAllocationCount;
-        using (NativeTransfer<uint> consumed = pool.RentTransferable(8_192, static writer => writer.Fill(43)))
-        using (NativeTransfer<uint> queued = pool.RentTransferable(8_192, static writer => writer.Fill(47)))
-        using (NativeTransfer<uint> produced = pool.RentTransferable(8_192, static writer => writer.Fill(53)))
+        Settle();
+        VoxelHandoffBenchmark.PrepareNativeHandoffStorage(8_192);
+        long preparedAllocations = NativeMemoryTestHooks.Snapshot().AllocationCount;
+        using (NativeTransfer<uint> consumed = NativeTransfer<uint>.Create(8_192, 43u))
+        using (NativeTransfer<uint> queued = NativeTransfer<uint>.Create(8_192, 47u))
+        using (NativeTransfer<uint> produced = NativeTransfer<uint>.Create(8_192, 53u))
         {
-            Assert.Equal(preparedAllocations, pool.GetStatistics().FreshSegmentAllocationCount);
+            Assert.Equal(preparedAllocations, NativeMemoryTestHooks.Snapshot().AllocationCount);
             Assert.Equal(43u, consumed.Read(static view => view[8_191]));
             Assert.Equal(47u, queued.Read(static view => view[8_191]));
             Assert.Equal(53u, produced.Read(static view => view[8_191]));
         }
-        Assert.Equal(0, pool.GetStatistics().RequestedBytes);
-        Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
     }
 
     [VoxelDemonstrationFact]
     public void OnePreleasedPayloadDoesNotCoverTheChannelOwnershipBound()
     {
-        using NativeConcurrentPool<uint> pool = new(8_192, NativeMemoryReturn.Free);
-        long initialAllocations = pool.GetStatistics().FreshSegmentAllocationCount;
-        using NativeTransfer<uint> consumed = pool.RentTransferable(8_192, static writer => writer.Fill(43));
-        using NativeTransfer<uint> queued = pool.RentTransferable(8_192, static writer => writer.Fill(47));
-        using NativeTransfer<uint> produced = pool.RentTransferable(8_192, static writer => writer.Fill(53));
-        Assert.True(pool.GetStatistics().FreshSegmentAllocationCount > initialAllocations);
+        Settle();
+        NativeStorageReuse.InvalidateCurrentThreadForTest();
+        NativeTransfer<uint>.Create(8_192, 41u).Dispose();
+        long initialAllocations = NativeMemoryTestHooks.Snapshot().AllocationCount;
+        using NativeTransfer<uint> consumed = NativeTransfer<uint>.Create(8_192, 43u);
+        using NativeTransfer<uint> queued = NativeTransfer<uint>.Create(8_192, 47u);
+        using NativeTransfer<uint> produced = NativeTransfer<uint>.Create(8_192, 53u);
+        Assert.True(NativeMemoryTestHooks.Snapshot().AllocationCount > initialAllocations);
     }
 
     [VoxelDemonstrationFact]
     public async Task NativeWorkerWithMinimalWarmupHasNoMeasuredBackingGrowth()
     {
+        Settle();
         VoxelHandoffWorkerEvidence evidence = await VoxelHandoffBenchmark.RunWorkerAsync(
             VoxelHandoffImplementation.Native,
             new VoxelHandoffBenchmarkOptions(WordCount: 8_192, Iterations: 32, WarmupIterations: 1, SampleCount: 2, Seed: 0x51A7)).ConfigureAwait(false);

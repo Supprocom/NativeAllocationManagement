@@ -78,12 +78,6 @@ internal static class NativeAllocationDiagnosticDescriptors
         "Pooled value crosses an unknown call",
         "Pooled value '{0}' cannot cross call '{1}'. The called API does not prove that it is non-retaining; pass copied managed data or invoke a span-based helper inside Access or Read.");
 
-    internal static readonly DiagnosticDescriptor DeferredReturnLiveValue = Create(
-        "NAM1017",
-        "Deferred pool return has live generation state",
-        "{0}.{1} ends its current pool generation while '{2}' is still live. {3}",
-        DiagnosticSeverity.Warning);
-
     internal static readonly DiagnosticDescriptor ScopedAcquisitionEscape = Create(
         "NAM1018",
         "Scoped acquisition must initialize a scoped local",

@@ -406,7 +406,6 @@ public sealed class NativeUtf8TableTests
             ImmutableArray.Create<DiagnosticAnalyzer>(
                 new NativeAllocationAnalyzer(),
                 new NativeBuilderWriteAnalyzer(),
-                new NativeLeaseStateAnalyzer(),
                 new NativeSpanLifetimeAnalyzer(),
                 new NativeObjectUsageAnalyzer()));
         return await analyzed.GetAllDiagnosticsAsync().ConfigureAwait(false);
