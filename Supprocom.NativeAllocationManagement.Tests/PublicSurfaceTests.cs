@@ -26,15 +26,19 @@ public sealed class PublicSurfaceTests
         Assert.Contains(
             assembly.GetTypes(),
             type => string.Equals(type.Name, "NativeLeaseStateFunc`3", StringComparison.Ordinal));
-        Assert.DoesNotContain(
-            assembly.GetTypes(),
-            type => string.Equals(type.Name, "ConcurrentPooled`1", StringComparison.Ordinal));
-        Assert.DoesNotContain(
-            assembly.GetTypes(),
-            type => string.Equals(type.Name, "ConcurrentArenaLease`1", StringComparison.Ordinal));
-        Assert.DoesNotContain(
-            assembly.GetTypes(),
-            type => string.Equals(type.Name, "NativeTransferPoolExtensions", StringComparison.Ordinal));
+        foreach (string obsoleteStubName in new[]
+        {
+            "Supprocom.NativeAllocationManagement.NativeConcurrentPool`1",
+            "Supprocom.NativeAllocationManagement.NativeConcurrentArena",
+            "Supprocom.NativeAllocationManagement.ConcurrentPooled`1",
+            "Supprocom.NativeAllocationManagement.ConcurrentArenaLease`1",
+            "Supprocom.NativeAllocationManagement.NativeTransferPoolExtensions",
+        })
+        {
+            Type stub = assembly.GetType(obsoleteStubName, throwOnError: true)!;
+            Assert.True(stub.GetCustomAttribute<ObsoleteAttribute>()?.IsError == true, obsoleteStubName);
+            Assert.Empty(stub.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly));
+        }
         Assert.Contains(typeof(NativeRegion).GetMethods(), static method => string.Equals(method.Name, "Lease", StringComparison.Ordinal));
         Assert.NotNull(typeof(NativePool<int>).GetMethod("GetStatistics"));
         Assert.NotNull(typeof(NativeArena).GetMethod("GetStatistics"));
