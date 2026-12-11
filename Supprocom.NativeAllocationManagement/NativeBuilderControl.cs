@@ -582,9 +582,9 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         private static Depot[] CreatePartitions()
         {
             Depot[] partitions = new Depot[(int)BitOperations.RoundUpToPowerOf2((uint)Environment.ProcessorCount)];
-            for (int i = 0; i < partitions.Length; i++)
+            foreach (ref Depot partition in partitions.AsSpan())
             {
-                partitions[i] = new Depot();
+                partition = new Depot();
             }
 
             return partitions;
