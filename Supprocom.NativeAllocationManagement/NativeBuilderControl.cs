@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -7,29 +8,33 @@ namespace Supprocom.NativeAllocationManagement;
 // builder writes, and Complete publishes it as the transfer control instead of
 // acquiring a second finalizable control.
 //
-// Controls are reused at any size and blocks up to ParkLimitBytes park with them
-// (a larger block goes to NativeLargeBlocks and its control parks without it),
-// except under tracing budgets or injected faults. Returning one (transfer
+// Controls are reused at any size and blocks up to MaxParkedBlockBytes park with
+// them (a larger block goes to NativeLargeBlocks and its control parks without
+// it), except under tracing budgets or injected faults. Returning one (transfer
 // Dispose, or builder Dispose before Complete) releases any budget charge and
-// parks the control with its block unbudgeted on a small per-thread stack. The next unbudgeted
+// parks the control with its block unbudgeted on a small per-thread stack (at most
+// ParkLimitBytes of blocks, or one block of any parkable size). The next unbudgeted
 // builder or transfer of the same element type takes a fitting block, and a
 // budgeted one takes an exact-length block after reserving capacity. A full
-// stack overflows as one magazine into the shared depot, from which other
-// threads take, so values created on one thread and returned on another are
+// stack overflows as one magazine into the shared depot (one partition per
+// processor), from which other threads take, so values created on one thread and returned on another are
 // reused too.
 internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     where T : unmanaged
 {
     private const int Building = 11;
-    // A transfer's spare block up to this size parks with its control; a
-    // larger one goes to NativeLargeBlocks and its control parks empty.
+    // The bytes of spare blocks one thread's stack holds together; an empty stack
+    // takes one block of any parkable size.
     private const nuint ParkLimitBytes = 1024 * 1024;
+    // A block up to this size parks with its control (alone on an otherwise empty stack when it
+    // is over ParkLimitBytes); a larger one goes to NativeLargeBlocks and its control parks empty.
+    private const nuint MaxParkedBlockBytes = Depot.LimitBytes;
     private const nuint SmallReuseBytes = 1024;
 
     private static readonly int s_parkedSlot = NativeThreadState.AllocateTypedSlot();
 
     // The depot keeps returned magazines for any thread, bounded per element
-    // type. Each full collection frees magazines no thread reused since the
+    // type and partition. Each full collection frees magazines no thread reused since the
     // previous one, as NativeLargeBlocks does, and all of them under high
     // memory load: kept storage is released in the end. A magazine is stamped
     // with the count of full collections when it spills into the depot.
@@ -320,8 +325,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
         NativeThreadState thread = NativeThreadState.Current;
         ParkedControls stack = thread.GetTyped<ParkedControls>(s_parkedSlot) ?? CreateParkedControls(thread);
-        // A block over ParkLimitBytes goes to NativeLargeBlocks and the control parks without it.
-        nuint parkedBytes = block.ByteLength <= ParkLimitBytes ? block.ByteLength : 0;
+        // A block over MaxParkedBlockBytes goes to NativeLargeBlocks and the control parks without it.
+        nuint parkedBytes = block.ByteLength <= MaxParkedBlockBytes ? block.ByteLength : 0;
         if (stack.HasRoom(thread, parkedBytes)
             || (!NativeBuilderDepotForTest.Disabled && Depot.TrySpill(stack) && stack.HasRoom(thread, parkedBytes)))
         {
@@ -473,12 +478,12 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     // budgeted acquisitions take only an exact match so committed bytes match
     // what the owner requested.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    // A control parked without a block (its block was over ParkLimitBytes) takes any request over that size.
+    // A control parked without a block (its block was over MaxParkedBlockBytes) takes any request over that size.
     private static bool Fits(nuint spareBytes, nuint byteLength, bool exactLength) =>
         (exactLength
             ? spareBytes == byteLength
             : spareBytes >= byteLength && spareBytes <= Math.Max(byteLength * 4, SmallReuseBytes))
-        || (spareBytes == 0 && byteLength > ParkLimitBytes);
+        || (spareBytes == 0 && byteLength > MaxParkedBlockBytes);
 
     // A parked spare is still counted, so reusing it records nothing. One from
     // an earlier measurement epoch would hide its next owner from the current
@@ -536,34 +541,132 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     // Full thread stacks travel between threads whole: a thread whose stack is
     // full hands all of it to the depot as one magazine, and a thread whose
     // stack is empty takes one back, so a producer-consumer pipeline pays one
-    // lock per stack of controls instead of one per control. Magazines already
+    // lock per stack of controls instead of one per control. The depot has one
+    // partition per processor (32 MiB each); a thread spills into and refills
+    // from its processor's partition first, then the others. Magazines already
     // hold parked controls, which published Disposed before they became visible.
     // Deep enough for a batch of thousands of transfers outstanding at once:
     // with 32 magazines, transfers past about 264 outstanding acquired a new
     // control and block each (16 ints: 51 ns per transfer with 256
     // outstanding, 255 ns with 1,024, 335 ns with 4,096). The bytes bound
     // still caps the blocks the depot keeps.
-    private static class Depot
+    private sealed class Depot
     {
-        private const int MagazineLimit = 512;
-        private const nuint LimitBytes = 4 * 1024 * 1024;
-        private static readonly Lock s_gate = new();
-        private static readonly Magazine?[] s_full = new Magazine?[MagazineLimit];
-        private static readonly Magazine?[] s_empty = new Magazine?[MagazineLimit];
-        private static int s_fullCount;
-        private static int s_emptyCount;
-        private static nuint s_bytes;
-        private static int s_epoch = NativeStorageReuse.SharedEpoch;
+        private const int MagazineLimit = 512; // per partition
+        internal const nuint LimitBytes = 32 * 1024 * 1024; // per partition
+        private readonly Lock _gate = new();
+        private readonly Magazine?[] _full = new Magazine?[MagazineLimit];
+        private readonly Magazine?[] _empty = new Magazine?[MagazineLimit];
+        private int _fullCount;
+        private int _emptyCount;
+        private nuint _bytes;
+        private int _epoch = NativeStorageReuse.SharedEpoch;
 
-        internal static bool HasFull => Volatile.Read(ref s_fullCount) != 0;
+        // One partition per processor, as ArrayPool<T>.Shared keeps one locked stack per core: async
+        // producers and consumers hop between pool threads, so the depot is their only path, and a
+        // single lock and cap made it the bottleneck. A thread uses its processor's partition first.
+        private static readonly Depot[] s_partitions = CreatePartitions();
+
+        private static Depot[] CreatePartitions()
+        {
+            Depot[] partitions = new Depot[(int)BitOperations.RoundUpToPowerOf2((uint)Environment.ProcessorCount)];
+            for (int i = 0; i < partitions.Length; i++)
+            {
+                partitions[i] = new Depot();
+            }
+
+            return partitions;
+        }
+
+        internal static bool HasFull
+        {
+            get
+            {
+                foreach (Depot partition in s_partitions)
+                {
+                    if (partition.HasFullHere)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        }
 
         internal static (int Count, long Bytes) CurrentEpochForTest()
         {
-            lock (s_gate)
+            int count = 0;
+            long bytes = 0;
+            foreach (Depot partition in s_partitions)
+            {
+                (int partitionCount, long partitionBytes) = partition.CurrentEpochForTestHere();
+                count += partitionCount;
+                bytes += partitionBytes;
+            }
+
+            return (count, bytes);
+        }
+
+        internal static bool TrySpill(ParkedControls stack)
+        {
+            int first = Thread.GetCurrentProcessorId() & (s_partitions.Length - 1);
+            for (int i = 0; i < s_partitions.Length; i++)
+            {
+                if (s_partitions[(first + i) & (s_partitions.Length - 1)].TrySpillHere(stack))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal static bool TryRefill(NativeThreadState thread, ParkedControls stack)
+        {
+            int first = Thread.GetCurrentProcessorId() & (s_partitions.Length - 1);
+            for (int i = 0; i < s_partitions.Length; i++)
+            {
+                if (s_partitions[(first + i) & (s_partitions.Length - 1)].TryRefillHere(thread, stack))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal static NativeBuilderControl<T>? TryTakeOne(nuint byteLength, bool exactLength)
+        {
+            int first = Thread.GetCurrentProcessorId() & (s_partitions.Length - 1);
+            for (int i = 0; i < s_partitions.Length; i++)
+            {
+                if (s_partitions[(first + i) & (s_partitions.Length - 1)].TryTakeOneHere(byteLength, exactLength) is NativeBuilderControl<T> taken)
+                {
+                    return taken;
+                }
+            }
+
+            return null;
+        }
+
+        internal static void Trim(int previous, bool highLoad)
+        {
+            foreach (Depot partition in s_partitions)
+            {
+                partition.TrimHere(previous, highLoad);
+            }
+        }
+
+        internal bool HasFullHere => Volatile.Read(ref _fullCount) != 0;
+
+        internal (int Count, long Bytes) CurrentEpochForTestHere()
+        {
+            lock (_gate)
             {
                 int count = 0;
                 long bytes = 0;
-                foreach (ref Magazine? magazine in s_full.AsSpan(0, s_fullCount))
+                foreach (ref Magazine? magazine in _full.AsSpan(0, _fullCount))
                 {
                     (int magazineCount, long magazineBytes) = CountCurrentEpoch(magazine!.Items.AsSpan(0, magazine.Count));
                     count += magazineCount;
@@ -574,29 +677,29 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             }
         }
 
-        internal static bool TrySpill(ParkedControls stack)
+        internal bool TrySpillHere(ParkedControls stack)
         {
             if (stack.Count == 0
-                || (Volatile.Read(ref s_fullCount) == MagazineLimit
-                    && Volatile.Read(ref s_epoch) == NativeStorageReuse.SharedEpoch))
+                || (Volatile.Read(ref _fullCount) == MagazineLimit
+                    && Volatile.Read(ref _epoch) == NativeStorageReuse.SharedEpoch))
             {
                 return false;
             }
 
-            lock (s_gate)
+            lock (_gate)
             {
                 DiscardIfStale();
-                if (s_fullCount == MagazineLimit || s_bytes + stack.Bytes > LimitBytes)
+                if (_fullCount == MagazineLimit || _bytes + stack.Bytes > LimitBytes)
                 {
                     return false;
                 }
 
-                Magazine magazine = s_emptyCount != 0 ? s_empty[--s_emptyCount]! : new Magazine();
-                s_empty[s_emptyCount] = null;
-                s_bytes += stack.MoveTo(magazine);
+                Magazine magazine = _emptyCount != 0 ? _empty[--_emptyCount]! : new Magazine();
+                _empty[_emptyCount] = null;
+                _bytes += stack.MoveTo(magazine);
                 magazine.Stamp = Volatile.Read(ref s_collections);
-                s_full[s_fullCount] = magazine;
-                Volatile.Write(ref s_fullCount, s_fullCount + 1);
+                _full[_fullCount] = magazine;
+                Volatile.Write(ref _fullCount, _fullCount + 1);
             }
 
             if (Volatile.Read(ref s_trimmerStarted) == 0)
@@ -609,14 +712,14 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
         // Magazines are taken from the top and spilled onto it, so their
         // stamps never decrease upwards: the trimmed ones are a bottom run.
-        internal static void Trim(int previous, bool highLoad)
+        internal void TrimHere(int previous, bool highLoad)
         {
             Magazine?[] removed;
             int count = 0;
-            lock (s_gate)
+            lock (_gate)
             {
                 DiscardIfStale();
-                while (count < s_fullCount && (highLoad || s_full[count]!.Stamp < previous))
+                while (count < _fullCount && (highLoad || _full[count]!.Stamp < previous))
                 {
                     count++;
                 }
@@ -626,15 +729,15 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                     return;
                 }
 
-                removed = s_full[..count];
-                Array.Copy(s_full, count, s_full, 0, s_fullCount - count);
-                Array.Clear(s_full, s_fullCount - count, count);
+                removed = _full[..count];
+                Array.Copy(_full, count, _full, 0, _fullCount - count);
+                Array.Clear(_full, _fullCount - count, count);
                 foreach (Magazine? magazine in removed)
                 {
-                    s_bytes -= magazine!.Bytes;
+                    _bytes -= magazine!.Bytes;
                 }
 
-                Volatile.Write(ref s_fullCount, s_fullCount - count);
+                Volatile.Write(ref _fullCount, _fullCount - count);
             }
 
             foreach (Magazine? magazine in removed)
@@ -643,39 +746,39 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             }
         }
 
-        internal static bool TryRefill(NativeThreadState thread, ParkedControls stack)
+        internal bool TryRefillHere(NativeThreadState thread, ParkedControls stack)
         {
-            lock (s_gate)
+            lock (_gate)
             {
                 DiscardIfStale();
-                if (s_fullCount == 0)
+                if (_fullCount == 0)
                 {
                     return false;
                 }
 
-                int last = s_fullCount - 1;
-                Magazine magazine = s_full[last]!;
-                s_full[last] = null;
-                Volatile.Write(ref s_fullCount, last);
-                s_bytes -= magazine.Bytes;
+                int last = _fullCount - 1;
+                Magazine magazine = _full[last]!;
+                _full[last] = null;
+                Volatile.Write(ref _fullCount, last);
+                _bytes -= magazine.Bytes;
                 stack.TakeFrom(thread, magazine);
-                if (s_emptyCount != MagazineLimit)
+                if (_emptyCount != MagazineLimit)
                 {
-                    s_empty[s_emptyCount++] = magazine;
+                    _empty[_emptyCount++] = magazine;
                 }
 
                 return true;
             }
         }
 
-        internal static NativeBuilderControl<T>? TryTakeOne(nuint byteLength, bool exactLength)
+        internal NativeBuilderControl<T>? TryTakeOneHere(nuint byteLength, bool exactLength)
         {
-            lock (s_gate)
+            lock (_gate)
             {
                 DiscardIfStale();
-                for (int magIndex = s_fullCount - 1; magIndex >= 0; magIndex--)
+                for (int magIndex = _fullCount - 1; magIndex >= 0; magIndex--)
                 {
-                    Magazine magazine = s_full[magIndex]!;
+                    Magazine magazine = _full[magIndex]!;
                     for (int itemIndex = magazine.Count - 1; itemIndex >= 0; itemIndex--)
                     {
                         NativeBuilderControl<T> candidate = magazine.Items[itemIndex]!;
@@ -689,21 +792,21 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                         magazine.Items[itemIndex] = magazine.Items[lastItem];
                         magazine.Items[lastItem] = null;
                         magazine.Bytes -= bytes;
-                        s_bytes -= bytes;
+                        _bytes -= bytes;
                         if (lastItem == 0)
                         {
-                            int tailCount = s_fullCount - 1 - magIndex;
+                            int tailCount = _fullCount - 1 - magIndex;
                             if (tailCount > 0)
                             {
-                                Array.Copy(s_full, magIndex + 1, s_full, magIndex, tailCount);
+                                Array.Copy(_full, magIndex + 1, _full, magIndex, tailCount);
                             }
 
-                            int newFullCount = s_fullCount - 1;
-                            s_full[newFullCount] = null;
-                            Volatile.Write(ref s_fullCount, newFullCount);
-                            if (s_emptyCount != MagazineLimit)
+                            int newFullCount = _fullCount - 1;
+                            _full[newFullCount] = null;
+                            Volatile.Write(ref _fullCount, newFullCount);
+                            if (_emptyCount != MagazineLimit)
                             {
-                                s_empty[s_emptyCount++] = magazine;
+                                _empty[_emptyCount++] = magazine;
                             }
                         }
 
@@ -715,23 +818,23 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             }
         }
 
-        private static void DiscardIfStale()
+        private void DiscardIfStale()
         {
             int epoch = NativeStorageReuse.SharedEpoch;
-            if (s_epoch == epoch)
+            if (_epoch == epoch)
             {
                 return;
             }
 
-            foreach (ref Magazine? magazine in s_full.AsSpan(0, s_fullCount))
+            foreach (ref Magazine? magazine in _full.AsSpan(0, _fullCount))
             {
                 magazine!.Discard();
                 magazine = null;
             }
 
-            s_bytes = 0;
-            s_epoch = epoch;
-            Volatile.Write(ref s_fullCount, 0);
+            _bytes = 0;
+            _epoch = epoch;
+            Volatile.Write(ref _fullCount, 0);
         }
     }
 
@@ -756,7 +859,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         }
     }
 
-    // Parked controls of one element type on one thread: at most eight, holding
+    // at most ParkLimitBytes of spare blocks together, or one block of any parkable size alone.
     // at most ParkLimitBytes of spare blocks together.
     private sealed class ParkedControls : INativeThreadStorage
     {
@@ -805,7 +908,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 DiscardAll(thread);
             }
 
-            return (uint)Count < Capacity && _bytes + bytes <= ParkLimitBytes;
+            // An empty stack takes one block of any parkable size, so a block over ParkLimitBytes still parks and spills alone.
+            return (uint)Count < Capacity && (_bytes + bytes <= ParkLimitBytes || Count == 0);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
