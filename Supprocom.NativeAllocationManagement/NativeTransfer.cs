@@ -22,10 +22,18 @@ public readonly struct NativeTransfer<T> : IDisposable
     public long Id => GetControl(nameof(Id)).Id;
 
     /// <summary>Gets the initialized logical element count.</summary>
-    public int Length => GetControl(nameof(Length)).GetLength(_authorityVersion);
+    public int Length
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => GetControl(nameof(Length)).GetLength(_authorityVersion);
+    }
 
     /// <summary>Gets the physical element capacity.</summary>
-    public int Capacity => GetControl(nameof(Capacity)).GetCapacity(_authorityVersion);
+    public int Capacity
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => GetControl(nameof(Capacity)).GetCapacity(_authorityVersion);
+    }
 
     /// <summary>Creates a transfer that owns a native copy of the values.</summary>
     /// <param name="values">The values copied into the new native range.</param>
@@ -35,6 +43,7 @@ public readonly struct NativeTransfer<T> : IDisposable
     /// calling thread's reuse slot when one fits, otherwise from native memory.
     /// </remarks>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "The factory creates the exact element type, like Move.")]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static NativeTransfer<T> Create(scoped ReadOnlySpan<T> values) =>
         NativeBuilderControl<T>.CreateTransfer(values);
 
@@ -44,9 +53,14 @@ public readonly struct NativeTransfer<T> : IDisposable
     /// <returns>The unique owning binding; dispose it or move it to the next owner.</returns>
     /// <remarks>Storage comes from the calling thread's reuse slot when one fits, otherwise from native memory.</remarks>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "The factory creates the exact element type, like Move.")]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static NativeTransfer<T> Create(int length, T value)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        if (length < 0)
+        {
+            ThrowNegativeLength(length);
+        }
+
         return NativeBuilderControl<T>.CreateTransfer(length, value);
     }
 
@@ -55,11 +69,21 @@ public readonly struct NativeTransfer<T> : IDisposable
     /// <returns>The unique owning binding; dispose it or move it to the next owner.</returns>
     /// <remarks>The contents are unspecified: they may hold values an earlier lease in this process wrote. Write every element before reading it (for example through <see cref="Process{TState, TResult, TProcessor}(in TState)"/>), or use <see cref="Create(int, T)"/>.</remarks>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "The factory creates the exact element type, like Move.")]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static NativeTransfer<T> CreateUninitialized(int length)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        if (length < 0)
+        {
+            ThrowNegativeLength(length);
+        }
+
         return NativeBuilderControl<T>.CreateUninitializedTransfer(length);
     }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowNegativeLength(int length) =>
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
 
     /// <summary>[wording: Creates a budgeted transfer that owns a native copy of the values.]</summary>
     /// <param name="budget">The shared native extent domain.</param>
@@ -104,6 +128,7 @@ public readonly struct NativeTransfer<T> : IDisposable
     /// caller synchronization; competing independent aliases arbitrate in the control.
     /// </remarks>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "Destructive transfer uses the exact element type and invalidates a ref source.")]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static NativeTransfer<T> Move(ref NativeTransfer<T>? source)
     {
         NativeTransfer<T> observed = source ?? throw new ArgumentNullException(
@@ -131,6 +156,16 @@ public readonly struct NativeTransfer<T> : IDisposable
         where TProcessor : struct, INativeSpanProcessor<T, TState, TResult> =>
         GetControl(nameof(Process)).Process<TState, TResult, TProcessor>(_authorityVersion, in state);
 
+    /// <summary>[wording: Returns the initialized logical range for direct use while this binding owns the storage.]</summary>
+    /// <returns>[wording: The writable native span.]</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Span<T> AsSpan() => GetControl(nameof(AsSpan)).AsSpan(_authorityVersion);
+
+    /// <summary>[wording: Returns the initialized logical range as a read-only span while this binding owns the storage.]</summary>
+    /// <returns>[wording: The read-only native span.]</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ReadOnlySpan<T> AsReadOnlySpan() => GetControl(nameof(AsReadOnlySpan)).AsReadOnlySpan(_authorityVersion);
+
     /// <summary>Gets a <see cref="Memory{T}"/> over the initialized range, for APIs that cannot take a span across an await.</summary>
     /// <returns>The memory; repeated calls on the same binding allocate nothing.</returns>
     /// <remarks>
@@ -146,6 +181,7 @@ public readonly struct NativeTransfer<T> : IDisposable
 
     /// <summary>Releases this unique binding exactly once.</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1065", Justification = "Disposal rejects stale authority and active bounded use before freeing native memory.")]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Dispose() => GetControl(nameof(Dispose)).Dispose(_authorityVersion);
 
     /// <summary>Samples actual control state without granting native authority; available on stale and returned non-default values.</summary>
@@ -160,9 +196,11 @@ public readonly struct NativeTransfer<T> : IDisposable
     internal static NativeTransfer<T> CreateOwnedBlock(NativeBlock block, int length, int capacity) =>
         new(NativeTransferControl<T>.CreateOwnedBlock(block, length, capacity), authorityVersion: 1);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static NativeTransfer<T> CreateAdmitted(NativeTransferControl<T> control, long authorityVersion) =>
         new(control, authorityVersion);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private NativeTransferControl<T> GetControl(string operation) =>
         _control ?? throw new NativeAllocationUninitializedException(nameof(NativeTransfer<T>), operation);
 }
@@ -186,15 +224,12 @@ internal partial class NativeTransferControl<T>
     private int _length;
     private int _capacity;
     private int _state;
-    private int _operationAdmission;
-    // One borrow at a time enters here with a CAS and leaves with a store; a
-    // second concurrent borrow uses _operationAdmission. Every check of active
-    // borrows reads both.
     private int _loneBorrow;
+    private int _payloadReturned;
+    private int _operationAdmission;
     private long _authorityVersion = 1;
     private int _peakBorrows;
     private bool _borrowed;
-    private int _payloadReturned;
     private long _returnFailures;
     private bool _historyOverflowed;
 
@@ -279,16 +314,32 @@ internal partial class NativeTransferControl<T>
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int GetLength(long authorityVersion)
     {
         EnsureActive(authorityVersion, nameof(NativeTransfer<T>.Length));
         return _length;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int GetCapacity(long authorityVersion)
     {
         EnsureActive(authorityVersion, nameof(NativeTransfer<T>.Capacity));
         return _capacity;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal unsafe Span<T> AsSpan(long authorityVersion)
+    {
+        EnsureActive(authorityVersion, nameof(NativeTransfer<T>.AsSpan));
+        return new Span<T>((void*)_block.Pointer, _length);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal unsafe ReadOnlySpan<T> AsReadOnlySpan(long authorityVersion)
+    {
+        EnsureActive(authorityVersion, nameof(NativeTransfer<T>.AsReadOnlySpan));
+        return new ReadOnlySpan<T>((void*)_block.Pointer, _length);
     }
 
     internal bool StorageHasBeenReturned => Volatile.Read(ref _payloadReturned) != 0;
@@ -350,6 +401,7 @@ internal partial class NativeTransferControl<T>
     /// <summary>Returns this transfer's storage exactly once.</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1065", Justification = "Disposal must reject active bounded use before freeing native memory.")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA1816", Justification = "The public unique capability delegates terminal release to its acquisition-time finalizable control.")]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void Dispose(long authorityVersion)
     {
         int observed = Interlocked.CompareExchange(
@@ -370,29 +422,58 @@ internal partial class NativeTransferControl<T>
         // The state CAS above and an entering callback's admission CAS or
         // increment are both full fences, so either that callback sees Disposing
         // and leaves, or this read sees it. Admission needs no separate close here.
-        if (BorrowsRemainActive())
+        if ((Volatile.Read(ref _loneBorrow) | NativeOperationAdmission.Count(ref _operationAdmission)) != 0
+            && BorrowsRemainActive())
         {
-            Volatile.Write(ref _state, Active);
-            throw new InvalidOperationException(
-                "NativeTransfer.Dispose cannot run during an active callback.");
+            RejectDisposeDuringActiveCallback();
         }
 
         // The binding ends here: a Memory<T> taken from it must stop reading.
-        RetireMemory();
-
-        // Pinned Memory<T> keeps the storage: the binding ends here, the
-        // return waits for the last unpin. The pin count is read after the
-        // state CAS above, which orders it against a pin's increment.
-        if (Volatile.Read(ref _pins) != 0)
+        // Pinned Memory<T> keeps the storage until the last unpin.
+        if (Volatile.Read(ref _memory) is not null && RetireMemoryAndCheckPins())
         {
-            RetireForPins();
             return;
         }
 
+        // A handed-off control already published Disposed and may serve
+        // another value on another thread: do not touch it again.
+        if (this is NativeBuilderControl<T> builderControl
+            && builderControl.TryParkFromDispose())
+        {
+            return;
+        }
+
+        DisposeReturnStorageSlow();
+    }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RejectDisposeDuringActiveCallback()
+    {
+        Volatile.Write(ref _state, Active);
+        throw new InvalidOperationException(
+            "NativeTransfer.Dispose cannot run during an active callback.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool RetireMemoryAndCheckPins()
+    {
+        RetireMemory();
+        if (Volatile.Read(ref _pins) != 0)
+        {
+            RetireForPins();
+            return true;
+        }
+
+        return false;
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA1816", Justification = "The public unique capability delegates terminal release to its acquisition-time finalizable control.")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DisposeReturnStorageSlow()
+    {
         try
         {
-            // A handed-off control already published Disposed and may serve
-            // another value on another thread: do not touch it again.
             if (TryHandOffForReuse())
             {
                 return;
@@ -414,6 +495,7 @@ internal partial class NativeTransferControl<T>
                 NativeOperationAdmission.Open(ref _operationAdmission);
                 Volatile.Write(ref _state, Active);
             }
+
             throw;
         }
     }
@@ -631,9 +713,9 @@ internal partial class NativeTransferControl<T>
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA1816", Justification = "Failed consumed moves release storage and disarm the acquisition-time finalizer.")]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal long Move(long authorityVersion)
     {
-        NativeMemoryBudget? budget = _block.Budget;
         int observed = Interlocked.CompareExchange(
             ref _state,
             Moving,
@@ -652,56 +734,91 @@ internal partial class NativeTransferControl<T>
         }
 
         // The old version ends here, moved or consumed: its Memory<T> must stop reading.
-        RetireMemory();
+        if (Volatile.Read(ref _memory) is not null)
+        {
+            RetireMemory();
+        }
 
+        // Both the state CAS above and every entering borrow's CAS/increment are full
+        // fences, so no new borrow can enter while _state is Moving. Only take the
+        // atomic Close/Open slow path if a borrow count is actually non-zero.
+        if ((Volatile.Read(ref _loneBorrow) | NativeOperationAdmission.Count(ref _operationAdmission)) != 0)
+        {
+            CheckMoveBorrowsSlow();
+        }
+
+        if (authorityVersion != long.MaxValue && _block.Budget is null)
+        {
+            long nextVersion = authorityVersion + 1;
+            Volatile.Write(ref _authorityVersion, nextVersion);
+            Volatile.Write(ref _state, Active);
+            return nextVersion;
+        }
+
+        return CompleteMoveSlow(authorityVersion);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private long CompleteMoveSlow(long authorityVersion)
+    {
+        try
+        {
+            long nextVersion = checked(authorityVersion + 1);
+            Volatile.Write(ref _authorityVersion, nextVersion);
+            NativeMemoryBudget? budget = _block.Budget;
+            if (budget is { TraceEnabled: true })
+            {
+                TraceOwnership(budget, NativeMemoryTraceKind.Moved);
+            }
+
+            Volatile.Write(ref _state, Active);
+            return nextVersion;
+        }
+        catch
+        {
+            FailMovePublishSlow();
+            throw;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CheckMoveBorrowsSlow()
+    {
         if (NativeOperationAdmission.Close(ref _operationAdmission) + Volatile.Read(ref _loneBorrow) != 0
             && BorrowsRemainActive())
         {
+            NativeMemoryBudget? budget = _block.Budget;
             try
             {
                 NativeMemoryTestHooks.NotifyBeforeOperationEntry("NativeTransfer.Retire");
             }
             finally
             {
-                // A full fence: the recheck below reads the counts only after
-                // every exit can see Retiring.
                 Interlocked.Exchange(ref _state, Retiring);
                 TraceOwnership(budget, NativeMemoryTraceKind.Retired);
-                // The last callback may have exited while the state was Moving.
-                // Recheck after publication; the terminal CAS arbitrates with its exit.
                 CompleteRetirement();
             }
+
             throw new InvalidOperationException(
                 "NativeTransfer.Move found an active callback. The source will return after that callback ends.");
         }
 
-        try
-        {
-            long nextVersion = checked(authorityVersion + 1);
-            PublishMove(nextVersion);
-            return nextVersion;
-        }
-        catch
-        {
-            if (ReturnStorageFromFinalizer())
-            {
-                Volatile.Write(ref _state, Disposed);
-                GC.SuppressFinalize(this);
-            }
-            else Volatile.Write(ref _state, Retiring);
-            throw;
-        }
+        NativeOperationAdmission.Open(ref _operationAdmission);
     }
 
-    private void PublishMove(long authorityVersion)
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA1816", Justification = "Failed consumed moves release storage and disarm the acquisition-time finalizer.")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void FailMovePublishSlow()
     {
-        Volatile.Write(ref _authorityVersion, authorityVersion);
-        // Clear only the closed bit: an alias of the old version that is
-        // stepping out of a refused entry still holds its increment.
-        NativeOperationAdmission.Open(ref _operationAdmission);
-        NativeMemoryBudget? budget = _block.Budget;
-        TraceOwnership(budget, NativeMemoryTraceKind.Moved);
-        Volatile.Write(ref _state, Active);
+        if (ReturnStorageFromFinalizer())
+        {
+            Volatile.Write(ref _state, Disposed);
+            GC.SuppressFinalize(this);
+        }
+        else
+        {
+            Volatile.Write(ref _state, Retiring);
+        }
     }
 
     private protected virtual void ReturnStorage(string operation)
@@ -750,6 +867,7 @@ internal partial class NativeTransferControl<T>
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void EnsureActive(long authorityVersion, string operation)
     {
         int state = Volatile.Read(ref _state);
@@ -829,6 +947,15 @@ internal partial class NativeTransferControl<T>
     private protected NativeBlock OwnedBlock => _block.Value;
     private protected IntPtr OwnedPointer => _block.Pointer;
     private protected nuint OwnedByteLength => _block.ByteLength;
+    private protected NativeMemoryBudget? OwnedBudget => _block.Budget;
+    private protected long OwnedAllocationId => _block.OwnerId;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private protected void CompleteParkStorageReturn(out IntPtr pointer, out long metricsEpoch)
+    {
+        pointer = _block.DetachForPark(out metricsEpoch);
+        Volatile.Write(ref _payloadReturned, 1);
+    }
     private protected bool TryTransition(int expected, int next) =>
         Interlocked.CompareExchange(ref _state, next, expected) == expected;
 
@@ -845,24 +972,82 @@ internal partial class NativeTransferControl<T>
 
     // Starts a later lifetime on a returned control. Versions only increase, so
     // values from earlier lifetimes never match the new authority.
-    private protected void BeginReusedLifetime(NativeBlock block, long ownerId, long firstVersion)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private protected void BeginReusedLifetime(in NativeBlock block, long ownerId, long firstVersion)
     {
-        _sharingControl = null;
-        _block.Set(block);
+        if (_sharingControl is not null) _sharingControl = null;
+        _block.Set(in block);
         _ownerId = ownerId;
         _length = 0;
         _capacity = 0;
-        // _loneBorrow is not reset: it is zero once disposal succeeded, and a
-        // stale borrow refused since then clears only the slot it took.
-        // Contrived: a stale alias entering a borrow at the instant of disposal and reuse can have
-        // its count erased here; its exit then throws "already zero" instead of corrupting the count.
-        NativeOperationAdmission.Reset(ref _operationAdmission);
-        _peakBorrows = 0;
-        _borrowed = false;
-        _returnFailures = 0;
-        _historyOverflowed = false;
+        if (Volatile.Read(ref _operationAdmission) != 0)
+        {
+            NativeOperationAdmission.Reset(ref _operationAdmission);
+        }
+
+        if (_peakBorrows != 0) _peakBorrows = 0;
+        if (_borrowed) _borrowed = false;
+        if (_returnFailures != 0) _returnFailures = 0;
+        if (_historyOverflowed) _historyOverflowed = false;
         Volatile.Write(ref _payloadReturned, 0);
         Volatile.Write(ref _authorityVersion, firstVersion);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private protected void BeginReusedDirectTransfer(in NativeBlock block, long ownerId, long firstVersion, int length, int capacity)
+    {
+        if (_sharingControl is not null) _sharingControl = null;
+        _block.Set(in block);
+        _ownerId = ownerId;
+        if (_length != length) _length = length;
+        if (_capacity != capacity) _capacity = capacity;
+        if (Volatile.Read(ref _operationAdmission) != 0)
+        {
+            NativeOperationAdmission.Reset(ref _operationAdmission);
+        }
+
+        if (NativeMemoryAccounting.DetailedCounters)
+        {
+            ResetDetailedBorrowHistory();
+        }
+
+        if (_returnFailures != 0) _returnFailures = 0;
+        if (_historyOverflowed) _historyOverflowed = false;
+        Volatile.Write(ref _payloadReturned, 0);
+        Volatile.Write(ref _authorityVersion, firstVersion);
+    }
+
+    // Parked controls never enter the depot while sharing, with active borrows,
+    // or after return failures, so unbudgeted direct reuse touches only the hot
+    // ownership fields.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private protected void ActivateReusedDirectTransfer(
+        IntPtr pointer,
+        nuint byteLength,
+        long metricsEpoch,
+        long ownerId,
+        long firstVersion,
+        int length,
+        int capacity)
+    {
+        _block.SetUnbudgeted(pointer, byteLength, metricsEpoch, ownerId);
+        _ownerId = ownerId;
+        if (_length != length) _length = length;
+        if (_capacity != capacity) _capacity = capacity;
+        if (NativeMemoryAccounting.DetailedCounters)
+        {
+            ResetDetailedBorrowHistory();
+        }
+
+        Volatile.Write(ref _payloadReturned, 0);
+        Volatile.Write(ref _authorityVersion, firstVersion);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ResetDetailedBorrowHistory()
+    {
+        if (_peakBorrows != 0) _peakBorrows = 0;
+        if (_borrowed) _borrowed = false;
     }
 
     // An unpublished control learns its final shape before publishing Active.

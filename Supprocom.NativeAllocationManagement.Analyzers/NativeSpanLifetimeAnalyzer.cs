@@ -920,7 +920,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         internal bool IsLeaseAsSpan(IOperation operation) =>
             operation is IInvocationOperation invocation
             && invocation.TargetMethod.Name is "AsSpan" or "AsReadOnlySpan"
-            && IsLease(invocation.TargetMethod.ContainingType);
+            && (IsLease(invocation.TargetMethod.ContainingType) || IsMemoryOwner(invocation.TargetMethod.ContainingType));
 
         internal bool IsAcquisition(IMethodSymbol method) =>
             method.Name is "Rent" or "TryRent" or "Scratch" or "ScratchScoped" or "TryScratch" or "TryScratchScoped" or "Lease"

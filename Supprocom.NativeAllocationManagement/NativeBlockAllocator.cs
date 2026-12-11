@@ -10,6 +10,11 @@ internal static unsafe class NativeBlockAllocator
     // took 216-301 ns instead of 129 ns on the reference host. Every block
     // is allocated, resized and freed with the aligned calls.
     internal const nuint BlockAlignment = 64;
+    private const nuint HugePageAlignment = 2 * 1024 * 1024;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static nuint SelectAlignment(nuint byteLength) =>
+        byteLength >= HugePageAlignment ? HugePageAlignment : BlockAlignment;
 
     // Callers own their checked typed extent. The physical acquisition and
     // rollback have one body, without a generic forwarding call in Tier0.
@@ -56,7 +61,7 @@ internal static unsafe class NativeBlockAllocator
             }
             else
             {
-                memory = NativeMemory.AlignedAlloc(byteLength, BlockAlignment);
+                memory = NativeMemory.AlignedAlloc(byteLength, SelectAlignment(byteLength));
                 if (memory == null)
                 {
                     // NativeMemory.AlignedAlloc reports allocation failure with a null pointer.
@@ -358,10 +363,47 @@ internal struct NativeBlockSlot
     internal void Set(in NativeBlock block)
     {
         _pointer = block.Pointer;
-        _byteLength = block.ByteLength;
-        _metricsEpoch = block.MetricsEpoch;
+        if (_byteLength != block.ByteLength) _byteLength = block.ByteLength;
+        if (_metricsEpoch != block.MetricsEpoch) _metricsEpoch = block.MetricsEpoch;
         _ownerId = block.OwnerId;
         if (block.Budget is not null || _budget is not null) _budget = block.Budget;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetUnbudgeted(IntPtr pointer, nuint byteLength, long metricsEpoch, long ownerId)
+    {
+        _pointer = pointer;
+        if (_byteLength != byteLength) _byteLength = byteLength;
+        if (_metricsEpoch != metricsEpoch) _metricsEpoch = metricsEpoch;
+        _ownerId = ownerId;
+        if (_budget is not null) _budget = null;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetParked(IntPtr pointer, nuint byteLength, long metricsEpoch)
+    {
+        _pointer = pointer;
+        if (_byteLength != byteLength) _byteLength = byteLength;
+        if (_metricsEpoch != metricsEpoch) _metricsEpoch = metricsEpoch;
+        if (_budget is not null) _budget = null;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal IntPtr DetachPointer()
+    {
+        IntPtr pointer = _pointer;
+        _pointer = IntPtr.Zero;
+        return pointer;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal IntPtr DetachForPark(out long metricsEpoch)
+    {
+        IntPtr pointer = _pointer;
+        _pointer = IntPtr.Zero;
+        metricsEpoch = _metricsEpoch;
+        if (_budget is not null) _budget = null;
+        return pointer;
     }
 
     internal void SetPointer(IntPtr pointer) => _pointer = pointer;

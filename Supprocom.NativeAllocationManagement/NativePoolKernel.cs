@@ -85,6 +85,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     // tight-budget (< 64 KiB) fallbacks, and large (> 16 KiB) allocations.
     private StandaloneSlot[]? _standalone;
     private int _standaloneCount;
+    private int _mruStandaloneIndex = -1;
     private Dictionary<nint, int>? _nestedBorrows;
 
     private NativeFinalizationGuard? _guard;
@@ -302,7 +303,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             }
         }
 
-        return RentFilledSlow(length, value);
+        return RentFilledStandaloneOrSlow(length, ec, value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -322,6 +323,65 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
                 _liveLeaseCount++;
                 _requestedBytes += (long)(uint)length * Unsafe.SizeOf<T>();
                 return new Pooled<T>(this, p, gen, length);
+            }
+        }
+
+        return RentStandaloneOrSlow(length, ec);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Pooled<T> RentFilledStandaloneOrSlow(int length, int ec, T value)
+    {
+        if (_fastGate == 0 && length > 0)
+        {
+            int idx = _mruStandaloneIndex;
+            StandaloneSlot[]? table = _standalone;
+            if (table is not null && (uint)idx < (uint)_standaloneCount)
+            {
+                ref StandaloneSlot slot = ref table[idx];
+                int ceiling = (uint)ec < 31 ? (1 << ec) : int.MaxValue;
+                if (!slot.Retired
+                    && slot.AllocationBytes != 0
+                    && (slot.Gen & (LeasedBit | BorrowBit)) == 0
+                    && slot.ElementCapacity >= length
+                    && (slot.IsReservation || slot.ElementCapacity <= ceiling))
+                {
+                    uint gen = (slot.Gen | LeasedBit) | StandaloneBit;
+                    slot.Gen = gen;
+                    _liveLeaseCount++;
+                    _requestedBytes += (long)(uint)length * Unsafe.SizeOf<T>();
+                    new Span<T>((void*)slot.Pointer, length).Fill(value);
+                    return new Pooled<T>(this, slot.Pointer, gen, length);
+                }
+            }
+        }
+
+        return RentFilledSlow(length, value);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Pooled<T> RentStandaloneOrSlow(int length, int ec)
+    {
+        if (_fastGate == 0 && length > 0)
+        {
+            int idx = _mruStandaloneIndex;
+            StandaloneSlot[]? table = _standalone;
+            if (table is not null && (uint)idx < (uint)_standaloneCount)
+            {
+                ref StandaloneSlot slot = ref table[idx];
+                int ceiling = (uint)ec < 31 ? (1 << ec) : int.MaxValue;
+                if (!slot.Retired
+                    && slot.AllocationBytes != 0
+                    && (slot.Gen & (LeasedBit | BorrowBit)) == 0
+                    && slot.ElementCapacity >= length
+                    && (slot.IsReservation || slot.ElementCapacity <= ceiling))
+                {
+                    uint gen = (slot.Gen | LeasedBit) | StandaloneBit;
+                    slot.Gen = gen;
+                    _liveLeaseCount++;
+                    _requestedBytes += (long)(uint)length * Unsafe.SizeOf<T>();
+                    return new Pooled<T>(this, slot.Pointer, gen, length);
+                }
             }
         }
 
@@ -357,6 +417,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         int standaloneIndex = TryTakeFreeStandalone(length);
         if (standaloneIndex >= 0)
         {
+            _mruStandaloneIndex = standaloneIndex;
             ref StandaloneSlot slot = ref _standalone![standaloneIndex];
             uint gen = (slot.Gen | LeasedBit) | StandaloneBit;
             slot.Gen = gen;
@@ -381,6 +442,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         nuint preferredBytes = CalculateByteLength(roundedCapacity);
         nuint minBytes = CalculateByteLength(length);
         int addedIndex = AddStandaloneBlock(roundedCapacity, preferredBytes, "rent growth", allowBudgetFallback: true, minCapacity: length, minBytes: minBytes, preReservedBackingBytes: preReservedBytes);
+        _mruStandaloneIndex = addedIndex;
         ref StandaloneSlot added = ref _standalone![addedIndex];
         uint addedGen = (added.Gen | LeasedBit) | StandaloneBit;
         added.Gen = addedGen;
@@ -675,26 +737,50 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void Return(nint pointer, uint gen, int length)
     {
-        if (((uint)_fastGate | (gen & StandaloneBit)) != 0)
+        if (((uint)_fastGate | (gen & StandaloneBit)) == 0)
         {
-            ReturnSlow(pointer, gen, length);
+            uint* g = ChunkGenSlot(pointer);
+            uint cur = *g;
+            if (((cur ^ gen) != 0) | (cur >= RetireGen - 1))
+            {
+                ReturnChunkRare(pointer, gen, length, (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask), g);
+                return;
+            }
+
+            *g = cur + 1;
+            _liveLeaseCount--;
+            _requestedBytes -= (long)(uint)length * Unsafe.SizeOf<T>();
+            ref nint head = ref Head(ElementClass(length));
+            *(nint*)pointer = head;
+            head = pointer;
             return;
         }
 
-        uint* g = ChunkGenSlot(pointer);
-        uint cur = *g;
-        if (((cur ^ gen) != 0) | (cur >= RetireGen - 1))
+        ReturnStandaloneOrSlow(pointer, gen, length);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReturnStandaloneOrSlow(nint pointer, uint gen, int length)
+    {
+        if (_fastGate == 0 && length > 0)
         {
-            ReturnChunkRare(pointer, gen, length, (NativeBlockChunkHeader*)(pointer & ~(nint)ChunkMask), g);
-            return;
+            int idx = _mruStandaloneIndex;
+            StandaloneSlot[]? table = _standalone;
+            if (table is not null && (uint)idx < (uint)_standaloneCount)
+            {
+                ref StandaloneSlot slot = ref table[idx];
+                uint rawGen = gen & GenMask;
+                if (!slot.Retired && slot.Pointer == pointer && slot.Gen == gen && rawGen < RetireGen - 1)
+                {
+                    slot.Gen = gen + 1;
+                    _liveLeaseCount--;
+                    _requestedBytes -= (long)(uint)length * Unsafe.SizeOf<T>();
+                    return;
+                }
+            }
         }
 
-        *g = cur + 1;
-        _liveLeaseCount--;
-        _requestedBytes -= (long)(uint)length * Unsafe.SizeOf<T>();
-        ref nint head = ref Head(ElementClass(length));
-        *(nint*)pointer = head;
-        head = pointer;
+        ReturnSlow(pointer, gen, length);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -776,6 +862,10 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             slot.Retired = true;
             FreeStandaloneSlot(ref slot);
         }
+        else if (length > 0)
+        {
+            _mruStandaloneIndex = index;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -790,6 +880,21 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         {
             GC.KeepAlive(this);
             return;
+        }
+
+        if (_fastGate == 0 && (gen & StandaloneBit) != 0)
+        {
+            int idx = _mruStandaloneIndex;
+            StandaloneSlot[]? table = _standalone;
+            if (table is not null
+                && (uint)idx < (uint)_standaloneCount
+                && !table[idx].Retired
+                && table[idx].Pointer == pointer
+                && (table[idx].Gen & ~BorrowBit) == gen)
+            {
+                GC.KeepAlive(this);
+                return;
+            }
         }
 
         ValidateLeaseSlow(pointer, gen, operation);
@@ -1275,7 +1380,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
                 }
                 else
                 {
-                    memory = NativeMemory.AlignedAlloc(allocationBytes, SlabAlignment);
+                    nuint align = allocationBytes >= 2 * 1024 * 1024 ? (nuint)(2 * 1024 * 1024) : SlabAlignment;
+                    memory = NativeMemory.AlignedAlloc(allocationBytes, align);
                 }
 
                 if (memory == null)

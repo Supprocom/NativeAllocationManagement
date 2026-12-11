@@ -22,6 +22,11 @@ public sealed class NativeSpanLifetimeAnalyzerTests
     [InlineData("var f = NativeMappedFile.OpenRead(p); ReadOnlySpan<int> s = f.View<int>().AsReadOnlySpan(0, 1); f.Dispose(); _ = s[0];")]
     [InlineData("var f = NativeMappedFile.OpenRead(p); var v = f.View<int>(); ReadOnlySpan<int> s = v.AsReadOnlySpan(0, 4); ReadOnlySpan<int> t = s.Slice(1); v.Dispose(); _ = t[0]; f.Dispose();")]
     [InlineData("var f = NativeMappedFile.OpenRead(p); var v = f.View<int>(); ReadOnlySpan<int> s = v.AsReadOnlySpan(0, 1); if (condition) { v.Dispose(); } _ = s[0]; f.Dispose();")]
+    [InlineData("NativeTransfer<int> tr = NativeTransfer<int>.Create(4, 0); Span<int> s = tr.AsSpan(); tr.Dispose(); s[0] = 1;")]
+    [InlineData("NativeTransfer<int> tr = NativeTransfer<int>.Create(4, 0); ReadOnlySpan<int> s = tr.AsReadOnlySpan(); tr.Dispose(); _ = s[0];")]
+    [InlineData("Span<int> s; using (NativeTransfer<int> tr = NativeTransfer<int>.Create(4, 0)) { s = tr.AsSpan(); } s[0] = 1;")]
+    [InlineData("NativeTransfer<int>? tr = NativeTransfer<int>.Create(4, 0); Span<int> s = tr.Value.AsSpan(); NativeTransfer<int> m = NativeTransfer<int>.Move(ref tr); s[0] = 1; m.Dispose();")]
+    [InlineData("NativeTransfer<int>? tr = NativeTransfer<int>.Create(4, 0); ReadOnlySpan<int> s = tr.Value.AsReadOnlySpan(); using NativeShared<int> sh = NativeShared<int>.Create(ref tr, new NativeSharingPreparation(1, 0)); _ = s[0];")]
     public async Task SpanUseAfterItsLeaseEndsIsRejected(string body)
     {
         string[] ids = await NativeIdsAsync(body);
@@ -40,6 +45,8 @@ public sealed class NativeSpanLifetimeAnalyzerTests
     [InlineData("using var f = NativeMappedFile.OpenRead(p); using var v = f.View<int>(); ReadOnlySpan<int> s = v.AsReadOnlySpan(0, 1); _ = s[0];")]
     [InlineData("var f = NativeMappedFile.OpenRead(p); var v = f.View<int>(); ReadOnlySpan<int> s = v.AsReadOnlySpan(0, 1); v.Dispose(); s = default; _ = s.Length; f.Dispose();")]
     [InlineData("var f = NativeMappedFile.OpenRead(p); var a = f.View<int>(); var b = f.View<int>(); ReadOnlySpan<int> s = b.AsReadOnlySpan(0, 1); a.Dispose(); _ = s[0]; b.Dispose(); f.Dispose();")]
+    [InlineData("using NativeTransfer<int> tr = NativeTransfer<int>.Create(4, 0); Span<int> s = tr.AsSpan(); s[0] = 1; ReadOnlySpan<int> r = tr.AsReadOnlySpan(); _ = r[0];")]
+    [InlineData("NativeTransfer<int>? tr = NativeTransfer<int>.CreateUninitialized(4); Span<int> s = tr.Value.AsSpan(); s.Fill(7); NativeTransfer<int> m = NativeTransfer<int>.Move(ref tr); _ = m.AsReadOnlySpan()[0]; m.Dispose();")]
     public async Task SpanUseWhileItsLeaseIsCurrentIsAccepted(string body)
     {
         string[] ids = await NativeIdsAsync(body);

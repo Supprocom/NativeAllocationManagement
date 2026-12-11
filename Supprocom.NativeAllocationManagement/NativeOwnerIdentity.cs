@@ -38,12 +38,17 @@ internal static class NativeOwnerIdentity
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long ClaimBlock(NativeThreadState thread)
     {
+        (long first, long end) = ClaimRange();
+        thread.NextOwnerId = first + 1;
+        thread.OwnerIdEnd = end;
+        return first;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static (long First, long End) ClaimRange()
+    {
         long end = Interlocked.Add(ref _claimedIds, BlockSize);
         if (end < 0) throw new OverflowException();
-
-        long first = end - BlockSize + 1;
-        thread.NextOwnerId = first + 1;
-        thread.OwnerIdEnd = end + 1;
-        return first;
+        return (end - BlockSize + 1, end + 1);
     }
 }

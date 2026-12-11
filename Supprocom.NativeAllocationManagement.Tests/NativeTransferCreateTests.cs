@@ -102,6 +102,39 @@ public sealed class NativeTransferCreateTests
         Assert.Equal(18, sum);
     }
 
+    [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1861", Justification = "One-shot expected arrays stay local to the assertions.")]
+    public void DirectSpansReadAndWriteActiveTransferAndRejectStaleOrDefaultBindings()
+    {
+        NativeTransfer<int> uninitialized = default;
+        Assert.Throws<NativeAllocationUninitializedException>(() => _ = uninitialized.AsSpan().Length);
+        Assert.Throws<NativeAllocationUninitializedException>(() => _ = uninitialized.AsReadOnlySpan().Length);
+
+        using (NativeTransfer<int> empty = NativeTransfer<int>.Create([]))
+        {
+            Assert.True(empty.AsSpan().IsEmpty);
+            Assert.True(empty.AsReadOnlySpan().IsEmpty);
+        }
+
+        NativeTransfer<int>? source = NativeTransfer<int>.CreateUninitialized(4);
+        NativeTransfer<int> stale = source.Value;
+        Span<int> writeSpan = source.Value.AsSpan();
+        writeSpan[0] = 10;
+        writeSpan[1] = 20;
+        writeSpan[2] = 30;
+        writeSpan[3] = 40;
+        Assert.Equal(new[] { 10, 20, 30, 40 }, source.Value.AsReadOnlySpan().ToArray());
+
+        NativeTransfer<int> moved = NativeTransfer<int>.Move(ref source);
+        Assert.Throws<InvalidOperationException>(() => _ = stale.AsSpan().Length);
+        Assert.Throws<InvalidOperationException>(() => _ = stale.AsReadOnlySpan().Length);
+        Assert.Equal(new[] { 10, 20, 30, 40 }, moved.AsReadOnlySpan().ToArray());
+
+        moved.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => _ = moved.AsSpan().Length);
+        Assert.Throws<ObjectDisposedException>(() => _ = moved.AsReadOnlySpan().Length);
+    }
+
     [Theory]
     [InlineData("NativeTransfer<int> t = NativeTransfer<int>.Create(4, 0);", "NAM1025")]
     [InlineData("NativeTransfer<int> t = NativeTransfer<int>.CreateUninitialized(4);", "NAM1025")]
