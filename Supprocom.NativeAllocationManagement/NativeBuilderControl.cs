@@ -13,7 +13,7 @@ namespace Supprocom.NativeAllocationManagement;
 // it), except under tracing budgets or injected faults. Returning one (transfer
 // Dispose, or builder Dispose before Complete) releases any budget charge and
 // parks the control with its block unbudgeted on a small per-thread stack (at most
-// ParkLimitBytes of blocks, or one block of any parkable size). The next unbudgeted
+// ParkLimitBytes of blocks; a larger block goes to the depot alone). The next unbudgeted
 // builder or transfer of the same element type takes a fitting block, and a
 // budgeted one takes an exact-length block after reserving capacity. A full
 // stack overflows as one magazine into the shared depot (one partition per
@@ -23,11 +23,10 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     where T : unmanaged
 {
     private const int Building = 11;
-    // The bytes of spare blocks one thread's stack holds together; an empty stack
-    // takes one block of any parkable size.
+    // The bytes of spare blocks one thread's stack holds together; a larger block parks in the depot alone.
     private const nuint ParkLimitBytes = 1024 * 1024;
-    // A block up to this size parks with its control (alone on an otherwise empty stack when it
-    // is over ParkLimitBytes); a larger one goes to NativeLargeBlocks and its control parks empty.
+    // A block up to this size parks with its control (over ParkLimitBytes, in the depot as a one-control
+    // magazine); a larger one goes to NativeLargeBlocks and its control parks empty.
     private const nuint MaxParkedBlockBytes = Depot.LimitBytes;
     private const nuint SmallReuseBytes = 1024;
 
@@ -327,6 +326,19 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         ParkedControls stack = thread.GetTyped<ParkedControls>(s_parkedSlot) ?? CreateParkedControls(thread);
         // A block over MaxParkedBlockBytes goes to NativeLargeBlocks and the control parks without it.
         nuint parkedBytes = block.ByteLength <= MaxParkedBlockBytes ? block.ByteLength : 0;
+        // A block over the stack's budget skips the thread's stack, which no trimmer reaches, and
+        // enters the depot alone; if the depot is full it goes to NativeLargeBlocks below.
+        if (parkedBytes > ParkLimitBytes)
+        {
+            if (!NativeBuilderDepotForTest.Disabled && Depot.TrySpillOne(this, block))
+            {
+                AfterSharedHandOffForTest?.Invoke();
+                return true;
+            }
+
+            parkedBytes = 0;
+        }
+
         if (stack.HasRoom(thread, parkedBytes)
             || (!NativeBuilderDepotForTest.Disabled && Depot.TrySpill(stack) && stack.HasRoom(thread, parkedBytes)))
         {
@@ -622,6 +634,20 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             return false;
         }
 
+        internal static bool TrySpillOne(NativeBuilderControl<T> control, NativeBlock block)
+        {
+            int first = Thread.GetCurrentProcessorId() & (s_partitions.Length - 1);
+            for (int i = 0; i < s_partitions.Length; i++)
+            {
+                if (s_partitions[(first + i) & (s_partitions.Length - 1)].TrySpillOneHere(control, block))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         internal static bool TryRefill(NativeThreadState thread, ParkedControls stack)
         {
             int first = Thread.GetCurrentProcessorId() & (s_partitions.Length - 1);
@@ -697,6 +723,44 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 Magazine magazine = _emptyCount != 0 ? _empty[--_emptyCount]! : new Magazine();
                 _empty[_emptyCount] = null;
                 _bytes += stack.MoveTo(magazine);
+                magazine.Stamp = Volatile.Read(ref s_collections);
+                _full[_fullCount] = magazine;
+                Volatile.Write(ref _fullCount, _fullCount + 1);
+            }
+
+            if (Volatile.Read(ref s_trimmerStarted) == 0)
+            {
+                StartTrimmer();
+            }
+
+            return true;
+        }
+
+        // A control whose block is over ParkLimitBytes enters the depot alone, parked under the lock
+        // so it publishes Disposed before another thread can take it.
+        internal bool TrySpillOneHere(NativeBuilderControl<T> control, NativeBlock block)
+        {
+            if (Volatile.Read(ref _fullCount) == MagazineLimit
+                && Volatile.Read(ref _epoch) == NativeStorageReuse.SharedEpoch)
+            {
+                return false;
+            }
+
+            lock (_gate)
+            {
+                DiscardIfStale();
+                if (_fullCount == MagazineLimit || _bytes + block.ByteLength > LimitBytes)
+                {
+                    return false;
+                }
+
+                control.BecomeParked(block);
+                Magazine magazine = _emptyCount != 0 ? _empty[--_emptyCount]! : new Magazine();
+                _empty[_emptyCount] = null;
+                magazine.Items[0] = control;
+                magazine.Count = 1;
+                magazine.Bytes = block.ByteLength;
+                _bytes += block.ByteLength;
                 magazine.Stamp = Volatile.Read(ref s_collections);
                 _full[_fullCount] = magazine;
                 Volatile.Write(ref _fullCount, _fullCount + 1);
@@ -859,8 +923,9 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         }
     }
 
-    // at most ParkLimitBytes of spare blocks together, or one block of any parkable size alone.
-    // at most ParkLimitBytes of spare blocks together.
+    // Parked controls of one element type on one thread: at most eight, holding
+    // at most ParkLimitBytes of spare blocks together. A stack refilled from a one-control
+    // magazine may briefly hold one larger block.
     private sealed class ParkedControls : INativeThreadStorage
     {
         internal const int Capacity = 8;
@@ -908,8 +973,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 DiscardAll(thread);
             }
 
-            // An empty stack takes one block of any parkable size, so a block over ParkLimitBytes still parks and spills alone.
-            return (uint)Count < Capacity && (_bytes + bytes <= ParkLimitBytes || Count == 0);
+            return (uint)Count < Capacity && _bytes + bytes <= ParkLimitBytes;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
