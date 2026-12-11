@@ -438,7 +438,7 @@ internal static class TransferMatrixBenchmark
     private static long s_producerWaits;
     private static long s_consumerWaits;
 
-    private static ValueTask CountedWrite<TItem>(ChannelWriter<TItem> writer, TItem item)
+    private static ValueTask CountedWriteAsync<TItem>(ChannelWriter<TItem> writer, TItem item)
     {
         ValueTask write = writer.WriteAsync(item);
         if (!write.IsCompleted)
@@ -449,7 +449,7 @@ internal static class TransferMatrixBenchmark
         return write;
     }
 
-    private static ValueTask<bool> CountedWait<TItem>(ChannelReader<TItem> reader)
+    private static ValueTask<bool> CountedWaitAsync<TItem>(ChannelReader<TItem> reader)
     {
         ValueTask<bool> wait = reader.WaitToReadAsync();
         if (!wait.IsCompleted)
@@ -481,7 +481,7 @@ internal static class TransferMatrixBenchmark
                 int p = TPad.Pad(size);
                 for (int i = 0; i < ops; i++)
                 {
-                    await CountedWrite(
+                    await CountedWriteAsync(
                         w,
                         touched
                             ? NativeTransfer<byte>.Create(size, (byte)((i + p) & 0x7F))
@@ -492,7 +492,7 @@ internal static class TransferMatrixBenchmark
             Task cons = Task.Run(async () =>
             {
                 long sum = 0;
-                while (await CountedWait(r).ConfigureAwait(false))
+                while (await CountedWaitAsync(r).ConfigureAwait(false))
                 {
                     while (r.TryRead(out NativeTransfer<byte> item))
                     {
@@ -520,14 +520,14 @@ internal static class TransferMatrixBenchmark
                 {
                     buf.AsSpan(0, size).Fill((byte)((i + p) & 0x7F));
                 }
-                await CountedWrite(bw, buf).ConfigureAwait(false);
+                await CountedWriteAsync(bw, buf).ConfigureAwait(false);
             }
             bw.Complete();
         });
         Task bcons = Task.Run(async () =>
         {
             long sum = 0;
-            while (await CountedWait(br).ConfigureAwait(false))
+            while (await CountedWaitAsync(br).ConfigureAwait(false))
             {
                 while (br.TryRead(out byte[]? buf))
                 {
