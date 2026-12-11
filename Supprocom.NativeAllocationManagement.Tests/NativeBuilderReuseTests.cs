@@ -255,6 +255,29 @@ public sealed class NativeBuilderReuseTests
         GC.KeepAlive(worker);
     }
 
+    // A block over the thread stack's 1 MiB budget never stays on a thread,
+    // where no trimmer reaches it: it enters the depot alone, and full
+    // collections free it like any magazine no thread reused.
+    [Fact]
+    public void ABlockOverTheStackBudgetIsKeptOnlyInTheDepotAndTrimmed()
+    {
+        NativeMemoryTestHooks.Reset();
+        NativeTransfer<LargeTrimProbe> transfer = NativeTransfer<LargeTrimProbe>.CreateUninitialized(2 * 1024 * 1024 / sizeof(int));
+        transfer.Dispose();
+        Assert.Equal(0, NativeBuilderControl<LargeTrimProbe>.ParkedInCurrentEpochForTest(NativeThreadState.Current).Count);
+        Assert.Equal(1, KeptStorage.InCurrentEpoch<LargeTrimProbe>().Count);
+        int collections = GC.CollectionCount(2);
+        NativeBuilderControl<LargeTrimProbe>.TrimShared(highLoad: false);
+        if (GC.CollectionCount(2) == collections)
+        {
+            Assert.Equal(1, KeptStorage.InCurrentEpoch<LargeTrimProbe>().Count);
+        }
+
+        NativeBuilderControl<LargeTrimProbe>.TrimShared(highLoad: false);
+        Assert.Equal(0, KeptStorage.InCurrentEpoch<LargeTrimProbe>().Count);
+        KeptStorage.AssertBalanced<LargeTrimProbe>(NativeMemoryTestHooks.Snapshot());
+    }
+
     // Nine transfers of the probe type are disposed on a thread that ends:
     // eight fill its stack and the ninth sends them to the depot as one
     // magazine; the ninth itself is freed with the ended thread's storage. The
@@ -284,6 +307,8 @@ public sealed class NativeBuilderReuseTests
     private readonly record struct ReuseProbe(int Value);
 
     private readonly record struct LoadProbe(int Value);
+
+    private readonly record struct LargeTrimProbe(int Value);
 
     [Fact]
     public void AThreadCyclingThroughSizesKeepsAParkedBlockForEach()
