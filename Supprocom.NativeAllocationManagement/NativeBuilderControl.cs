@@ -7,10 +7,11 @@ namespace Supprocom.NativeAllocationManagement;
 // builder writes, and Complete publishes it as the transfer control instead of
 // acquiring a second finalizable control.
 //
-// Controls and blocks up to ParkLimitBytes are reused (except under tracing
-// budgets or injected faults): returning one (transfer Dispose, or builder
-// Dispose before Complete) releases any budget charge and parks the control
-// with its block unbudgeted on a small per-thread stack. The next unbudgeted
+// Controls are reused at any size and blocks up to ParkLimitBytes park with them
+// (a larger block goes to NativeLargeBlocks and its control parks without it),
+// except under tracing budgets or injected faults. Returning one (transfer
+// Dispose, or builder Dispose before Complete) releases any budget charge and
+// parks the control with its block unbudgeted on a small per-thread stack. The next unbudgeted
 // builder or transfer of the same element type takes a fitting block, and a
 // budgeted one takes an exact-length block after reserving capacity. A full
 // stack overflows as one magazine into the shared depot, from which other
@@ -21,7 +22,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 {
     private const int Building = 11;
     // A transfer's spare block up to this size parks with its control; a
-    // larger one would be allocated afresh by every transfer that needs it.
+    // larger one goes to NativeLargeBlocks and its control parks empty.
     private const nuint ParkLimitBytes = 1024 * 1024;
     private const nuint SmallReuseBytes = 1024;
 
@@ -285,7 +286,6 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
     private static bool CanPark(NativeBlock block) =>
         block.Budget?.TraceEnabled != true
-        && block.ByteLength <= ParkLimitBytes
         && !NativeMemoryTestHooks.FaultInjectionPending;
 
     // A shared payload returns by parking, as a disposed transfer does. Its
@@ -320,11 +320,19 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
         NativeThreadState thread = NativeThreadState.Current;
         ParkedControls stack = thread.GetTyped<ParkedControls>(s_parkedSlot) ?? CreateParkedControls(thread);
-        if (stack.HasRoom(thread, block.ByteLength)
-            || (!NativeBuilderDepotForTest.Disabled && Depot.TrySpill(stack) && stack.HasRoom(thread, block.ByteLength)))
+        // A block over ParkLimitBytes goes to NativeLargeBlocks and the control parks without it.
+        nuint parkedBytes = block.ByteLength <= ParkLimitBytes ? block.ByteLength : 0;
+        if (stack.HasRoom(thread, parkedBytes)
+            || (!NativeBuilderDepotForTest.Disabled && Depot.TrySpill(stack) && stack.HasRoom(thread, parkedBytes)))
         {
+            if (parkedBytes != block.ByteLength)
+            {
+                NativeBlockAllocator.FreeOrKeep(block);
+                block = default;
+            }
+
             BecomeParked(block);
-            stack.Push(this, block.ByteLength);
+            stack.Push(this, parkedBytes);
             AfterSharedHandOffForTest?.Invoke();
             return true;
         }
@@ -465,10 +473,12 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     // budgeted acquisitions take only an exact match so committed bytes match
     // what the owner requested.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    // A control parked without a block (its block was over ParkLimitBytes) takes any request over that size.
     private static bool Fits(nuint spareBytes, nuint byteLength, bool exactLength) =>
-        exactLength
+        (exactLength
             ? spareBytes == byteLength
-            : spareBytes >= byteLength && spareBytes <= Math.Max(byteLength * 4, SmallReuseBytes);
+            : spareBytes >= byteLength && spareBytes <= Math.Max(byteLength * 4, SmallReuseBytes))
+        || (spareBytes == 0 && byteLength > ParkLimitBytes);
 
     // A parked spare is still counted, so reusing it records nothing. One from
     // an earlier measurement epoch would hide its next owner from the current
