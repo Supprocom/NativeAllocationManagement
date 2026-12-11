@@ -207,20 +207,20 @@ internal static class TransferMatrixBenchmark
         {
             return size switch
             {
-                <= 4096 => 16_000,
-                <= 131072 => 8_000,
-                _ => 2_000,
+                <= 4096 => 160_000,
+                <= 131072 => 80_000,
+                _ => 20_000,
             };
         }
 
         return size switch
         {
-            <= 64 => 16_000,
-            <= 4096 => 12_000,
-            <= 65536 => 3_000,
-            <= 131072 => 1_500,
-            <= 1048576 => 256,
-            _ => 128,
+            <= 64 => 160_000,
+            <= 4096 => 120_000,
+            <= 65536 => 30_000,
+            <= 131072 => 15_000,
+            <= 1048576 => 2_560,
+            _ => 1_280,
         };
     }
 
@@ -257,7 +257,10 @@ internal static class TransferMatrixBenchmark
             for (int step = 0; step < 3; step++)
             {
                 Impl impl = (Impl)((s + step) % 3);
-                SampleMetric m = await MeasureOnceAsync(pattern, impl, layout, size, touched, ops, threads).ConfigureAwait(false);
+                // new T[] at 64 KiB and up costs 50-1000x a pooled transfer per op: fewer ops keep
+                // its sample near the others' length (metrics are per op).
+                int implOps = impl == Impl.NewArray && size >= 65536 ? Math.Max(64, ops / 16) : ops;
+                SampleMetric m = await MeasureOnceAsync(pattern, impl, layout, size, touched, implOps, threads).ConfigureAwait(false);
                 switch (impl)
                 {
                     case Impl.Nam: namSamples[s] = m; break;
