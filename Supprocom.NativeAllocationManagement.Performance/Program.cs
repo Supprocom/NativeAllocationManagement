@@ -234,6 +234,11 @@ internal static class Program
             return await MemoryHandoffBenchmarks.RunCommandAsync(args).ConfigureAwait(false);
         }
 
+        if (args.Length != 0 && string.Equals(args[0], "--transfer-matrix", StringComparison.Ordinal))
+        {
+            return await TransferMatrixBenchmark.RunCommandAsync(args).ConfigureAwait(false);
+        }
+
         if (args.Length != 0 && string.Equals(args[0], "--memory-cost", StringComparison.Ordinal))
         {
             return MemoryCostBenchmarks.RunCommand();
