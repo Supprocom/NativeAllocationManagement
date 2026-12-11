@@ -37,21 +37,18 @@ public sealed unsafe class NativeLargeBlockTests
         }));
 
     // A transfer block over the thread stack's 1 MiB waits in the transfer
-    // depot, not in NativeLargeBlocks, so only the address is compared.
+    // depot, which keeps blocks per element type (a private probe type keeps
+    // other tests out), and the next transfer takes it.
     [Fact]
     public void ALargeTransferTakesTheBlockTheLastOneReturned()
     {
-        bool reused = false;
-        for (int attempt = 0; attempt < 5 && !reused; attempt++)
-        {
-            reused = Use() == Use();
-        }
-
-        Assert.True(reused);
+        nint first = Use();
+        Assert.Equal(1, KeptStorage.InCurrentEpoch<LargeTransferProbe>().Count);
+        Assert.Equal(first, Use());
 
         static nint Use()
         {
-            NativeTransfer<byte> transfer = NativeTransfer<byte>.CreateUninitialized(Bytes);
+            NativeTransfer<LargeTransferProbe> transfer = NativeTransfer<LargeTransferProbe>.CreateUninitialized(Bytes / sizeof(int));
             nint address = transfer.Process<int, nint, AddressOf>(0);
             transfer.Dispose();
             return address;
@@ -222,8 +219,10 @@ public sealed unsafe class NativeLargeBlockTests
         }
     }
 
-    private struct AddressOf : INativeSpanProcessor<byte, int, nint>
+    private struct AddressOf : INativeSpanProcessor<LargeTransferProbe, int, nint>
     {
-        public static nint Invoke(scoped Span<byte> values, scoped in int state) => Address(values);
+        public static nint Invoke(scoped Span<LargeTransferProbe> values, scoped in int state) => Address(MemoryMarshal.AsBytes(values));
     }
+
+    private readonly record struct LargeTransferProbe(int Value);
 }
