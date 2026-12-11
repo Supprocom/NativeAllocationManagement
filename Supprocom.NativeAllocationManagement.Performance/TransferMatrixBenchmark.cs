@@ -58,7 +58,11 @@ internal static class TransferMatrixBenchmark
                 await DispatchAsync(pat, impl, 0, size, touched, 16, threads).ConfigureAwait(false);
             }
             await DispatchAsync(pat, impl, 0, size, touched, Math.Max(64, ops / 8), threads).ConfigureAwait(false);
+            s_producerWaits = 0;
+            s_consumerWaits = 0;
             await DispatchAsync(pat, impl, 0, size, touched, ops, threads).ConfigureAwait(false);
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"WAITS|Impl={impl}|Size={size}|Ops={ops}|ProducerWaitsPerOp={(double)s_producerWaits / ops:F4}|ConsumerWaitsPerOp={(double)s_consumerWaits / ops:F4}"));
             return s_sink == long.MinValue ? 1 : 0;
         }
 
@@ -428,6 +432,34 @@ internal static class TransferMatrixBenchmark
         }
     }
 
+    // P1 channel waits: a write that cannot complete at once (channel full, producer sleeps) and a
+    // read wait that cannot complete at once (channel empty, consumer sleeps). Each counter has one
+    // writer thread at a time (SingleWriter / SingleReader channels).
+    private static long s_producerWaits;
+    private static long s_consumerWaits;
+
+    private static ValueTask CountedWrite<TItem>(ChannelWriter<TItem> writer, TItem item)
+    {
+        ValueTask write = writer.WriteAsync(item);
+        if (!write.IsCompleted)
+        {
+            s_producerWaits++;
+        }
+
+        return write;
+    }
+
+    private static ValueTask<bool> CountedWait<TItem>(ChannelReader<TItem> reader)
+    {
+        ValueTask<bool> wait = reader.WaitToReadAsync();
+        if (!wait.IsCompleted)
+        {
+            s_consumerWaits++;
+        }
+
+        return wait;
+    }
+
     private static BoundedChannelOptions ChannelOpts(bool singleWriter = true, bool singleReader = true) => new(64)
     {
         SingleWriter = singleWriter,
@@ -449,7 +481,8 @@ internal static class TransferMatrixBenchmark
                 int p = TPad.Pad(size);
                 for (int i = 0; i < ops; i++)
                 {
-                    await w.WriteAsync(
+                    await CountedWrite(
+                        w,
                         touched
                             ? NativeTransfer<byte>.Create(size, (byte)((i + p) & 0x7F))
                             : NativeTransfer<byte>.CreateUninitialized(size)).ConfigureAwait(false);
@@ -459,7 +492,7 @@ internal static class TransferMatrixBenchmark
             Task cons = Task.Run(async () =>
             {
                 long sum = 0;
-                while (await r.WaitToReadAsync().ConfigureAwait(false))
+                while (await CountedWait(r).ConfigureAwait(false))
                 {
                     while (r.TryRead(out NativeTransfer<byte> item))
                     {
@@ -487,14 +520,14 @@ internal static class TransferMatrixBenchmark
                 {
                     buf.AsSpan(0, size).Fill((byte)((i + p) & 0x7F));
                 }
-                await bw.WriteAsync(buf).ConfigureAwait(false);
+                await CountedWrite(bw, buf).ConfigureAwait(false);
             }
             bw.Complete();
         });
         Task bcons = Task.Run(async () =>
         {
             long sum = 0;
-            while (await br.WaitToReadAsync().ConfigureAwait(false))
+            while (await CountedWait(br).ConfigureAwait(false))
             {
                 while (br.TryRead(out byte[]? buf))
                 {
