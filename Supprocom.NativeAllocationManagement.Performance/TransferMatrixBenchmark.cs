@@ -323,13 +323,16 @@ internal static class TransferMatrixBenchmark
         double medNatAlloc = Median([.. namSamples.Select(static x => x.NativeAllocs)]);
         long steadyNatB = namSamples[^1].SteadyNativeBytes;
         long maxRssKiB = namSamples.Max(static x => x.MaxRssKiB);
+        // Managed heap after a full collection: ArrayPool's kept arrays (all cells so far) sit here, as
+        // NAM's kept blocks sit in SteadyNatB; both are process totals, read at the same point.
+        long heapB = GC.GetTotalMemory(forceFullCollection: true);
 
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"CELL|Pat={pattern}|T={threads}|Size={size}|Touch={(touched ? 1 : 0)}|Pass={pass}"
             + $"|WallRatio={medWallRatio:F4}|CpuRatio={medCpuRatio:F4}"
             + $"|NamWall={namMedWall:F1}(min={namMinWall:F1},iqr={namWallIqr:F1})|ApWall={apMedWall:F1}|NaWall={naMedWall:F1}(best={bestWallBaseName})"
             + $"|NamCpu={namMedCpu:F1}(min={namMinCpu:F1},iqr={namCpuIqr:F1})|ApCpu={apMedCpu:F1}|NaCpu={naMedCpu:F1}(best={bestCpuBaseName})"
-            + $"|Warm={warmPrev:F1}->{warmLast:F1}|ManagedB={medManagedB:F2}|NatAlloc={medNatAlloc:F4}|SteadyNatB={steadyNatB}|PeakRssKiB={maxRssKiB}|Load=\"{loadStart}->{loadEnd}\""));
+            + $"|Warm={warmPrev:F1}->{warmLast:F1}|ManagedB={medManagedB:F2}|NatAlloc={medNatAlloc:F4}|SteadyNatB={steadyNatB}|HeapB={heapB}|PeakRssKiB={maxRssKiB}|Load=\"{loadStart}->{loadEnd}\""));
 
         return pass;
     }
