@@ -36,15 +36,27 @@ public sealed unsafe class NativeLargeBlockTests
             return Address(lease.AsSpan());
         }));
 
+    // A transfer block over the thread stack's 1 MiB waits in the transfer
+    // depot, not in NativeLargeBlocks, so only the address is compared.
     [Fact]
-    public void ALargeTransferTakesTheBlockTheLastOneReturned() =>
-        Assert.True(ReusedWithinAttempts(static () =>
+    public void ALargeTransferTakesTheBlockTheLastOneReturned()
+    {
+        bool reused = false;
+        for (int attempt = 0; attempt < 5 && !reused; attempt++)
+        {
+            reused = Use() == Use();
+        }
+
+        Assert.True(reused);
+
+        static nint Use()
         {
             NativeTransfer<byte> transfer = NativeTransfer<byte>.CreateUninitialized(Bytes);
             nint address = transfer.Process<int, nint, AddressOf>(0);
             transfer.Dispose();
             return address;
-        }));
+        }
+    }
 
     [Fact]
     public void ANativeMemoryArenaFreesItsLargeSegment()
