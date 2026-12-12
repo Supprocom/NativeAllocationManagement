@@ -60,9 +60,12 @@ internal static class TransferMatrixBenchmark
             await DispatchAsync(pat, impl, 0, size, touched, Math.Max(64, ops / 8), threads).ConfigureAwait(false);
             s_producerWaits = 0;
             s_consumerWaits = 0;
+            long contentions = Monitor.LockContentionCount;
+            long poolItems = ThreadPool.CompletedWorkItemCount;
+            int gen0 = GC.CollectionCount(0);
             await DispatchAsync(pat, impl, 0, size, touched, ops, threads).ConfigureAwait(false);
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                $"WAITS|Impl={impl}|Size={size}|Ops={ops}|ProducerWaitsPerOp={(double)s_producerWaits / ops:F4}|ConsumerWaitsPerOp={(double)s_consumerWaits / ops:F4}"));
+                $"WAITS|Impl={impl}|Size={size}|Ops={ops}|ProducerWaitsPerOp={(double)s_producerWaits / ops:F4}|ConsumerWaitsPerOp={(double)s_consumerWaits / ops:F4}|LockContentionsPerOp={(double)(Monitor.LockContentionCount - contentions) / ops:F4}|PoolItemsPerOp={(double)(ThreadPool.CompletedWorkItemCount - poolItems) / ops:F4}|PoolThreads={ThreadPool.ThreadCount}|Gen0PerOp={(double)(GC.CollectionCount(0) - gen0) / ops:F6}"));
             return s_sink == long.MinValue ? 1 : 0;
         }
 
