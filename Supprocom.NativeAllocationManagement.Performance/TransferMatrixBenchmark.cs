@@ -60,12 +60,14 @@ internal static class TransferMatrixBenchmark
             await DispatchAsync(pat, impl, 0, size, touched, Math.Max(64, ops / 8), threads).ConfigureAwait(false);
             s_producerWaits = 0;
             s_consumerWaits = 0;
+            s_producerBusyTicks = 0;
+            s_consumerBusyTicks = 0;
             long contentions = Monitor.LockContentionCount;
             long poolItems = ThreadPool.CompletedWorkItemCount;
             int gen0 = GC.CollectionCount(0);
             await DispatchAsync(pat, impl, 0, size, touched, ops, threads).ConfigureAwait(false);
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                $"WAITS|Impl={impl}|Size={size}|Ops={ops}|ProducerWaitsPerOp={(double)s_producerWaits / ops:F4}|ConsumerWaitsPerOp={(double)s_consumerWaits / ops:F4}|LockContentionsPerOp={(double)(Monitor.LockContentionCount - contentions) / ops:F4}|PoolItemsPerOp={(double)(ThreadPool.CompletedWorkItemCount - poolItems) / ops:F4}|PoolThreads={ThreadPool.ThreadCount}|Gen0PerOp={(double)(GC.CollectionCount(0) - gen0) / ops:F6}"));
+                $"WAITS|Impl={impl}|Size={size}|Ops={ops}|ProducerWaitsPerOp={(double)s_producerWaits / ops:F4}|ConsumerWaitsPerOp={(double)s_consumerWaits / ops:F4}|LockContentionsPerOp={(double)(Monitor.LockContentionCount - contentions) / ops:F4}|PoolItemsPerOp={(double)(ThreadPool.CompletedWorkItemCount - poolItems) / ops:F4}|PoolThreads={ThreadPool.ThreadCount}|Gen0PerOp={(double)(GC.CollectionCount(0) - gen0) / ops:F6}|ProducerBusyNsPerOp={s_producerBusyTicks * 1e9 / Stopwatch.Frequency / ops:F1}|ConsumerBusyNsPerOp={s_consumerBusyTicks * 1e9 / Stopwatch.Frequency / ops:F1}|ProducerSpinNs={s_producerSpinTicks * 1e9 / Stopwatch.Frequency:F0}|ConsumerSpinNs={s_consumerSpinTicks * 1e9 / Stopwatch.Frequency:F0}"));
             return s_sink == long.MinValue ? 1 : 0;
         }
 
@@ -441,6 +443,53 @@ internal static class TransferMatrixBenchmark
     private static long s_producerWaits;
     private static long s_consumerWaits;
 
+    // P1 side costs: NAM_P1_BUSY=1 sums each side's own work per transfer (producer: create or rent
+    // and fill; consumer: read and dispose or return; channel calls excluded on both sides), and
+    // NAM_P1_PRODUCER_SPIN_NS / NAM_P1_CONSUMER_SPIN_NS add a busy-wait of that many ns per
+    // transfer to one side, to test whether the sides' imbalance causes the channel waits.
+    private static readonly bool s_measureBusy = Environment.GetEnvironmentVariable("NAM_P1_BUSY") is "1";
+    private static readonly long s_producerSpinTicks = SpinTicks("NAM_P1_PRODUCER_SPIN_NS");
+    private static readonly long s_consumerSpinTicks = SpinTicks("NAM_P1_CONSUMER_SPIN_NS");
+    private static long s_producerBusyTicks;
+    private static long s_consumerBusyTicks;
+
+    private static readonly bool s_sideCosts = s_measureBusy || s_producerSpinTicks != 0 || s_consumerSpinTicks != 0;
+
+    private static long SpinTicks(string variable) =>
+        long.Parse(Environment.GetEnvironmentVariable(variable) ?? "0", CultureInfo.InvariantCulture) * Stopwatch.Frequency / 1_000_000_000;
+
+    // Without NAM_P1_* both are free (the JIT folds the readonly flag), so gate cells stay unchanged.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static long StartSideWork() => s_sideCosts ? Stopwatch.GetTimestamp() : 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void EndSideWork(long start, long spinTicks, ref long busyTicks)
+    {
+        if (s_sideCosts)
+        {
+            AddSideWork(start, spinTicks, ref busyTicks);
+        }
+    }
+
+    // Adds the side's spin and, when measuring, the side's work since start.
+    private static void AddSideWork(long start, long spinTicks, ref long busyTicks)
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (spinTicks != 0)
+        {
+            long end = now + spinTicks;
+            while ((now = Stopwatch.GetTimestamp()) < end)
+            {
+                Thread.SpinWait(1);
+            }
+        }
+
+        if (s_measureBusy)
+        {
+            busyTicks += now - start;
+        }
+    }
+
     private static ValueTask CountedWriteAsync<TItem>(ChannelWriter<TItem> writer, TItem item)
     {
         ValueTask write = writer.WriteAsync(item);
@@ -484,11 +533,12 @@ internal static class TransferMatrixBenchmark
                 int p = TPad.Pad(size);
                 for (int i = 0; i < ops; i++)
                 {
-                    await CountedWriteAsync(
-                        w,
-                        touched
-                            ? NativeTransfer<byte>.Create(size, (byte)((i + p) & 0x7F))
-                            : NativeTransfer<byte>.CreateUninitialized(size)).ConfigureAwait(false);
+                    long start = StartSideWork();
+                    NativeTransfer<byte> item = touched
+                        ? NativeTransfer<byte>.Create(size, (byte)((i + p) & 0x7F))
+                        : NativeTransfer<byte>.CreateUninitialized(size);
+                    EndSideWork(start, s_producerSpinTicks, ref s_producerBusyTicks);
+                    await CountedWriteAsync(w, item).ConfigureAwait(false);
                 }
                 w.Complete();
             });
@@ -499,8 +549,10 @@ internal static class TransferMatrixBenchmark
                 {
                     while (r.TryRead(out NativeTransfer<byte> item))
                     {
+                        long start = StartSideWork();
                         sum += touched ? item.Read(static view => ChecksumAllBytes(view.AsSpan())) : item.Length;
                         item.Dispose();
+                        EndSideWork(start, s_consumerSpinTicks, ref s_consumerBusyTicks);
                     }
                 }
                 Interlocked.Add(ref s_sink, sum);
@@ -518,11 +570,13 @@ internal static class TransferMatrixBenchmark
             int p = TPad.Pad(size);
             for (int i = 0; i < ops; i++)
             {
+                long start = StartSideWork();
                 byte[] buf = pooled ? ArrayPool<byte>.Shared.Rent(size) : new byte[size];
                 if (touched)
                 {
                     buf.AsSpan(0, size).Fill((byte)((i + p) & 0x7F));
                 }
+                EndSideWork(start, s_producerSpinTicks, ref s_producerBusyTicks);
                 await CountedWriteAsync(bw, buf).ConfigureAwait(false);
             }
             bw.Complete();
@@ -534,11 +588,13 @@ internal static class TransferMatrixBenchmark
             {
                 while (br.TryRead(out byte[]? buf))
                 {
+                    long start = StartSideWork();
                     sum += touched ? ChecksumAllBytes(buf.AsSpan(0, size)) : buf.Length;
                     if (pooled)
                     {
                         ArrayPool<byte>.Shared.Return(buf);
                     }
+                    EndSideWork(start, s_consumerSpinTicks, ref s_consumerBusyTicks);
                 }
             }
             Interlocked.Add(ref s_sink, sum);
