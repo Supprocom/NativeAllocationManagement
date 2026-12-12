@@ -845,9 +845,10 @@ internal partial class NativeTransferControl<T>
 
     // Starts a later lifetime on a returned control. Versions only increase, so
     // values from earlier lifetimes never match the new authority.
+    // _sharingControl is already null: a sharing control never parks (TryPark refuses it, and a shared
+    // payload ends sharing before it parks).
     private protected void BeginReusedLifetime(NativeBlock block, long ownerId, long firstVersion)
     {
-        _sharingControl = null;
         _block.Set(block);
         _ownerId = ownerId;
         _length = 0;
@@ -857,8 +858,13 @@ internal partial class NativeTransferControl<T>
         // Contrived: a stale alias entering a borrow at the instant of disposal and reuse can have
         // its count erased here; its exit then throws "already zero" instead of corrupting the count.
         NativeOperationAdmission.Reset(ref _operationAdmission);
-        _peakBorrows = 0;
-        _borrowed = false;
+        // Only detailed counters record borrows; without them both fields are still zero.
+        if (NativeMemoryAccounting.DetailedCounters)
+        {
+            _peakBorrows = 0;
+            _borrowed = false;
+        }
+
         _returnFailures = 0;
         _historyOverflowed = false;
         Volatile.Write(ref _payloadReturned, 0);
