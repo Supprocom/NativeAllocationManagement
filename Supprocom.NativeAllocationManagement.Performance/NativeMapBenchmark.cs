@@ -96,8 +96,10 @@ internal static unsafe class NativeMapBenchmark
     private static WorkerReport ExecuteScenario(string scenario, string mode) => scenario switch
     {
         "Long10K" => RunLongScenario(scenario, mode, count: 10_000, reps: 200),
+        "Long250K" => RunLongScenario(scenario, mode, count: 250_000, reps: 8),
         "Long10M" => RunLongScenario(scenario, mode, count: 10_000_000, reps: 1),
         "Text10K" => RunTextScenario(scenario, mode, count: 10_000, reps: 100),
+        "Text250K" => RunTextScenario(scenario, mode, count: 250_000, reps: 4),
         "Text10M" => RunTextScenario(scenario, mode, count: 10_000_000, reps: 1),
         "Scratch" => RunScratchScenario(scenario, mode, batches: 4_000, entriesPerBatch: 1_024),
         _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "Unknown scenario."),
@@ -832,8 +834,10 @@ internal static unsafe class NativeMapBenchmark
         (string Scenario, string[] Modes)[] suite =
         [
             ("Long10K", ["NativeMap", "Dictionary", "FrozenDictionary"]),
+            ("Long250K", ["NativeMap", "Dictionary", "FrozenDictionary"]),
             ("Long10M", ["NativeMap", "Dictionary", "FrozenDictionary"]),
             ("Text10K", ["NativeMapUtf8", "DictionaryUtf8Alt", "FrozenDictionaryText"]),
+            ("Text250K", ["NativeMapUtf8", "DictionaryUtf8Alt", "FrozenDictionaryText"]),
             ("Text10M", ["NativeMapUtf8", "DictionaryUtf8Alt", "FrozenDictionaryText"]),
             ("Scratch", ["NativeMapArenaReset", "NativeMapClearReuse", "DictionaryClearReuse", "DictionaryNewPerBatch"]),
         ];

@@ -297,6 +297,7 @@ internal static unsafe class SharedRingBenchmark
         (int MsgBytes, int Warmup, int LatencyMsgs, int ThroughputMsgs)[] sizes =
         [
             (64, 2_000, 20_000, 500_000),      // 64 B: 20k RTT latency + 500k streaming (32 MiB)
+            (4_096, 1_000, 10_000, 65_536),    // 4 KiB: 10k RTT latency + 65,536 streaming (256 MiB)
             (65_536, 500, 4_000, 8_192),       // 64 KiB: 4k RTT latency + 8,192 streaming (512 MiB)
         ];
 

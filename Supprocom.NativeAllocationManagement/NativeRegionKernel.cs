@@ -863,6 +863,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
                 memory = NativeMemory.AlignedAlloc(
                     allocationBytes,
                     NativeSegment.Alignment);
+                NativeHugePageAdvice.TryAdviseHugePageSubrange(memory, allocationBytes);
             }
             if (memory == null)
             {

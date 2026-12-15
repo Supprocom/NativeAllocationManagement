@@ -95,14 +95,19 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public PreparedPooled<T> Rent(int length, T value)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
-        ValidateOwner(nameof(Rent));
-        if (CheckCapacity(length) != NativePoolExhaustionReason.None)
+        if ((uint)length > (uint)_preparation.SlotCapacity)
         {
+            ThrowInvalidOrExceededLength(length, nameof(Rent));
+        }
+        ValidateOwner(nameof(Rent));
+        int index = _freeHead;
+        if (index < 0)
+        {
+            IncrementHistory(ref _rejectedPreparedFull);
             ThrowCapacityExhausted();
         }
         long token = TakeLeaseToken();
-        return InitializeFilledSlot(_freeHead, token, length, value);
+        return InitializeFilledSlot(index, token, length, value);
     }
 
     /// <summary>Publishes a prepared slot, returning false only for expected shape or slot exhaustion.</summary>
@@ -141,17 +146,45 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
     public bool TryRent(int length, T value,
         out PreparedPooled<T> lease, out NativePoolExhaustionReason reason)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
-        ValidateOwner(nameof(TryRent));
-        reason = CheckCapacity(length);
-        if (reason != NativePoolExhaustionReason.None)
+        if ((uint)length > (uint)_preparation.SlotCapacity)
         {
+            return RefuseInvalidOrExceededLength(length, out lease, out reason);
+        }
+        ValidateOwner(nameof(TryRent));
+        int index = _freeHead;
+        if (index < 0)
+        {
+            IncrementHistory(ref _rejectedPreparedFull);
+            reason = NativePoolExhaustionReason.NoAvailableSlot;
             lease = default;
             return false;
         }
+        reason = NativePoolExhaustionReason.None;
         long token = TakeLeaseToken();
-        lease = InitializeFilledSlot(_freeHead, token, length, value);
+        lease = InitializeFilledSlot(index, token, length, value);
         return true;
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowInvalidOrExceededLength(int length, string operation)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        ValidateOwner(operation);
+        IncrementHistory(ref _rejectedPreparedShapes);
+        ThrowCapacityExhausted();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool RefuseInvalidOrExceededLength(int length,
+        out PreparedPooled<T> lease, out NativePoolExhaustionReason reason)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        ValidateOwner(nameof(TryRent));
+        IncrementHistory(ref _rejectedPreparedShapes);
+        reason = NativePoolExhaustionReason.ShapeExceeded;
+        lease = default;
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -171,7 +204,7 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
             _peakOccupiedSlots = Math.Max(_peakOccupiedSlots, _liveLeaseCount);
         }
 
-        _requestedBytes += checked((long)CalculateByteLength(length, Unsafe.SizeOf<T>()));
+        _requestedBytes += (long)length * Unsafe.SizeOf<T>();
         IncrementHistory(ref _successfulPreparedRents);
         return new PreparedPooled<T>(this, index, token, length, _preparation.SlotCapacity);
     }
@@ -269,7 +302,7 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         return nextToken;
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void Return(int index, long token, int length)
     {
         ValidateLeaseOwner(nameof(PreparedPooled<T>.Dispose));
@@ -279,7 +312,7 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
             ThrowActiveBorrow();
         }
         _liveLeaseCount--;
-        _requestedBytes -= checked((long)CalculateByteLength(length, Unsafe.SizeOf<T>()));
+        _requestedBytes -= (long)length * Unsafe.SizeOf<T>();
         slot.Next = _freeHead;
         _freeHead = index;
     }

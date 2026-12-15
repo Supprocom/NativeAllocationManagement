@@ -362,28 +362,37 @@ internal class NativeMemoryReservationControl<T> where T : unmanaged
             ThrowInactiveOwner(nameof(Move), Moved);
         }
 
-        if (NativeOperationAdmission.Close(ref _operationAdmission) + Volatile.Read(ref _loneBorrow) != 0
-            && BorrowsRemainActive())
+        bool admissionClosed = false;
+        if ((Volatile.Read(ref _operationAdmission) | Volatile.Read(ref _loneBorrow)) != 0)
         {
-            try
+            admissionClosed = true;
+            if (NativeOperationAdmission.Close(ref _operationAdmission) + Volatile.Read(ref _loneBorrow) != 0
+                && BorrowsRemainActive())
             {
-                NativeMemoryTestHooks.NotifyBeforeOperationEntry("NativeLayoutOwner.Retire");
+                try
+                {
+                    NativeMemoryTestHooks.NotifyBeforeOperationEntry("NativeLayoutOwner.Retire");
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _state, Retiring);
+                    TraceOwnership(budget, NativeMemoryTraceKind.Retired);
+                    CompleteRetirement();
+                }
+                throw new InvalidOperationException(
+                    "NativeLayoutOwner.Move found an active callback. The source will return after that callback ends.");
             }
-            finally
-            {
-                Interlocked.Exchange(ref _state, Retiring);
-                TraceOwnership(budget, NativeMemoryTraceKind.Retired);
-                CompleteRetirement();
-            }
-            throw new InvalidOperationException(
-                "NativeLayoutOwner.Move found an active callback. The source will return after that callback ends.");
         }
 
         try
         {
             long nextVersion = checked(authorityVersion + 1);
             Volatile.Write(ref _authorityVersion, nextVersion);
-            NativeOperationAdmission.Open(ref _operationAdmission);
+            if (admissionClosed)
+            {
+                NativeOperationAdmission.Open(ref _operationAdmission);
+            }
+
             TraceOwnership(budget, NativeMemoryTraceKind.Moved);
             Volatile.Write(ref _state, Active);
             return nextVersion;

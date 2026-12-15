@@ -98,6 +98,12 @@ internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
 
     private void ClearPadding(scoped Span<byte> backing)
     {
+        if (_payloadOffset == 0 && _layout.LogicalBytes == _layout.ExtentBytes)
+        {
+            ClearRange(backing[_layout.ExtentBytes..]);
+            return;
+        }
+
         int previousEnd = 0;
         for (int index = 0; index < _layout.RegionCount; index++)
         {

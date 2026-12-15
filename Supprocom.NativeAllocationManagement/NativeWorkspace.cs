@@ -331,7 +331,11 @@ public sealed class NativeWorkspace<T> : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void EnterUse(string operation)
     {
-        ValidateAvailable(operation);
+        if ((_state | _activeUse) != 0)
+        {
+            ValidateAvailableSlow(operation);
+        }
+
         _activeUse = 1;
     }
 
@@ -345,9 +349,22 @@ public sealed class NativeWorkspace<T> : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void EnterProcessUse(int length)
     {
+        if ((_state | _activeUse | _published) != 0 || (uint)length > (uint)_capacity)
+        {
+            ValidateProcessEntrySlow(length);
+        }
+
+        _activeUse = ~length;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ValidateAvailableSlow(string operation) => ValidateAvailable(operation);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ValidateProcessEntrySlow(int length)
+    {
         ValidateAvailable(nameof(Process));
         ValidateProcessLength(length);
-        _activeUse = ~length;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

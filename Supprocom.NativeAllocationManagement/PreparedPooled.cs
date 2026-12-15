@@ -144,6 +144,7 @@ public readonly ref struct PreparedPooled<T>
         new((void*)GetKernel(nameof(AsSpan)).GetLeasePointer(_slabIndex, _token, nameof(AsSpan)), _length);
 
     /// <summary>Returns this slab exactly once.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Dispose() => GetKernel(nameof(Dispose)).Return(
         _slabIndex,
         _token,

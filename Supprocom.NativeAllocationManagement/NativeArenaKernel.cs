@@ -1102,6 +1102,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
                 memory = NativeMemory.AlignedAlloc(
                     allocationBytes,
                     SegmentAlignment);
+                NativeHugePageAdvice.TryAdviseHugePageSubrange(memory, allocationBytes);
             }
 
             if (memory == null)

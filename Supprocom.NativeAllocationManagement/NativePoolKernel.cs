@@ -8,12 +8,27 @@ namespace Supprocom.NativeAllocationManagement;
 internal static unsafe class NativeHugePageAdvice
 {
     private const int LinuxMadvHugePage = 14;
+    private const nuint HugePageThreshold = 2 * 1024 * 1024;
+    private const nuint OsPageMask = 4095;
 
     internal static void TryAdviseHugePage(void* pointer, nuint byteLength)
     {
         if (OperatingSystem.IsLinux())
         {
             _ = UnixMadvise(pointer, byteLength, LinuxMadvHugePage);
+        }
+    }
+
+    internal static void TryAdviseHugePageSubrange(void* pointer, nuint byteLength)
+    {
+        if (OperatingSystem.IsLinux() && pointer != null && byteLength >= HugePageThreshold)
+        {
+            nuint start = ((nuint)pointer + OsPageMask) & ~OsPageMask;
+            nuint end = ((nuint)pointer + byteLength) & ~OsPageMask;
+            if (end > start)
+            {
+                _ = UnixMadvise((void*)start, end - start, LinuxMadvHugePage);
+            }
         }
     }
 

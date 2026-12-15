@@ -39,8 +39,6 @@ internal sealed partial class CachePage8K
 
 internal static unsafe partial class ContainerCacheBenchmark
 {
-    private const int ContainerMaxBytes = 1024 * 1024 * 1024; // 1,024 MiB hard cgroup v2 MemoryMax
-
     [LibraryImport("libc", EntryPoint = "malloc_trim")]
     private static partial int LinuxMallocTrim(nuint pad);
 
@@ -87,6 +85,7 @@ internal static unsafe partial class ContainerCacheBenchmark
     {
         string scenario = "GrowChurnShrink";
         string mode = "NamBudgetTrim";
+        int memoryMaxMib = 1024;
         for (int i = 1; i + 1 < args.Length; i += 2)
         {
             if (string.Equals(args[i], "--scenario", StringComparison.Ordinal))
@@ -97,6 +96,10 @@ internal static unsafe partial class ContainerCacheBenchmark
             {
                 mode = args[i + 1];
             }
+            else if (string.Equals(args[i], "--memory-max-mib", StringComparison.Ordinal))
+            {
+                memoryMaxMib = int.Parse(args[i + 1], CultureInfo.InvariantCulture);
+            }
         }
 
         // Brief JIT warmup before timed phases.
@@ -106,8 +109,8 @@ internal static unsafe partial class ContainerCacheBenchmark
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
 
         WorkerReport report = string.Equals(scenario, "BurstOverLimit", StringComparison.Ordinal)
-            ? ExecuteBurstScenario(mode)
-            : ExecuteGrowChurnShrinkScenario(mode);
+            ? ExecuteBurstScenario(mode, memoryMaxMib)
+            : ExecuteGrowChurnShrinkScenario(mode, memoryMaxMib);
 
         Console.WriteLine(JsonSerializer.Serialize(report));
         return 0;
@@ -150,11 +153,11 @@ internal static unsafe partial class ContainerCacheBenchmark
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int PagesForKey(int key) => (key % 5) == 0 ? 16 : 1;
 
-    private static WorkerReport ExecuteGrowChurnShrinkScenario(string mode)
+    private static WorkerReport ExecuteGrowChurnShrinkScenario(string mode, int memoryMaxMib)
     {
-        // Target live payload = 640 MiB (~81,920 8-KiB pages -> ~20,480 entries) inside 1,024 MiB cgroup.
-        const long TargetLivePayloadBytes = 640L * 1024 * 1024;
-        const long PostShrinkPayloadBytes = 64L * 1024 * 1024;
+        long containerBytes = (long)memoryMaxMib * 1024L * 1024L;
+        long TargetLivePayloadBytes = containerBytes * 5L / 8L;
+        long PostShrinkPayloadBytes = containerBytes / 16L;
         const int ChurnRequests = 20_000;
         const int PostShrinkRequests = 5_000;
 
@@ -643,9 +646,9 @@ internal static unsafe partial class ContainerCacheBenchmark
 
     // Burst scenario: incoming load pushes cache target up to 960 MiB inside a 1,024 MiB cgroup!
     // Tests OOM-kill survival vs Managed without manual byte cap (relying on GC limit vs NAM FromContainerLimit budget).
-    private static WorkerReport ExecuteBurstScenario(string mode)
+    private static WorkerReport ExecuteBurstScenario(string mode, int memoryMaxMib)
     {
-        const int BurstEntries = 30_000; // 30,000 * 4 avg pages * 8 KiB = ~937.5 MiB incoming burst
+        int BurstEntries = Math.Max(1_000, 30_000 * memoryMaxMib / 1024);
         long cgroupMax = ReadCurrentCgroupMemoryMax();
         double* latenciesUs = (double*)NativeMemory.Alloc((nuint)BurstEntries * sizeof(double));
         try
@@ -925,16 +928,21 @@ internal static unsafe partial class ContainerCacheBenchmark
     internal static int Run(string[] args)
     {
         int rounds = 5;
+        int memoryMaxMib = 1024;
         for (int i = 1; i + 1 < args.Length; i += 2)
         {
             if (string.Equals(args[i], "--rounds", StringComparison.Ordinal))
             {
                 rounds = int.Parse(args[i + 1], CultureInfo.InvariantCulture);
             }
+            else if (string.Equals(args[i], "--memory-max-mib", StringComparison.Ordinal))
+            {
+                memoryMaxMib = int.Parse(args[i + 1], CultureInfo.InvariantCulture);
+            }
         }
 
         string dllPath = typeof(ContainerCacheBenchmark).Assembly.Location;
-        Console.WriteLine($"# Container Working-Set Benchmark Gate (MemoryMax=1024MiB, MemorySwapMax=0, Rounds={rounds})");
+        Console.WriteLine($"# Container Working-Set Benchmark Gate (MemoryMax={memoryMaxMib}MiB, MemorySwapMax=0, Rounds={rounds})");
         Console.WriteLine($"# TimestampUtc={DateTimeOffset.UtcNow:O}");
         Console.WriteLine($"# InitialLoadAvg={ReadLoadAvg()}");
         Console.WriteLine();
@@ -959,7 +967,7 @@ internal static unsafe partial class ContainerCacheBenchmark
         foreach ((string scenario, string[] modes) in suite)
         {
             Console.WriteLine($"================================================================================");
-            Console.WriteLine($"## Scenario: {scenario} (each worker isolated in systemd-run MemoryMax=1024M MemorySwapMax=0)");
+            Console.WriteLine($"## Scenario: {scenario} (each worker isolated in systemd-run MemoryMax={memoryMaxMib}M MemorySwapMax=0)");
             Console.WriteLine($"================================================================================");
 
             Dictionary<string, List<WorkerReport>> results = [];
@@ -973,7 +981,7 @@ internal static unsafe partial class ContainerCacheBenchmark
                 for (int mi = 0; mi < modes.Length; mi++)
                 {
                     string mode = modes[(mi + r) % modes.Length];
-                    WorkerReport rep = SpawnCgroupWorker(dllPath, scenario, mode);
+                    WorkerReport rep = SpawnCgroupWorker(dllPath, scenario, mode, memoryMaxMib);
                     results[mode].Add(rep);
                     Console.WriteLine(
                         $"  [Round {r + 1}/{rounds}] {mode,-26}"
@@ -1015,9 +1023,9 @@ internal static unsafe partial class ContainerCacheBenchmark
         return 0;
     }
 
-    private static WorkerReport SpawnCgroupWorker(string dllPath, string scenario, string mode)
+    private static WorkerReport SpawnCgroupWorker(string dllPath, string scenario, string mode, int memoryMaxMib)
     {
-        // Launch each worker in its own dedicated 1,024 MiB cgroup v2 scope (MemoryMax=1024M, MemorySwapMax=0).
+        long containerBytes = (long)memoryMaxMib * 1024L * 1024L;
         ProcessStartInfo psi = new("systemd-run")
         {
             RedirectStandardOutput = true,
@@ -1028,7 +1036,7 @@ internal static unsafe partial class ContainerCacheBenchmark
         psi.ArgumentList.Add("--scope");
         psi.ArgumentList.Add("--quiet");
         psi.ArgumentList.Add("-p");
-        psi.ArgumentList.Add("MemoryMax=1024M");
+        psi.ArgumentList.Add($"MemoryMax={memoryMaxMib}M");
         psi.ArgumentList.Add("-p");
         psi.ArgumentList.Add("MemorySwapMax=0");
         psi.ArgumentList.Add("dotnet");
@@ -1038,19 +1046,19 @@ internal static unsafe partial class ContainerCacheBenchmark
         psi.ArgumentList.Add(scenario);
         psi.ArgumentList.Add("--mode");
         psi.ArgumentList.Add(mode);
+        psi.ArgumentList.Add("--memory-max-mib");
+        psi.ArgumentList.Add(memoryMaxMib.ToString(CultureInfo.InvariantCulture));
 
         psi.Environment["DOTNET_gcServer"] = "1";
         psi.Environment["DOTNET_TieredPGO"] = "1";
 
         if (mode.EndsWith("HardLimit75", StringComparison.Ordinal))
         {
-            // 75% of 1,024 MiB = 768 MiB (0x30000000)
-            psi.Environment["DOTNET_GCHeapHardLimit"] = "30000000";
+            psi.Environment["DOTNET_GCHeapHardLimit"] = ((containerBytes * 75L) / 100L).ToString("X", CultureInfo.InvariantCulture);
         }
         else if (mode.EndsWith("HardLimit85", StringComparison.Ordinal))
         {
-            // 85% of 1,024 MiB = 870.4 MiB (0x36600000)
-            psi.Environment["DOTNET_GCHeapHardLimit"] = "36600000";
+            psi.Environment["DOTNET_GCHeapHardLimit"] = ((containerBytes * 85L) / 100L).ToString("X", CultureInfo.InvariantCulture);
         }
 
         using Process p = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start systemd-run worker.");
@@ -1076,11 +1084,11 @@ internal static unsafe partial class ContainerCacheBenchmark
                 ExitCode: p.ExitCode,
                 OomKilled: oomKilled,
                 OutOfMemoryExceptions: stderr.Contains("OutOfMemoryException", StringComparison.Ordinal) ? 1 : 0,
-                CgroupMemoryMaxBytes: ContainerMaxBytes,
+                CgroupMemoryMaxBytes: containerBytes,
                 GrowRssBytes: 0,
                 GrowCgroupBytes: 0,
-                ChurnPeakRssBytes: ContainerMaxBytes,
-                ChurnPeakCgroupBytes: ContainerMaxBytes,
+                ChurnPeakRssBytes: containerBytes,
+                ChurnPeakCgroupBytes: containerBytes,
                 PostShrinkImmediateRssBytes: 0,
                 PostShrinkImmediateCgroupBytes: 0,
                 PostShrinkSteadyRssBytes: 0,
