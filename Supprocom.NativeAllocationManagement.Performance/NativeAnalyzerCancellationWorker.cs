@@ -48,7 +48,7 @@ internal static class NativeAnalyzerCancellationWorker
         using CancellationTokenSource cancellation = new();
         NativeOperationProbe probe = new(runtime, cancellation);
         ImmutableArray<DiagnosticAnalyzer> analyzers =
-            [new NativeAllocationAnalyzer(), new NativeBuilderWriteAnalyzer(), probe];
+            [new NativeAllocationAnalyzer(), probe];
         CompilationWithAnalyzers driver = compilation.WithAnalyzers(analyzers);
         Task<ImmutableArray<Diagnostic>> analysis = driver.GetAnalyzerDiagnosticsAsync(cancellation.Token);
         try { _ = await Task.WhenAny(analysis, probe.Entered).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false); }
@@ -73,7 +73,7 @@ internal static class NativeAnalyzerCancellationWorker
         // A new driver prevents a cancelled partial result from posing as a
         // valid cached result. This runs the same complete real consumer again.
         ImmutableArray<Diagnostic> followUp = await compilation.WithAnalyzers(
-            ImmutableArray.Create<DiagnosticAnalyzer>(new NativeAllocationAnalyzer(), new NativeBuilderWriteAnalyzer()))
+            ImmutableArray.Create<DiagnosticAnalyzer>(new NativeAllocationAnalyzer()))
             .GetAnalyzerDiagnosticsAsync(CancellationToken.None).ConfigureAwait(false);
         return new(typeof(CSharpCompilation).Assembly.GetName().Version!.ToString(),
             compilation.SyntaxTrees.Length, probe.NativeOperationBlocks,

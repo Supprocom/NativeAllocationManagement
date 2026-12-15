@@ -8,36 +8,48 @@ internal static class NativeEventDiagnosticOracle
 {
     internal static NativeMemoryTraceKind[] RunOrdinary(int traceCapacity)
     {
-        NativeMemoryBudget budget = new(32, traceCapacity);
+        NativeMemoryBudget budget = new(16, traceCapacity);
         long before = Stopwatch.GetTimestamp();
-        NativeBuilder<int> builder = new(budget, 2);
-        long owner = builder.Id;
-        try { builder.Append(42); if (!builder.TryEnsureCapacity(4) || builder.TryEnsureCapacity(17)) throw new InvalidOperationException("Declared growth differs."); }
-        finally { builder.Dispose(); }
+        long owner;
+        using (NativeWorkspace<int> workspace = new(budget, 2))
+        {
+            owner = workspace.Id;
+            workspace.Initialize(1, static writer => writer.Fill(42));
+            if (budget.TryReserve<int>(5, out NativeMemoryReservation<int>? denied, out _))
+            {
+                denied.Value.Dispose();
+                throw new InvalidOperationException("Declared refusal differs.");
+            }
+        }
         return Verify(budget, before,
         [
             Item(NativeMemoryTraceKind.Admitted, 8, 0, 8, owner),
             Item(NativeMemoryTraceKind.Allocated, 8, 8, 0, owner, ordinal: 1),
-            Item(NativeMemoryTraceKind.Admitted, 16, 8, 16, owner),
-            Item(NativeMemoryTraceKind.Reallocated, 16, 16, 0, owner, ordinal: 1, previous: 8),
-            Item(NativeMemoryTraceKind.Rejected, 68, 16, 0, owner),
-            Item(NativeMemoryTraceKind.Released, 16, 0, 0, owner, ordinal: 1)
+            Item(NativeMemoryTraceKind.Rejected, 20, 8, 0, null),
+            Item(NativeMemoryTraceKind.Released, 8, 0, 0, owner, ordinal: 1)
         ]);
     }
 
     internal static NativeMemoryTraceKind[] RunPermission(int traceCapacity)
     {
+        NativeLayoutBuilder shape = new(1);
+        NativeLayoutField<byte> field = shape.Add<byte>(8);
+        NativeLayout layout = shape.Build();
         NativeMemoryBudget budget = new(8, traceCapacity);
         long before = Stopwatch.GetTimestamp();
-        if (!budget.TryReserve<int>(2, out NativeMemoryReservation<int>? source, out _))
+        if (!layout.TryReserve(budget, out NativeLayoutReservation? source, out _))
             throw new InvalidOperationException("Declared permission was refused.");
         long owner = source.Value.Id;
-        NativeMemoryReservation<int>? moved = NativeMemoryReservation<int>.Move(ref source);
+        NativeLayoutReservation? moved = NativeLayoutReservation.Move(ref source);
         try
         {
             moved.Value.PrepareBacking();
-            NativeTransfer<int> unique = NativeMemoryReservation<int>.Activate(ref moved, static writer => writer.Fill(42));
-            try { if (unique.Read(static view => view[0] + view[1]) != 84) throw new InvalidOperationException("Declared output differs."); }
+            NativeLayoutOwner unique = NativeLayoutReservation.Activate(ref moved, field, static (writer, target) => writer.Region(target).Fill(42));
+            try
+            {
+                if (unique.Read(field, static (view, target) => view.Region(target)[0] + view.Region(target)[7]) != 84)
+                    throw new InvalidOperationException("Declared output differs.");
+            }
             finally { unique.Dispose(); }
         }
         finally { moved?.Dispose(); source?.Dispose(); }
@@ -47,6 +59,8 @@ internal static class NativeEventDiagnosticOracle
             Item(NativeMemoryTraceKind.ReservationMoved, 8, 0, 8, owner, correlation: owner),
             Item(NativeMemoryTraceKind.Allocated, 8, 8, 0, owner, ordinal: 1),
             Item(NativeMemoryTraceKind.ReservationBackingPrepared, 8, 8, 0, owner, ordinal: 1, correlation: owner),
+            Item(NativeMemoryTraceKind.LayoutPrepared, 8, 8, 0, owner, ordinal: 1, correlation: layout.Id),
+            Item(NativeMemoryTraceKind.LayoutInitialized, 8, 8, 0, owner, ordinal: 1, correlation: layout.Id),
             Item(NativeMemoryTraceKind.ReservationActivated, 8, 8, 0, owner, ordinal: 1, correlation: owner),
             Item(NativeMemoryTraceKind.Released, 8, 0, 0, owner, ordinal: 1),
             Item(NativeMemoryTraceKind.UniqueReturned, 8, 0, 0, owner, ordinal: 1, correlation: owner)
@@ -87,17 +101,19 @@ internal static class NativeEventDiagnosticOracle
         if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _))
             throw new InvalidOperationException("Declared layout was refused.");
         long owner = permission.Value.Id;
-        long copiedOwner = 0;
-        NativeLayoutOwner unique = NativeLayoutReservation.Activate(ref permission, (first, second), static (writer, fields) =>
+        NativeLayoutOwner? unique = NativeLayoutReservation.Activate(ref permission, (first, second), static (writer, fields) =>
         { writer.Region(fields.first).Fill(17); writer.Region(fields.second).Fill(19); });
         try
         {
-            NativeTransfer<byte> copy = unique.DetachField(first, budget);
-            copiedOwner = copy.Id;
-            try { if (copy.Read(static view => view[0] + view[2]) != 34) throw new InvalidOperationException("Declared copy differs."); }
-            finally { copy.Dispose(); }
+            NativeLayoutOwner moved = NativeLayoutOwner.Move(ref unique);
+            try
+            {
+                if (moved.Read((first, second), static (view, fields) => view.Region(fields.first)[0] + view.Region(fields.second)[1]) != 36)
+                    throw new InvalidOperationException("Declared layout output differs.");
+            }
+            finally { moved.Dispose(); }
         }
-        finally { unique.Dispose(); }
+        finally { unique?.Dispose(); permission?.Dispose(); }
         return Verify(budget, before,
         [
             Item(NativeMemoryTraceKind.ReservationAdmitted, 5, 0, 5, owner, correlation: owner),
@@ -106,71 +122,9 @@ internal static class NativeEventDiagnosticOracle
             Item(NativeMemoryTraceKind.LayoutPrepared, 5, 5, 0, owner, ordinal: 1, correlation: layout.Id),
             Item(NativeMemoryTraceKind.LayoutInitialized, 5, 5, 0, owner, ordinal: 1, correlation: layout.Id),
             Item(NativeMemoryTraceKind.ReservationActivated, 5, 5, 0, owner, ordinal: 1, correlation: owner),
-            Item(NativeMemoryTraceKind.ReservationAdmitted, 3, 5, 3, copiedOwner, correlation: copiedOwner),
-            Item(NativeMemoryTraceKind.Allocated, 3, 8, 0, copiedOwner, ordinal: 1),
-            Item(NativeMemoryTraceKind.ReservationBackingPrepared, 3, 8, 0, copiedOwner, ordinal: 1, correlation: copiedOwner),
-            Item(NativeMemoryTraceKind.ReservationActivated, 3, 8, 0, copiedOwner, ordinal: 1, correlation: copiedOwner),
-            Item(NativeMemoryTraceKind.Detached, 3, 8, 0, owner, ordinal: 1, correlation: copiedOwner),
-            Item(NativeMemoryTraceKind.Released, 3, 5, 0, copiedOwner, ordinal: 1),
-            Item(NativeMemoryTraceKind.UniqueReturned, 3, 5, 0, copiedOwner, ordinal: 1, correlation: copiedOwner),
+            Item(NativeMemoryTraceKind.Moved, 5, 5, 0, owner, ordinal: 1, correlation: owner),
             Item(NativeMemoryTraceKind.Released, 5, 0, 0, owner, ordinal: 1),
             Item(NativeMemoryTraceKind.UniqueReturned, 5, 0, 0, owner, ordinal: 1, correlation: owner)
-        ]);
-    }
-
-    internal static NativeMemoryTraceKind[] RunSharing(int traceCapacity)
-    {
-        NativeMemoryBudget budget = new(8, traceCapacity);
-        long before = Stopwatch.GetTimestamp();
-        using NativeBuilder<int> builder = new(budget, 2);
-        long owner = builder.Id;
-        builder.Append([17, 19]);
-        NativeTransfer<int>? source = builder.Complete();
-        NativeShared<int> shared = NativeShared<int>.Create(ref source, new(2, 1));
-        long control = shared.CaptureSnapshot().Id;
-        if (!shared.TryDowngrade(out NativeWeak<int> weak, out _))
-        {
-            shared.Dispose();
-            throw new InvalidOperationException("Declared weak observation was refused.");
-        }
-        try
-        {
-            try
-            {
-                if (!shared.TryShare(out NativeShared<int> clone, out _)) throw new InvalidOperationException("Declared share was refused.");
-                try
-                {
-                    if (weak.TryUpgrade(out NativeShared<int> unexpected, out _))
-                    { unexpected.Dispose(); throw new InvalidOperationException("Full strong table admitted an upgrade."); }
-                }
-                finally { clone.Dispose(); }
-                if (!weak.TryUpgrade(out NativeShared<int> upgrade, out _)) throw new InvalidOperationException("Live weak upgrade was refused.");
-                try { if (upgrade.Read(static view => view[0] + view[1]) != 36) throw new InvalidOperationException("Shared output differs."); }
-                finally { upgrade.Dispose(); }
-            }
-            finally { shared.Dispose(); }
-            if (weak.TryUpgrade(out NativeShared<int> revived, out _))
-            { revived.Dispose(); throw new InvalidOperationException("Expired payload was resurrected."); }
-        }
-        finally { weak.Dispose(); source?.Dispose(); }
-        return Verify(budget, before,
-        [
-            Item(NativeMemoryTraceKind.Admitted, 8, 0, 8, owner),
-            Item(NativeMemoryTraceKind.Allocated, 8, 8, 0, owner, ordinal: 1),
-            Item(NativeMemoryTraceKind.Moved, 8, 8, 0, owner, ordinal: 1, correlation: owner),
-            Item(NativeMemoryTraceKind.Shared, 8, 8, 0, owner, ordinal: 1, correlation: control),
-            Item(NativeMemoryTraceKind.WeakCreated, 8, 8, 0, owner, ordinal: 1, correlation: control),
-            Item(NativeMemoryTraceKind.Shared, 8, 8, 0, owner, ordinal: 1, correlation: control),
-            Item(NativeMemoryTraceKind.UpgradeRejected, 8, 8, 0, owner, ordinal: 1, correlation: control),
-            Item(NativeMemoryTraceKind.OwnershipReleased, 8, 8, 0, owner, ordinal: 1, correlation: control),
-            Item(NativeMemoryTraceKind.WeakUpgraded, 8, 8, 0, owner, ordinal: 1, correlation: control),
-            Item(NativeMemoryTraceKind.OwnershipReleased, 8, 8, 0, owner, ordinal: 1, correlation: control),
-            Item(NativeMemoryTraceKind.OwnershipReleased, 8, 8, 0, owner, ordinal: 1, correlation: control),
-            Item(NativeMemoryTraceKind.Released, 8, 0, 0, owner, ordinal: 1),
-            Item(NativeMemoryTraceKind.UniqueReturned, 8, 0, 0, owner, ordinal: 1, correlation: owner),
-            Item(NativeMemoryTraceKind.PayloadReturned, 8, 0, 0, owner, ordinal: 1, correlation: control),
-            Item(NativeMemoryTraceKind.UpgradeRejected, 0, 0, 0, owner, ordinal: 1, correlation: control),
-            Item(NativeMemoryTraceKind.OwnershipReleased, 0, 0, 0, owner, ordinal: 1, correlation: control)
         ]);
     }
 

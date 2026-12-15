@@ -9,7 +9,7 @@ namespace Supprocom.NativeAllocationManagement.Conformance;
 internal static class NativeLayoutDiagnosticOracle
 {
     internal static long ControlFieldBytes => NativeAdmissionDiagnosticOracle.ReservationControlFieldBytes
-        + IntPtr.Size + sizeof(int) + 2L * sizeof(long) + 3L * sizeof(bool);
+        + IntPtr.Size + sizeof(int) + 2L * sizeof(bool);
     internal static long DescriptorFieldBytes(int count) => IntPtr.Size + 2L * sizeof(long) + 2L * sizeof(int)
         + count * (IntPtr.Size + 4L * sizeof(int));
 
@@ -41,7 +41,6 @@ internal static class NativeLayoutDiagnosticOracle
                 NativeLayoutOwner moved = NativeLayoutOwner.Move(ref source);
                 expected = expected with
                 {
-                    Ownership = expected.Ownership with { BindingVersion = 2, AuthorityVersion = 2, MoveCount = 1 },
                     Reservation = expected.Reservation with { BindingVersion = 2, AuthorityVersion = 2 }
                 };
                 try
@@ -49,19 +48,7 @@ internal static class NativeLayoutDiagnosticOracle
                     Verify(moved.CaptureSnapshot(), expected, "moved");
                     if (moved.Read((first, second), static (view, fields) => view.Region(fields.first)[0] + view.Region(fields.second)[1]) != 36)
                         throw new InvalidOperationException("Typed initialized output differs.");
-                    expected = expected with { Ownership = expected.Ownership with { PeakBorrowCount = 1 } };
                     Verify(moved.CaptureSnapshot(), expected, "read-ended");
-                    NativeTransfer<byte> copy = moved.DetachField(first, budget);
-                    try
-                    {
-                        expected = expected with { CopiedBytes = 3, DetachedOwnerCount = 1 };
-                        Verify(moved.CaptureSnapshot(), expected, "detached");
-                        if (budget.CaptureStatistics().CommittedBytes != 8 || copy.Read(static view => view[0] + view[2]) != 34)
-                            throw new InvalidOperationException("Independent copy or charged overlap differs.");
-                    }
-                    finally { copy.Dispose(); }
-                    if (budget.CaptureStatistics().CommittedBytes != 5)
-                        throw new InvalidOperationException("Returning the copy altered source charge.");
                 }
                 finally { moved.Dispose(); }
                 Verify(moved.CaptureSnapshot(), Returned(expected), "returned");
@@ -70,9 +57,9 @@ internal static class NativeLayoutDiagnosticOracle
         }
         finally { permission?.Dispose(); }
         NativeMemoryBudgetStatistics terminal = budget.CaptureStatistics();
-        if (terminal.CommittedBytes != 0 || terminal.ReservedBytes != 0 || terminal.PeakCommittedBytes != 8
-            || terminal.AllocationCount != 2 || terminal.FreeCount != 2)
-            throw new InvalidOperationException("Physical layout/copy cleanup differs.");
+        if (terminal.CommittedBytes != 0 || terminal.ReservedBytes != 0 || terminal.PeakCommittedBytes != 5
+            || terminal.AllocationCount != 1 || terminal.FreeCount != 1)
+            throw new InvalidOperationException("Physical layout cleanup differs.");
     }
 
     internal static void RunEmpty(int traceCapacity, bool emptyField)
@@ -108,16 +95,6 @@ internal static class NativeLayoutDiagnosticOracle
     internal static Statistics Pending(long layoutId, long budgetId, long ownerId, int count, int extent, long logical, int alignment) => new()
     {
         LayoutId = layoutId,
-        Ownership = new()
-        {
-            OwnerId = ownerId,
-            AllocationId = ownerId,
-            BindingVersion = 1,
-            AuthorityVersion = 1,
-            Lifecycle = NativeTransferLifecycle.Uninitialized,
-            HasReturnObligation = true,
-            ControlFieldBytes = ControlFieldBytes
-        },
         Reservation = NativeAdmissionDiagnosticOracle.Reservation.Pending(budgetId, ownerId, extent == 0 ? 0 : extent + alignment - 1,
             extent == 0 ? 0 : extent + alignment - 1) with
         { ControlFieldBytes = ControlFieldBytes },
@@ -136,7 +113,6 @@ internal static class NativeLayoutDiagnosticOracle
         {
             LayoutIsPrepared = true,
             PayloadOffsetBytes = offset,
-            Ownership = expected.Ownership with { OwnedBackingBytes = backing, PeakOwnedBackingBytes = backing },
             Reservation = expected.Reservation with
             {
                 Outcome = NativeMemoryReservationOutcome.Prepared,
@@ -153,12 +129,6 @@ internal static class NativeLayoutDiagnosticOracle
         InitializedRegionCount = expected.RegionCount,
         LogicalInitializedBytes = logical,
         InitializationCompleted = true,
-        Ownership = expected.Ownership with
-        {
-            BindingIsActive = true,
-            Lifecycle = NativeTransferLifecycle.Active,
-            LiveUniqueOwnerCount = 1
-        },
         Reservation = expected.Reservation with
         { BindingIsActive = false, Outcome = NativeMemoryReservationOutcome.Activated, HasReservationReturnObligation = false }
     };
@@ -167,27 +137,22 @@ internal static class NativeLayoutDiagnosticOracle
     {
         InitializedRegionCount = 0,
         LogicalInitializedBytes = 0,
-        Ownership = expected.Ownership.Returned(),
         Reservation = expected.Reservation with { OwnedBackingBytes = 0 }
     };
 
     internal static void Verify(NativeLayoutStatistics actual, Statistics expected, string stage)
     {
         const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
-        PropertyInfo[] fields = typeof(NativeLayoutStatistics).GetProperties(flags);
+        PropertyInfo[] fields = typeof(NativeLayoutStatistics).GetProperties(flags)
+            .Where(static property => property.GetCustomAttribute<ObsoleteAttribute>()?.IsError != true)
+            .ToArray();
         if (fields.Length != typeof(Statistics).GetProperties(flags).Length)
             throw new InvalidOperationException(stage + ": layout property set differs.");
         foreach (PropertyInfo field in fields)
         {
             PropertyInfo? model = typeof(Statistics).GetProperty(field.Name, flags);
             if (model is null) throw new InvalidOperationException(stage + ": missing model field " + field.Name);
-            if (string.Equals(field.Name, nameof(NativeLayoutStatistics.Ownership), StringComparison.Ordinal))
-            {
-                if (field.PropertyType != typeof(NativeTransferStatistics) || model.PropertyType != typeof(NativeAdmissionDiagnosticOracle.Unique))
-                    throw new InvalidOperationException(stage + ": ownership schema differs.");
-                NativeAdmissionDiagnosticOracle.Verify(actual.Ownership, expected.Ownership, stage + ":unique");
-            }
-            else if (string.Equals(field.Name, nameof(NativeLayoutStatistics.Reservation), StringComparison.Ordinal))
+            if (string.Equals(field.Name, nameof(NativeLayoutStatistics.Reservation), StringComparison.Ordinal))
             {
                 if (field.PropertyType != typeof(NativeMemoryReservationStatistics) || model.PropertyType != typeof(NativeAdmissionDiagnosticOracle.Reservation))
                     throw new InvalidOperationException(stage + ": reservation schema differs.");
@@ -201,7 +166,6 @@ internal static class NativeLayoutDiagnosticOracle
     internal readonly record struct Statistics
     {
         public long LayoutId { get; init; }
-        public NativeAdmissionDiagnosticOracle.Unique Ownership { get; init; }
         public NativeAdmissionDiagnosticOracle.Reservation Reservation { get; init; }
         public int RegionCount { get; init; }
         public int InitializedRegionCount { get; init; }

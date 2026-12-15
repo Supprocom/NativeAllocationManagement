@@ -1,6 +1,4 @@
 #nullable enable
-Supprocom.NativeAllocationManagement.NativeWeak<T>.TryProcess<TState, TResult, TProcessor>(scoped in TState state, out TResult result) -> bool
-Supprocom.NativeAllocationManagement.NativeWeak<T>.TryRead<TResult>(Supprocom.NativeAllocationManagement.NativeReadOnlyLeaseFunc<T, TResult>! action, out TResult result) -> bool
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Free = 1 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
 Supprocom.NativeAllocationManagement.NativeMemoryReturn.Reuse = 0 -> Supprocom.NativeAllocationManagement.NativeMemoryReturn
 Supprocom.NativeAllocationManagement.NativeObjectAction<TData, TState>
@@ -44,13 +42,6 @@ static Supprocom.NativeAllocationManagement.NativeMappedFile.OpenReadWrite(strin
 *REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.PeakInitializedPayloadBytes.init -> void
 *REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.PeakInitializedPayloadBytes.get -> long
 Supprocom.NativeAllocationManagement.NativeMemoryBudget.TryReserve<T>(int length, System.TimeSpan timeout, System.Threading.CancellationToken cancellationToken, out Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>? reservation, out Supprocom.NativeAllocationManagement.NativeMemoryAdmissionExhaustionReason reason) -> bool
-Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCount.get -> long
-Supprocom.NativeAllocationManagement.NativeMemoryStatistics.FinalizedTransferCount.init -> void
-Supprocom.NativeAllocationManagement.NativeTransfer<T>.AsMemory() -> System.Memory<T>
-static Supprocom.NativeAllocationManagement.NativeTransfer<T>.Create(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, int length, T value) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
-static Supprocom.NativeAllocationManagement.NativeTransfer<T>.Create(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, scoped System.ReadOnlySpan<T> values) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
-static Supprocom.NativeAllocationManagement.NativeTransfer<T>.CreateUninitialized(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, int length) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
-Supprocom.NativeAllocationManagement.NativeShared<T>.AsMemory() -> System.ReadOnlyMemory<T>
 *REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.BeginSequentialRange(int start, int length) -> Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>
 *REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.InitializeRemaining(Supprocom.NativeAllocationManagement.NativeSpanInitializer<T>! initializer) -> void
 *REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.ReadInitializedSpan(int start, int length) -> System.ReadOnlySpan<T>
@@ -389,3 +380,144 @@ static Supprocom.NativeAllocationManagement.NativeSharedRing.Open(string! name) 
 *REMOVED*Supprocom.NativeAllocationManagement.NativeConcurrentArena.CaptureDiagnosticSnapshot() -> Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot
 *REMOVED*Supprocom.NativeAllocationManagement.NativeConcurrentPool<T>.CaptureDiagnosticSnapshot() -> Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot
 *REMOVED*Supprocom.NativeAllocationManagement.ConcurrentPooled<T>.Process<TState, TResult, TProcessor>(int length, scoped in TState state) -> TResult
+*REMOVED*Supprocom.NativeAllocationManagement.INativeBuilderWriteAction<T, TState>.Invoke(scoped Supprocom.NativeAllocationManagement.NativeBuilderWriter<T> writer, scoped in TState state) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.Append(scoped System.ReadOnlySpan<T> source, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.Append(T value, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.Borrow(Supprocom.NativeAllocationManagement.NativeBuilder<T>! second, Supprocom.NativeAllocationManagement.NativeBuilderPairBorrowAction<T>! action, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.Borrow(Supprocom.NativeAllocationManagement.NativeBuilderBorrowAction<T>! action, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.Borrow<TState>(scoped in TState state, Supprocom.NativeAllocationManagement.NativeBuilderBorrowStateAction<T, TState>! action, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.Capacity.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.Count.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.Dispose() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.Write(int maximumAdditionalCount, Supprocom.NativeAllocationManagement.NativeBuilderWriteAction<T>! action, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.Write<TState, TAction>(int maximumAdditionalCount, scoped in TState state, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.Write<TState>(int maximumAdditionalCount, scoped in TState state, Supprocom.NativeAllocationManagement.NativeBuilderWriteStateAction<T, TState>! action, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilderBorrow<T>.Append(scoped System.ReadOnlySpan<T> source, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilderBorrow<T>.Append(T value, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilderBorrow<T>.Capacity.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilderBorrow<T>.Count.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilderBorrow<T>.Write(int maximumAdditionalCount, Supprocom.NativeAllocationManagement.NativeBuilderWriteAction<T>! action) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilderBorrow<T>.Write(int maximumAdditionalCount, Supprocom.NativeAllocationManagement.NativeBuilderWriteAction<T>! action, System.Threading.CancellationToken cancellationToken) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilderBorrow<T>.Write<TState, TAction>(int maximumAdditionalCount, scoped in TState state) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilderBorrow<T>.Write<TState, TAction>(int maximumAdditionalCount, scoped in TState state, System.Threading.CancellationToken cancellationToken) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilderBorrow<T>.Write<TState>(int maximumAdditionalCount, scoped in TState state, Supprocom.NativeAllocationManagement.NativeBuilderWriteStateAction<T, TState>! action) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilderBorrow<T>.Write<TState>(int maximumAdditionalCount, scoped in TState state, Supprocom.NativeAllocationManagement.NativeBuilderWriteStateAction<T, TState>! action, System.Threading.CancellationToken cancellationToken) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilderWriter<T>.AsSpan() -> System.Span<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilderWriter<T>.Commit(int actualCount) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilderWriter<T>.Length.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransfer<T>.Access(Supprocom.NativeAllocationManagement.NativeLeaseAction<T>! action) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransfer<T>.Capacity.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransfer<T>.Dispose() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransfer<T>.Length.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransfer<T>.Read<TResult>(Supprocom.NativeAllocationManagement.NativeLeaseFunc<T, TResult>! action) -> TResult
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.HasReturnObligation.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferLifecycle.Invalidated = 7 -> Supprocom.NativeAllocationManagement.NativeTransferLifecycle
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferLifecycle.Shared = 8 -> Supprocom.NativeAllocationManagement.NativeTransferLifecycle
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransfer<T>.CaptureSnapshot() -> Supprocom.NativeAllocationManagement.NativeTransferStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransfer<T>.TryCompletePayloadReturn() -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.OwnerId.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.AllocationId.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.BindingVersion.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.AuthorityVersion.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.BindingIsActive.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.Lifecycle.get -> Supprocom.NativeAllocationManagement.NativeTransferLifecycle
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.ActiveBorrowCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.PeakBorrowCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.MoveCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.LiveUniqueOwnerCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.OwnedBackingBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.BorrowedBackingBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.PeakOwnedBackingBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.PayloadReturnCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.PayloadReturnFailureCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.HistoryOverflowed.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.ControlFieldBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferStatistics.Equals(Supprocom.NativeAllocationManagement.NativeTransferStatistics other) -> bool
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeTransferStatistics.Equals(object obj) -> bool
+*REMOVED*override Supprocom.NativeAllocationManagement.NativeTransferStatistics.GetHashCode() -> int
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeTransferStatistics.ToString() -> string
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeTransferStatistics.operator !=(Supprocom.NativeAllocationManagement.NativeTransferStatistics left, Supprocom.NativeAllocationManagement.NativeTransferStatistics right) -> bool
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeTransferStatistics.operator ==(Supprocom.NativeAllocationManagement.NativeTransferStatistics left, Supprocom.NativeAllocationManagement.NativeTransferStatistics right) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferLifecycle.Uninitialized = 0 -> Supprocom.NativeAllocationManagement.NativeTransferLifecycle
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferLifecycle.Active = 1 -> Supprocom.NativeAllocationManagement.NativeTransferLifecycle
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferLifecycle.Moving = 2 -> Supprocom.NativeAllocationManagement.NativeTransferLifecycle
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferLifecycle.Returning = 3 -> Supprocom.NativeAllocationManagement.NativeTransferLifecycle
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferLifecycle.Retiring = 4 -> Supprocom.NativeAllocationManagement.NativeTransferLifecycle
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferLifecycle.Returned = 5 -> Supprocom.NativeAllocationManagement.NativeTransferLifecycle
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransferLifecycle.Finalizing = 6 -> Supprocom.NativeAllocationManagement.NativeTransferLifecycle
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingPreparation.NativeSharingPreparation(int strongBindingCount, int weakBindingCount) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingPreparation.StrongBindingCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingPreparation.WeakBindingCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingPreparation.Equals(Supprocom.NativeAllocationManagement.NativeSharingPreparation other) -> bool
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeSharingPreparation.Equals(object obj) -> bool
+*REMOVED*override Supprocom.NativeAllocationManagement.NativeSharingPreparation.GetHashCode() -> int
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeSharingPreparation.ToString() -> string
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeSharingPreparation.operator !=(Supprocom.NativeAllocationManagement.NativeSharingPreparation left, Supprocom.NativeAllocationManagement.NativeSharingPreparation right) -> bool
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeSharingPreparation.operator ==(Supprocom.NativeAllocationManagement.NativeSharingPreparation left, Supprocom.NativeAllocationManagement.NativeSharingPreparation right) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.Id.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.OwnerId.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.Preparation.get -> Supprocom.NativeAllocationManagement.NativeSharingPreparation
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.StrongBindingCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.WeakBindingCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.ActiveReadCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.PeakStrongBindingCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.PeakWeakBindingCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.Expired.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.PayloadReleased.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.HistoryOverflowed.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.OwnedBackingBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.BorrowedBackingBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.ManagedBankBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.ShareCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.WeakCreationCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.SuccessfulUpgradeCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.RejectedStrongCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.RejectedWeakCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.ExpiredUpgradeCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.PayloadReturnCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.DetachCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.RejectedDetachCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.PayloadReturnFailureCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.Equals(Supprocom.NativeAllocationManagement.NativeSharingStatistics other) -> bool
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeSharingStatistics.Equals(object obj) -> bool
+*REMOVED*override Supprocom.NativeAllocationManagement.NativeSharingStatistics.GetHashCode() -> int
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeSharingStatistics.ToString() -> string
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeSharingStatistics.operator !=(Supprocom.NativeAllocationManagement.NativeSharingStatistics left, Supprocom.NativeAllocationManagement.NativeSharingStatistics right) -> bool
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeSharingStatistics.operator ==(Supprocom.NativeAllocationManagement.NativeSharingStatistics left, Supprocom.NativeAllocationManagement.NativeSharingStatistics right) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingExhaustionReason.None = 0 -> Supprocom.NativeAllocationManagement.NativeSharingExhaustionReason
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingExhaustionReason.NoStrongBinding = 1 -> Supprocom.NativeAllocationManagement.NativeSharingExhaustionReason
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingExhaustionReason.NoWeakBinding = 2 -> Supprocom.NativeAllocationManagement.NativeSharingExhaustionReason
+*REMOVED*Supprocom.NativeAllocationManagement.NativeSharingExhaustionReason.ExpiredPayload = 3 -> Supprocom.NativeAllocationManagement.NativeSharingExhaustionReason
+*REMOVED*Supprocom.NativeAllocationManagement.NativeShared<T>.Id.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeShared<T>.Dispose() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeShared<T>.CaptureSnapshot() -> Supprocom.NativeAllocationManagement.NativeSharingStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeShared<T>.TryCompletePayloadReturn() -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeWeak<T>.Id.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeWeak<T>.Dispose() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeWeak<T>.CaptureSnapshot() -> Supprocom.NativeAllocationManagement.NativeSharingStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeWeak<T>.TryCompletePayloadReturn() -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeShared<T>.Length.get -> int
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeShared<T>.Create(ref Supprocom.NativeAllocationManagement.NativeTransfer<T>? source, Supprocom.NativeAllocationManagement.NativeSharingPreparation preparation) -> Supprocom.NativeAllocationManagement.NativeShared<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeShared<T>.TryShare(out Supprocom.NativeAllocationManagement.NativeShared<T> share, out Supprocom.NativeAllocationManagement.NativeSharingExhaustionReason reason) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeShared<T>.TrySlice(int offset, int length, out Supprocom.NativeAllocationManagement.NativeShared<T> slice, out Supprocom.NativeAllocationManagement.NativeSharingExhaustionReason reason) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeShared<T>.TryDowngrade(out Supprocom.NativeAllocationManagement.NativeWeak<T> weak, out Supprocom.NativeAllocationManagement.NativeSharingExhaustionReason reason) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeShared<T>.Access(Supprocom.NativeAllocationManagement.NativeReadOnlyLeaseAction<T>! action) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeShared<T>.Read<TResult>(Supprocom.NativeAllocationManagement.NativeReadOnlyLeaseFunc<T, TResult>! action) -> TResult
+*REMOVED*Supprocom.NativeAllocationManagement.NativeShared<T>.TryDetach(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, out Supprocom.NativeAllocationManagement.NativeTransfer<T> detached) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeWeak<T>.IsExpired.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeWeak<T>.TryUpgrade(out Supprocom.NativeAllocationManagement.NativeShared<T> shared, out Supprocom.NativeAllocationManagement.NativeSharingExhaustionReason reason) -> bool
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeTransfer<T>.Move(ref Supprocom.NativeAllocationManagement.NativeTransfer<T>? source) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.Complete(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.Id.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransfer<T>.Id.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.NativeBuilder() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.NativeBuilder(int preLease) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.NativeBuilder(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, int preLease) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.TryEnsureCapacity(int capacity) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.CaptureDiagnosticSnapshot() -> Supprocom.NativeAllocationManagement.NativeOwnerDiagnosticSnapshot
+*REMOVED*Supprocom.NativeAllocationManagement.NativeBuilder<T>.GetStatistics() -> Supprocom.NativeAllocationManagement.NativeOwnerStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeTransfer<T>.Process<TState, TResult, TProcessor>(scoped in TState state) -> TResult
+*REMOVED*Supprocom.NativeAllocationManagement.NativeShared<T>.Process<TState, TResult, TProcessor>(scoped in TState state) -> TResult
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeTransfer<T>.Create(int length, T value) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeTransfer<T>.Create(scoped System.ReadOnlySpan<T> values) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeTransfer<T>.CreateUninitialized(int length) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>

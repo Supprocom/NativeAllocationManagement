@@ -7,6 +7,10 @@ Supprocom.NativeAllocationManagement.Analyzers.NativeThreadConfinementAnalyzer
 Supprocom.NativeAllocationManagement.Analyzers.NativeThreadConfinementAnalyzer.NativeThreadConfinementAnalyzer() -> void
 override Supprocom.NativeAllocationManagement.Analyzers.NativeThreadConfinementAnalyzer.Initialize(Microsoft.CodeAnalysis.Diagnostics.AnalysisContext! context) -> void
 override Supprocom.NativeAllocationManagement.Analyzers.NativeThreadConfinementAnalyzer.SupportedDiagnostics.get -> System.Collections.Immutable.ImmutableArray<Microsoft.CodeAnalysis.DiagnosticDescriptor!>
+*REMOVED*override Supprocom.NativeAllocationManagement.Analyzers.NativeBuilderWriteAnalyzer.Initialize(Microsoft.CodeAnalysis.Diagnostics.AnalysisContext! context) -> void
+*REMOVED*override Supprocom.NativeAllocationManagement.Analyzers.NativeBuilderWriteAnalyzer.SupportedDiagnostics.get -> System.Collections.Immutable.ImmutableArray<Microsoft.CodeAnalysis.DiagnosticDescriptor!>
+*REMOVED*Supprocom.NativeAllocationManagement.Analyzers.NativeBuilderWriteAnalyzer
+*REMOVED*Supprocom.NativeAllocationManagement.Analyzers.NativeBuilderWriteAnalyzer.NativeBuilderWriteAnalyzer() -> void
 *REMOVED*override Supprocom.NativeAllocationManagement.Analyzers.NativeLeaseStateAnalyzer.Initialize(Microsoft.CodeAnalysis.Diagnostics.AnalysisContext! context) -> void
 *REMOVED*override Supprocom.NativeAllocationManagement.Analyzers.NativeLeaseStateAnalyzer.SupportedDiagnostics.get -> System.Collections.Immutable.ImmutableArray<Microsoft.CodeAnalysis.DiagnosticDescriptor!>
 *REMOVED*Supprocom.NativeAllocationManagement.Analyzers.NativeLeaseStateAnalyzer

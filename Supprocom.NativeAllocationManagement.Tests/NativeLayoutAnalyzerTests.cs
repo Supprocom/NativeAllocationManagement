@@ -5,7 +5,7 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 public sealed class NativeLayoutAnalyzerTests
 {
     [Fact]
-    public async Task GuardedPublicationAndIndependentFieldDetachRequireAndPreserveCleanup()
+    public async Task GuardedPublicationRequiresAndPreservesCleanup()
     {
         string source = Wrap("""
             if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _)) return;
@@ -15,8 +15,6 @@ public sealed class NativeLayoutAnalyzerTests
                 using NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, field,
                     static (writer, token) => writer.Region(token).Fill(17));
                 _ = owner.Read(field, static (view, token) => view.Region(token)[0]);
-                using NativeTransfer<int> copy = owner.DetachField(field, budget);
-                _ = copy.Read(static view => view[0]);
             }
             finally { permission?.Dispose(); }
             """);
@@ -51,14 +49,14 @@ public sealed class NativeLayoutAnalyzerTests
     }
 
     [Fact]
-    public async Task AStaleLayoutReceiverCannotProduceDetachedOwnership()
+    public async Task AStaleLayoutReceiverCannotReadRegions()
     {
         string source = Wrap("""
             if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _)) return;
             NativeLayoutOwner? sourceOwner = NativeLayoutReservation.Activate(ref permission, field,
                 static (writer, token) => writer.Region(token).Fill(17));
             using NativeLayoutOwner moved = NativeLayoutOwner.Move(ref sourceOwner);
-            using NativeTransfer<int> copy = sourceOwner.Value.DetachField(field, budget);
+            _ = sourceOwner.Value.Read(field, static (view, token) => view.Region(token)[0]);
             """);
         AssertCompiles(source);
         Assert.Contains("NAM1022", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);

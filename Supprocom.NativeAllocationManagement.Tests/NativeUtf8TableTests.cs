@@ -41,9 +41,9 @@ public sealed class NativeUtf8TableTests
     }
 
     [Fact]
-    public void InternsAllLengthTiersAndStoresIdsInNativeTransferAndNativeObject()
+    public void InternsAllLengthTiersAndStoresIdsInPooledAndNativeObject()
     {
-        using NativeTransfer<Utf8TransferRow> table = NativeTransfer<Utf8TransferRow>.CreateUninitialized(2);
+        using Pooled<Utf8TransferRow> table = NativePool<Utf8TransferRow>.Shared.RentUninitialized(2);
         DrainPendingFinalizers();
         long baseline = NativeMemoryDiagnostics.Snapshot().OutstandingNativeBytes;
 
@@ -95,8 +95,8 @@ public sealed class NativeUtf8TableTests
             Assert.False(names.TryGetId("NEVER-ADDED"u8, out NativeUtf8Id missing));
             Assert.True(missing.IsNull);
 
-            // Store NativeUtf8Id inside NativeTransfer<Row> and [NativeObject].
-            Span<Utf8TransferRow> rows = table.AsMemory().Span;
+            // Store NativeUtf8Id inside Pooled<Row> and [NativeObject].
+            Span<Utf8TransferRow> rows = table.AsSpan();
             rows[0] = new Utf8TransferRow { RowId = 1, Symbol = ids[7], Tag = ids[11] };
             rows[1] = new Utf8TransferRow { RowId = 2, Symbol = ids[4], Tag = ids[0] };
             Assert.True(names.Equals(rows[0].Symbol, "BTCUSDT"u8));
@@ -405,7 +405,6 @@ public sealed class NativeUtf8TableTests
         CompilationWithAnalyzers analyzed = compilation.WithAnalyzers(
             ImmutableArray.Create<DiagnosticAnalyzer>(
                 new NativeAllocationAnalyzer(),
-                new NativeBuilderWriteAnalyzer(),
                 new NativeSpanLifetimeAnalyzer(),
                 new NativeObjectUsageAnalyzer()));
         return await analyzed.GetAllDiagnosticsAsync().ConfigureAwait(false);

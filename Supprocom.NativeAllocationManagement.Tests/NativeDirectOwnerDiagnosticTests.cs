@@ -3,121 +3,6 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 public sealed class NativeDirectOwnerDiagnosticTests
 {
     [Fact]
-    public void EmptyBuilderHasRealZeroHistoriesAndReservedCapacityHasNoInitializedDemand()
-    {
-        using NativeBuilder<int> empty = new();
-        AssertDirect(empty.GetStatistics(), empty.Id, NativeOwnerModel.SingleWriterBuilder, 0, 0, 0);
-        Assert.Equal(0, empty.GetStatistics().FreshSegmentAllocationCount);
-        using NativeBuilder<int> reserved = new(4);
-        AssertDirect(reserved.GetStatistics(), reserved.Id, NativeOwnerModel.SingleWriterBuilder, 0, 16, 16);
-        Assert.Equal(1, reserved.GetStatistics().FreshSegmentAllocationCount);
-        Assert.Equal(1, reserved.CaptureDiagnosticSnapshot().ActiveRecords);
-        Assert.Equal(1, reserved.GetStatistics().AvailableSegmentCount);
-        reserved.Dispose();
-        AssertDirect(reserved.GetStatistics(), reserved.Id, NativeOwnerModel.SingleWriterBuilder, 0, 0, 16);
-        Assert.Equal(0, reserved.CaptureDiagnosticSnapshot().ActiveRecords);
-    }
-
-    [Fact]
-    public void BuilderGrowthAndCompletionPreserveNumericHistoryWithoutRetainingBackingAuthority()
-    {
-        NativeMemoryBudget budget = new(64);
-        using NativeBuilder<int> builder = new(budget, 2);
-        builder.Append([11, 22, 33, 44]);
-        AssertDirect(builder.GetStatistics(), builder.Id, NativeOwnerModel.SingleWriterBuilder, 16, 16, 16);
-        NativeTransfer<int> transfer = builder.Complete();
-        try
-        {
-            Assert.Equal(builder.Id, transfer.Id);
-            Assert.Equal(44, transfer.Read(static values => values[3]));
-            AssertDirect(builder.GetStatistics(), builder.Id, NativeOwnerModel.SingleWriterBuilder, 0, 0, 16);
-            NativeOwnerDiagnosticSnapshot terminal = builder.CaptureDiagnosticSnapshot();
-            Assert.Equal(NativeOwnerLifecycle.Returned, terminal.Lifecycle);
-            Assert.Equal(0, terminal.OutstandingNativeBytes);
-            Assert.Equal(16, terminal.PeakOutstandingNativeBytes);
-            Assert.Equal(16, budget.CaptureStatistics().CommittedBytes);
-            Assert.Throws<InvalidOperationException>(() => builder.Append(55));
-        }
-        finally { transfer.Dispose(); }
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(16, builder.GetStatistics().PeakOutstandingNativeBytes);
-    }
-
-    [Fact]
-    public void BuilderBudgetRefusalPreservesHistoryAndExactFallbackGrowthIsMeasured()
-    {
-        NativeMemoryBudget budget = new(28);
-        using NativeBuilder<int> builder = new(budget, 3);
-        builder.Append(42);
-        Assert.False(builder.TryEnsureCapacity(5));
-        AssertDirect(builder.GetStatistics(), builder.Id, NativeOwnerModel.SingleWriterBuilder, 4, 12, 12);
-        Assert.True(builder.TryEnsureCapacity(4));
-        AssertDirect(builder.GetStatistics(), builder.Id, NativeOwnerModel.SingleWriterBuilder, 4, 16, 16);
-        Assert.Equal(1, budget.CaptureStatistics().RejectedAllocationCount);
-        Assert.Equal(1, budget.CaptureStatistics().ReallocationCount);
-        builder.Dispose();
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        AssertDirect(builder.GetStatistics(), builder.Id, NativeOwnerModel.SingleWriterBuilder, 0, 0, 16);
-    }
-
-    [Fact]
-    public void FailedBuilderGrowthReleasesBackingButDoesNotInventARejectedExtentPeak()
-    {
-        NativeMemoryBudget budget = new(64);
-        using NativeBuilder<int> builder = new(budget, 2);
-        builder.Append([17, 19]);
-        try
-        {
-            NativeMemoryTestHooks.FailNextAllocation();
-            Assert.Throws<NativeAllocationFailedException>(() => builder.Append(23));
-            AssertDirect(builder.GetStatistics(), builder.Id, NativeOwnerModel.SingleWriterBuilder, 0, 0, 8);
-            Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-            Assert.Equal(0, budget.CaptureStatistics().ReservedBytes);
-        }
-        finally { NativeMemoryTestHooks.Reset(); }
-    }
-
-    [Fact]
-    public void FailedBuilderProducerKeepsOnlyThePreviouslyPublishedPrefixPeak()
-    {
-        using NativeBuilder<int> builder = new(4);
-        builder.Append(42);
-        Assert.Throws<InvalidOperationException>(() => builder.Write(3, static writer =>
-        {
-            writer.AsSpan().Fill(17);
-            throw new InvalidOperationException("Uncommitted producer.");
-        }));
-        AssertDirect(builder.GetStatistics(), builder.Id, NativeOwnerModel.SingleWriterBuilder, 0, 0, 16);
-        Assert.Equal(NativeOwnerLifecycle.Disposed, builder.CaptureDiagnosticSnapshot().Lifecycle);
-    }
-
-    [Fact]
-    public void BuilderObservationRejectsAnEnteredWriterWithoutPoisoningIt()
-    {
-        using NativeBuilder<int> builder = new(4);
-        builder.Write(2, writer =>
-        {
-            Assert.Throws<InvalidOperationException>(() => builder.GetStatistics());
-            Assert.Throws<InvalidOperationException>(() => builder.CaptureDiagnosticSnapshot());
-            writer.AsSpan().Fill(42);
-            writer.Commit(2);
-        });
-        builder.Append(17);
-        AssertDirect(builder.GetStatistics(), builder.Id, NativeOwnerModel.SingleWriterBuilder, 12, 16, 16);
-    }
-
-    [Fact]
-    public void CancelledBuilderOperationReturnsStorageAndRetainsPriorHistories()
-    {
-        using NativeBuilder<int> builder = new(4);
-        builder.Append(42);
-        using CancellationTokenSource cancellation = new();
-        cancellation.Cancel();
-        Assert.Throws<OperationCanceledException>(() => builder.Append(17, cancellation.Token));
-        AssertDirect(builder.GetStatistics(), builder.Id, NativeOwnerModel.SingleWriterBuilder, 0, 0, 16);
-    }
-
-    [Fact]
     public void WorkspaceProcessesPreviouslyInitializedStorageWithoutPublishingPersistentDemand()
     {
         using NativeWorkspace<int> workspace = new(8);
@@ -221,15 +106,15 @@ public sealed class NativeDirectOwnerDiagnosticTests
     [Fact]
     public void DirectCapturesAllocateNothingAndMeasurementResetDoesNotChangeOwnerHistories()
     {
-        using NativeBuilder<int> builder = new(4);
+        using NativeWorkspace<int> first = new(4);
         using NativeWorkspace<int> workspace = new(8);
-        builder.Append(42);
+        first.Initialize(1, static writer => writer.Fill(42));
         workspace.Initialize(3, static writer => writer.Fill(17));
         long before = GC.GetAllocatedBytesForCurrentThread();
         long observed = 0;
         for (int index = 0; index < 1_024; index++)
         {
-            observed += builder.GetStatistics().PeakOutstandingNativeBytes;
+            observed += first.GetStatistics().PeakOutstandingNativeBytes;
             observed += workspace.GetStatistics().PeakOutstandingNativeBytes;
         }
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
@@ -237,8 +122,8 @@ public sealed class NativeDirectOwnerDiagnosticTests
         try
         {
             NativeMemoryTestHooks.Reset();
-            builder.Dispose(); workspace.Dispose();
-            Assert.Equal(16, builder.CaptureDiagnosticSnapshot().PeakOutstandingNativeBytes);
+            first.Dispose(); workspace.Dispose();
+            Assert.Equal(16, first.CaptureDiagnosticSnapshot().PeakOutstandingNativeBytes);
             Assert.Equal(32, workspace.CaptureDiagnosticSnapshot().PeakOutstandingNativeBytes);
         }
         finally { NativeMemoryTestHooks.Reset(); }

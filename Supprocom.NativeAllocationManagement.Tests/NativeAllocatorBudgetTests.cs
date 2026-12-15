@@ -103,26 +103,23 @@ public sealed class NativeAllocatorBudgetTests
         long pooledExtent = OperatingSystem.IsWindows() ? 17 : 64;
         long arenaExtent = OperatingSystem.IsWindows() ? 65 : 128;
         NativeMemoryBudget budget = new(64 + pooledExtent + arenaExtent);
-        using NativeBuilder<int> builder = new(budget, 16);
+        using NativeWorkspace<int> workspace = new(budget, 16);
         using NativePool<byte> pool = new(budget, 0, 17, NativeMemoryReturn.Free);
         using NativeArena arena = new(budget, 1, NativeMemoryReturn.Free);
-        builder.Append(42);
+        workspace.Initialize(1, static writer => writer.Write(42));
         Assert.Equal(budget.CapacityBytes, budget.CaptureStatistics().CommittedBytes);
-        Assert.False(builder.TryEnsureCapacity(17));
-        Assert.Equal(1, builder.Count);
+        Assert.Throws<NativeMemoryBudgetExceededException>(() => new NativeWorkspace<int>(budget, 1));
+        Assert.Equal(1, workspace.Length);
         Assert.Equal((nuint)pooledExtent, pool.TrimRetainedMemory());
         arena.Dispose();
-        Assert.True(builder.TryEnsureCapacity(17));
-        Assert.Equal(OperatingSystem.IsWindows() ? 68 : 128, budget.CaptureStatistics().CommittedBytes);
-        NativeTransfer<int> transfer = builder.Complete();
-        try
+        using (NativeWorkspace<int> extra = new(budget, 16))
         {
-            Assert.Equal(42, transfer.Read(static view => view[0]));
+            extra.Initialize(1, static writer => writer.Write(7));
+            Assert.Equal(128, budget.CaptureStatistics().CommittedBytes);
+            Assert.Equal(7, extra.Read(static view => view[0]));
         }
-        finally
-        {
-            transfer.Dispose();
-        }
+        Assert.Equal(42, workspace.Read(static view => view[0]));
+        workspace.Dispose();
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 

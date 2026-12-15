@@ -53,7 +53,6 @@ public sealed class NativeBlockAllocatorTests
     {
         NativeMemoryBudget budget = new(16);
         NativeMemoryStatistics before = NativeMemoryDiagnostics.Snapshot();
-        Assert.Throws<ArgumentOutOfRangeException>(() => new NativeBuilder<Guid>(budget, -1));
         Assert.Throws<ArgumentOutOfRangeException>(() => new NativeWorkspace<Guid>(budget, -1));
         Assert.Equal(0, budget.CaptureStatistics().PeakAdmittedBytes);
         Assert.Equal(before.AllocationCount, NativeMemoryDiagnostics.Snapshot().AllocationCount);
@@ -82,12 +81,12 @@ public sealed class NativeBlockAllocatorTests
         if (IntPtr.Size == sizeof(long))
         {
             NativeMemoryBudgetExceededException error = Assert.Throws<NativeMemoryBudgetExceededException>(() =>
-                new NativeBuilder<Guid>(budget, int.MaxValue));
+                new NativeWorkspace<Guid>(budget, int.MaxValue));
             Assert.Equal((ulong)int.MaxValue * 16, (ulong)error.RequestedBytes);
         }
         else
         {
-            Assert.Throws<OverflowException>(() => new NativeBuilder<Guid>(budget, int.MaxValue));
+            Assert.Throws<OverflowException>(() => new NativeWorkspace<Guid>(budget, int.MaxValue));
         }
         Assert.Equal(before.AllocationCount, NativeMemoryDiagnostics.Snapshot().AllocationCount);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);

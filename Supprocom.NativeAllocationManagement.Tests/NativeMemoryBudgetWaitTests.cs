@@ -61,9 +61,12 @@ public sealed class NativeMemoryBudgetWaitTests
     [Fact]
     public async Task AReleasedOwnerChargeReleasesTheWaiter()
     {
+        NativeLayoutBuilder shape = new(1);
+        NativeLayoutField<byte> field = shape.Add<byte>(1000);
+        NativeLayout layout = shape.Build();
         NativeMemoryBudget budget = new(1 << 20);
-        Assert.True(budget.TryReserve<byte>(1000, out NativeMemoryReservation<byte>? held, out _));
-        NativeTransfer<byte> transfer = NativeMemoryReservation<byte>.Activate(ref held, static writer => writer.Fill(1));
+        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? held, out _));
+        NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref held, field, static (writer, target) => writer.Region(target).Fill(1));
         long charged = budget.CaptureStatistics().CommittedBytes;
         Assert.True(charged > 0);
         Task<bool> waiter = Task.Run(() =>
@@ -73,7 +76,7 @@ public sealed class NativeMemoryBudgetWaitTests
             return admitted;
         });
         await WaitUntilWaitingAsync(waiter).ConfigureAwait(true);
-        transfer.Dispose();
+        owner.Dispose();
         Assert.True(await waiter.WaitAsync(Patience).ConfigureAwait(true));
     }
 

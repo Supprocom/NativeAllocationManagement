@@ -6,13 +6,13 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 public sealed class Section6FixesAndCompilerProbeTests
 {
     [Theory]
-    [InlineData("if (t is var copy) { _ = copy.Length; }")]
-    [InlineData("if (t is { Length: > 0 } copy) { _ = copy.Length; }")]
-    [InlineData("switch (t) { case var copy: _ = copy.Length; break; }")]
-    [InlineData("_ = t switch { var copy => copy.Length };")]
-    [InlineData("if ((t, 1) is (var copy, _)) { _ = copy.Length; }")]
-    [InlineData("if ((t, 1) is var (copy, _)) { _ = copy.Length; }")]
-    public async Task PatternVariableCopiesOfTransferReportNam1021(string patternSite)
+    [InlineData("if (t is var copy) { _ = copy.Id; }")]
+    [InlineData("if (t is { Id: > 0 } copy) { _ = copy.Id; }")]
+    [InlineData("switch (t) { case var copy: _ = copy.Id; break; }")]
+    [InlineData("_ = t switch { var copy => copy.Id };")]
+    [InlineData("if ((t, 1) is (var copy, _)) { _ = copy.Id; }")]
+    [InlineData("if ((t, 1) is var (copy, _)) { _ = copy.Id; }")]
+    public async Task PatternVariableCopiesOfLinearOwnerReportNam1021(string patternSite)
     {
         string source = $$"""
             using Supprocom.NativeAllocationManagement;
@@ -20,7 +20,12 @@ public sealed class Section6FixesAndCompilerProbeTests
             {
                 public static void Run()
                 {
-                    using NativeTransfer<int> t = NativeTransfer<int>.Create(4, 1);
+                    NativeLayoutBuilder shape = new(1);
+                    NativeLayoutField<int> field = shape.Add<int>(4);
+                    NativeLayout layout = shape.Build();
+                    NativeMemoryBudget budget = new(layout.BackingBytes);
+                    if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _)) return;
+                    using NativeLayoutOwner t = NativeLayoutReservation.Activate(ref permission, field, static (w, f) => w.Region(f).Fill(1));
                     {{patternSite}}
                 }
             }
@@ -28,29 +33,6 @@ public sealed class Section6FixesAndCompilerProbeTests
         Assert.Empty(CompilerErrors(source));
         ImmutableArray<Diagnostic> diags = await AnalyzerContractTests.AnalyzeAsync(source).ConfigureAwait(true);
         Assert.Contains("NAM1021", AnalyzerContractTests.NativeDiagnostics(diags), StringComparer.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("if (b is var copy) { _ = copy.Count; }")]
-    [InlineData("if (b is { Count: >= 0 } copy) { _ = copy.Count; }")]
-    [InlineData("switch (b) { case var copy: _ = copy.Count; break; }")]
-    [InlineData("_ = b switch { var copy => copy.Count };")]
-    public async Task PatternVariableCopiesOfBuilderReportNam1028(string patternSite)
-    {
-        string source = $$"""
-            using Supprocom.NativeAllocationManagement;
-            public static class Sample
-            {
-                public static void Run()
-                {
-                    using NativeBuilder<int> b = new(4);
-                    {{patternSite}}
-                }
-            }
-            """;
-        Assert.Empty(CompilerErrors(source));
-        ImmutableArray<Diagnostic> diags = await AnalyzerContractTests.AnalyzeAsync(source).ConfigureAwait(true);
-        Assert.Contains("NAM1028", AnalyzerContractTests.NativeDiagnostics(diags), StringComparer.Ordinal);
     }
 
     [Theory]
@@ -217,7 +199,7 @@ public sealed class Section6FixesAndCompilerProbeTests
             public static Pooled<int> Escape() => NativePool<int>.Shared.Rent(4, 0);
         }
         """)]
-    // 3. NAM1024 callback view returned from static helper: csc compiles returning NativeLeaseView<int> cleanly (0 csc errors)!
+    // 3. NAM1024 callback view returned from static helper: csc compiles returning NativeLayoutView cleanly (0 csc errors)!
     [InlineData(
         "NAM1024",
         """
@@ -226,52 +208,23 @@ public sealed class Section6FixesAndCompilerProbeTests
         {
             public static int Run()
             {
-                using NativeTransfer<int> values = NativeTransfer<int>.Create(2, 1);
-                return values.Read(static view =>
+                NativeLayoutBuilder shape = new(1);
+                NativeLayoutField<int> field = shape.Add<int>(2);
+                NativeLayout layout = shape.Build();
+                NativeMemoryBudget budget = new(layout.BackingBytes);
+                if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _)) return 0;
+                using NativeLayoutOwner values = NativeLayoutReservation.Activate(ref permission, field, static (w, f) => w.Region(f).Fill(1));
+                return values.Read(field, static (view, f) =>
                 {
                     _ = Echo(view);
-                    return view[0];
+                    return view.Region(f)[0];
                 });
             }
 
-            private static NativeLeaseView<int> Echo(NativeLeaseView<int> view) => view;
+            private static NativeLayoutView Echo(NativeLayoutView view) => view;
         }
         """)]
-    // 4. NAM1043 / PROBES.md 8:M3: returning or assigning a `scoped ref NativeBuilderBorrow<int>` value compiles cleanly (0 csc errors; scoped scopes the ref, not the value)!
-    [InlineData(
-        "NAM1044",
-        """
-        using Supprocom.NativeAllocationManagement;
-        public static class CscProbe
-        {
-            public static NativeBuilderBorrow<int> ReturnBorrow(scoped ref NativeBuilderBorrow<int> b) => b;
-            public static void AssignBorrow(scoped ref NativeBuilderBorrow<int> b, ref NativeBuilderBorrow<int> o) { o = b; }
-        }
-        """)]
-    // 5. NAM1045: copying `scoped in` state to a static field inside a Write helper compiles cleanly (0 csc errors)!
-    [InlineData(
-        "NAM1045",
-        """
-        using Supprocom.NativeAllocationManagement;
-        public readonly record struct WriteState(int Value);
-        public static class CscProbe
-        {
-            private static WriteState _escaped;
-            public static void Run()
-            {
-                using NativeBuilder<int> b = new(preLease: 2);
-                WriteState state = new(7);
-                b.Write(1, in state, Escape);
-            }
-
-            private static void Escape(scoped NativeBuilderWriter<int> w, scoped in WriteState s)
-            {
-                _escaped = s;
-                w.Commit(0);
-            }
-        }
-        """)]
-    // 6. NAM1051: Span<int> held across arena.Reset() compiles cleanly in csc (0 csc errors)!
+    // 4. NAM1051: Span<int> held across arena.Reset() compiles cleanly in csc (0 csc errors)!
     [InlineData(
         "NAM1051",
         """

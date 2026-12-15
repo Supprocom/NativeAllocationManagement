@@ -4,7 +4,7 @@ using System.Numerics;
 
 namespace Supprocom.NativeAllocationManagement.Performance;
 
-/// <summary>Stress modes for per-thread NativePool and cross-thread NativeTransfer: churn, transfer, threads and poolwide.</summary>
+/// <summary>Stress modes for per-thread NativePool and NativePool.Shared: churn, threads and poolwide.</summary>
 internal static class PoolStress
 {
     internal static int Run(int threads, int seconds, string scenario)
@@ -12,7 +12,7 @@ internal static class PoolStress
         if (scenario is "all")
         {
             int result = 0;
-            foreach (string each in (string[])["churn", "transfer", "threads", "poolwide"])
+            foreach (string each in (string[])["churn", "threads", "poolwide"])
             {
                 result |= Run(threads, seconds, each);
             }
@@ -20,14 +20,12 @@ internal static class PoolStress
             return result;
         }
 
-        if (scenario is not ("churn" or "transfer" or "threads" or "poolwide"))
+        if (scenario is not ("churn" or "threads" or "poolwide"))
         {
-            throw new ArgumentException("Scenario must be churn, transfer, threads, poolwide or all.", nameof(scenario));
+            throw new ArgumentException("Scenario must be churn, threads, poolwide or all.", nameof(scenario));
         }
 
         ConcurrentDictionary<nint, byte> marks = new();
-        ConcurrentQueue<(NativeTransfer<int> Transfer, long Tag)> intQueue = new();
-        ConcurrentQueue<(NativeTransfer<byte> Transfer, long Tag)> byteQueue = new();
         bool trimPeriodically = scenario is "poolwide";
         return StressRun.Run(
             "stress-pool",
@@ -37,15 +35,10 @@ internal static class PoolStress
             seconds,
             (run, i) => scenario switch
             {
-                "transfer" => i % 2 == 0 ? Transfer(intQueue, run, i, marks) : Transfer(byteQueue, run, i, marks),
                 "threads" when i / 2 % 2 == 1 => i % 2 == 0 ? Spawn<int>(run, i, marks) : Spawn<byte>(run, i, marks),
                 _ => i % 2 == 0 ? Churn<int>(run, i, marks, long.MaxValue, trimPeriodically) : Churn<byte>(run, i, marks, long.MaxValue, trimPeriodically),
             },
-            run =>
-            {
-                Drain(intQueue, run, marks);
-                Drain(byteQueue, run, marks);
-            });
+            static _ => { });
     }
 
     private static long Churn<T>(StressRun run, int id, ConcurrentDictionary<nint, byte> marks, long limit, bool trimPeriodically)
@@ -113,55 +106,6 @@ internal static class PoolStress
         if (bad != 0)
         {
             run.Fail($"{bad} wrong elements in {what}");
-        }
-    }
-
-    private static long Transfer<T>(ConcurrentQueue<(NativeTransfer<T> Transfer, long Tag)> queue, StressRun run, int id, ConcurrentDictionary<nint, byte> marks)
-        where T : unmanaged, INumber<T>
-    {
-        Random rng = new();
-        long n = 0;
-        while (!run.Stopped)
-        {
-            long tag = ((long)id << 40) + (n++ * 131);
-            if (queue.Count < 64 && rng.Next(2) == 0)
-            {
-                int length = 1 << rng.Next(0, 13);
-                length += rng.Next(length);
-                bool filled = rng.Next(2) == 0;
-                T value = filled ? T.CreateTruncating(tag) : T.Zero;
-                NativeTransfer<T> transfer = NativeTransfer<T>.Create(length, value);
-                Verify(run, transfer.Process<StressState, int, StressCheck<T>>((filled ? tag : 0, 0, null, false)), "transferable content");
-                if (transfer.Process<StressState, int, StressFill<T>>((tag + 1, 1, marks, false)) != 0)
-                {
-                    run.Fail("a transferable block was handed out while still in use");
-                }
-
-                queue.Enqueue((transfer, tag));
-            }
-            else if (queue.TryDequeue(out (NativeTransfer<T> Transfer, long Tag) item))
-            {
-                Consume(item.Transfer, item.Tag, run, marks, rng.Next(2) == 0);
-            }
-        }
-
-        return n;
-    }
-
-    private static void Consume<T>(NativeTransfer<T> transfer, long tag, StressRun run, ConcurrentDictionary<nint, byte> marks, bool move)
-        where T : unmanaged, INumber<T>
-    {
-        NativeTransfer<T>? source = transfer;
-        using NativeTransfer<T> owned = move ? NativeTransfer<T>.Move(ref source) : transfer;
-        Verify(run, owned.Process<StressState, int, StressCheck<T>>((tag + 1, 1, marks, true)), "transferred tag read-back");
-    }
-
-    private static void Drain<T>(ConcurrentQueue<(NativeTransfer<T> Transfer, long Tag)> queue, StressRun run, ConcurrentDictionary<nint, byte> marks)
-        where T : unmanaged, INumber<T>
-    {
-        while (queue.TryDequeue(out (NativeTransfer<T> Transfer, long Tag) item))
-        {
-            Consume(item.Transfer, item.Tag, run, marks, move: false);
         }
     }
 

@@ -31,28 +31,16 @@ public sealed class NativeProcessDiagnosticContractTests
         try
         {
             NativeProcessDiagnosticOracle.Expected expected = NativeProcessDiagnosticOracle.Expected.FromBaseline(NativeMemoryDiagnostics.Snapshot());
+            NativeBlock block = NativeBlockAllocator.Allocate(8, "TestOwner", "Allocate", budget: null, ownerId: 1);
             expected = expected.WithAcquisition(8);
-            // On a thread that ends, so the parked block is freed below as
-            // NAM frees an ended thread's kept storage.
-            NativeThreadState worker = TestThread.Run(() =>
-            {
-                using (NativeBuilder<int> builder = new(preLease: 2))
-                {
-                    NativeMemoryTestHooks.FailNextAllocation();
-                    Assert.Throws<NativeAllocationFailedException>(() => builder.TryEnsureCapacity(3));
-                    // The failed builder parks its old block for the next
-                    // builder: it stays outstanding, and its release is
-                    // credited only when NAM frees it.
-                    NativeProcessDiagnosticOracle.Verify(expected, "failed-replacement:old-storage-parked");
-                }
-                NativeProcessDiagnosticOracle.Verify(expected, "failed-replacement:terminal-dispose-not-another-free");
-            });
-            NativeEndedThreads.ReleaseEndedForTest();
+            NativeProcessDiagnosticOracle.Verify(expected, "failed-replacement:initial-backing-acquired");
+            NativeMemoryTestHooks.FailNextAllocation();
+            Assert.Throws<NativeAllocationFailedException>(() =>
+                NativeBlockAllocator.TryResize<byte>(block, 12, 12, "TestOwner", "Reallocate", budget: null, throwOnBudgetFailure: true, out _, out _, ownerId: 1));
+            NativeProcessDiagnosticOracle.Verify(expected, "failed-replacement:old-storage-still-outstanding");
+            NativeBlockAllocator.Free(block);
             expected = expected.WithRelease(8);
             NativeProcessDiagnosticOracle.Verify(expected, "failed-replacement:old-storage-actually-released");
-            // The worker's state stays reachable until its storage is released:
-            // a collected state leaves the parked block to its finalizer.
-            GC.KeepAlive(worker);
         }
         finally { NativeMemoryTestHooks.Reset(); }
     }
@@ -75,7 +63,7 @@ public sealed class NativeProcessDiagnosticContractTests
         string[] expected = typeof(NativeProcessDiagnosticOracle.Expected).GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
             .Select(static property => property.Name).Order(StringComparer.Ordinal).ToArray();
         JsonElement[] fields = contract.GetProperty("fields").EnumerateArray().ToArray();
-        Assert.Equal(21, actual.Length);
+        Assert.Equal(20, actual.Length);
         Assert.Equal(actual, expected);
         Assert.Equal(actual, fields.Select(static field => field.GetProperty("name").GetString()!).Order(StringComparer.Ordinal).ToArray());
         foreach (JsonElement field in fields)

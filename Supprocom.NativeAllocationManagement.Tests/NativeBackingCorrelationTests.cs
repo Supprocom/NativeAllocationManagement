@@ -10,21 +10,21 @@ public sealed class NativeBackingCorrelationTests
     {
         NativeMemoryBudget budget = new(256, traceCapacity: 32);
         using NativeWorkspace<byte> workspace = new(budget, 8);
-        using NativeBuilder<int> builder = new(budget, 0);
+        NativeLayoutBuilder shape = new(1);
+        NativeLayoutField<int> field = shape.Add<int>(4);
+        NativeLayout layout = shape.Build();
+        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
         long workspaceId = workspace.Id;
-        long builderId = builder.Id;
-        Assert.NotEqual(workspaceId, builderId);
-        Assert.True(builder.TryEnsureCapacity(4));
-        builder.Append(42);
-        Assert.True(builder.TryEnsureCapacity(12));
+        long layoutOwnerId = permission.Value.Id;
+        Assert.NotEqual(workspaceId, layoutOwnerId);
         workspace.Dispose();
-        NativeTransfer<int>? source = builder.Complete();
-        NativeTransfer<int> moved = NativeTransfer<int>.Move(ref source);
+        NativeLayoutOwner? source = NativeLayoutReservation.Activate(ref permission, field, static (w, f) => w.Region(f).Fill(42));
+        NativeLayoutOwner moved = NativeLayoutOwner.Move(ref source);
         try
         {
             Assert.Null(source);
-            Assert.Equal(builderId, moved.Id);
-            Assert.Equal(42, moved.Read(static view => view[0]));
+            Assert.Equal(layoutOwnerId, moved.Id);
+            Assert.Equal(42, moved.Read(field, static (view, f) => view.Region(f)[0]));
         }
         finally { moved.Dispose(); }
 
@@ -36,17 +36,17 @@ public sealed class NativeBackingCorrelationTests
             if (entry.Kind is NativeMemoryTraceKind.Allocated or NativeMemoryTraceKind.Reallocated or NativeMemoryTraceKind.Released)
             {
                 Assert.Equal(1L, entry.AllocationOrdinal);
-                Assert.True(entry.OwnerId == workspaceId || entry.OwnerId == builderId);
+                Assert.True(entry.OwnerId == workspaceId || entry.OwnerId == layoutOwnerId);
                 Assert.NotEqual((nuint)0, entry.RequestedBytes);
                 physicalEvents++;
             }
         }
-        Assert.Equal(5, physicalEvents);
+        Assert.Equal(4, physicalEvents);
         NativeMemoryBudgetStatistics statistics = budget.CaptureStatistics();
         Assert.Equal(0, statistics.CommittedBytes);
         Assert.Equal(0, statistics.ReservedBytes);
         Assert.Equal(2, statistics.AllocationCount);
-        Assert.Equal(2, statistics.ReallocationCount);
+        Assert.Equal(0, statistics.ReallocationCount);
         Assert.Equal(2, statistics.FreeCount);
         Assert.Equal(0, statistics.DroppedTraceEventCount);
     }
@@ -59,10 +59,9 @@ public sealed class NativeBackingCorrelationTests
         {
             NativeMemoryBudget budget = new(64, traceCapacity: 16);
             Assert.Throws<ArgumentOutOfRangeException>(() => new NativeWorkspace<byte>(budget, 0));
-            using NativeBuilder<int> builder = new(budget, 0);
             NativeMemoryTestHooks.FailNextAllocation();
             Assert.Throws<NativeAllocationFailedException>(() => new NativeWorkspace<byte>(budget, 1));
-            Assert.False(builder.TryEnsureCapacity(17));
+            Assert.Throws<NativeMemoryBudgetExceededException>(() => new NativeWorkspace<int>(budget, 17));
             Span<NativeMemoryTraceEvent> events = stackalloc NativeMemoryTraceEvent[16];
             Assert.Equal(3, budget.CopyTraceTo(events));
             Assert.Equal(NativeMemoryTraceKind.Admitted, events[0].Kind);

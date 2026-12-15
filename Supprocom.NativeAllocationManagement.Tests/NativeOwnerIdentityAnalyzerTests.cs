@@ -16,15 +16,17 @@ public sealed class NativeOwnerIdentityAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeBuilder<int> builder = new(preLease: 1);
-                    _ = builder.Id;
-                    NativeTransfer<int> transfer = builder.Complete();
-                    _ = builder.Id;
-                    transfer.Dispose();
-                    _ = transfer.Id;
-                    using NativeBuilder<int> disposed = new(preLease: 1);
-                    disposed.Dispose();
-                    _ = disposed.Id;
+                    NativeLayoutBuilder shape = new(1);
+                    NativeLayoutField<int> field = shape.Add<int>(1);
+                    NativeLayout layout = shape.Build();
+                    NativeMemoryBudget budget = new(16);
+                    if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _)) return;
+                    _ = permission.Value.Id;
+                    NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, field,
+                        static (writer, token) => writer.Region(token).Fill(1));
+                    _ = owner.Id;
+                    owner.Dispose();
+                    _ = owner.Id;
                     using NativeWorkspace<int> workspace = new(preLease: 1);
                     workspace.Dispose();
                     _ = workspace.Id;
@@ -35,10 +37,6 @@ public sealed class NativeOwnerIdentityAnalyzerTests
     }
 
     [Theory]
-    [InlineData("builder", "Count", "NAM1029")]
-    [InlineData("builder", "Capacity", "NAM1029")]
-    [InlineData("transfer", "Length", "NAM1022")]
-    [InlineData("transfer", "Capacity", "NAM1022")]
     [InlineData("workspace", "Length", "NAM1037")]
     [InlineData("workspace", "Capacity", "NAM1037")]
     public async Task IdentityExemptionDoesNotAuthorizeTerminalPayloadOrCapacity(
@@ -52,9 +50,6 @@ public sealed class NativeOwnerIdentityAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeBuilder<int> builder = new(preLease: 1);
-                    NativeTransfer<int> transfer = builder.Complete();
-                    transfer.Dispose();
                     using NativeWorkspace<int> workspace = new(preLease: 1);
                     workspace.Dispose();
                     _ = {{owner}}.Id;
@@ -76,12 +71,12 @@ public sealed class NativeOwnerIdentityAnalyzerTests
             {
                 public static void Run()
                 {
-                    using NativeBuilder<int> builder = new(preLease: 1);
-                    NativeBuilder<int> alias = builder;
+                    using NativeWorkspace<int> workspace = new(preLease: 1);
+                    NativeWorkspace<int> alias = workspace;
                     _ = alias.Id;
                 }
             }
             """);
-        Assert.Contains("NAM1028", AnalyzerContractTests.NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+        Assert.Contains("NAM1036", AnalyzerContractTests.NativeDiagnostics(diagnostics), StringComparer.Ordinal);
     }
 }

@@ -35,7 +35,6 @@ internal static partial class NativeGeneratedScenarios
                     permission = NativeLayoutReservation.Move(ref permission);
                     expected = expected with
                     {
-                        Ownership = expected.Ownership with { BindingVersion = 2, AuthorityVersion = 2 },
                         Reservation = expected.Reservation with { BindingVersion = 2, AuthorityVersion = 2, ReservationMoveCount = 1 }
                     };
                 }
@@ -45,7 +44,6 @@ internal static partial class NativeGeneratedScenarios
                     permission.Value.Dispose();
                     expected = expected with
                     {
-                        Ownership = expected.Ownership.Returned(),
                         Reservation = expected.Reservation with
                         { BindingIsActive = false, Outcome = NativeMemoryReservationOutcome.Cancelled, ReservedBytes = 0, HasReservationReturnObligation = false }
                     };
@@ -92,7 +90,6 @@ internal static partial class NativeGeneratedScenarios
                     expected = expected with
                     {
                         InitializationCompleted = mode == 3,
-                        Ownership = expected.Ownership.Returned(),
                         Reservation = expected.Reservation with
                         {
                             BindingIsActive = false,
@@ -105,28 +102,25 @@ internal static partial class NativeGeneratedScenarios
                 }
                 else
                 {
-                    NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, (first, second, payload), static (writer, state) =>
+                    NativeLayoutOwner? sourceOwner = NativeLayoutReservation.Activate(ref permission, (first, second, payload), static (writer, state) =>
                     { writer.Region(state.first).Fill(state.payload); writer.Region(state.second).Fill(state.payload); });
                     expected = NativeLayoutDiagnosticOracle.Activated(expected, extent);
+                    NativeLayoutOwner owner = NativeLayoutOwner.Move(ref sourceOwner);
+                    expected = expected with
+                    {
+                        Reservation = expected.Reservation with
+                        {
+                            BindingVersion = expected.Reservation.BindingVersion + 1,
+                            AuthorityVersion = expected.Reservation.AuthorityVersion + 1
+                        }
+                    };
                     try
                     {
-                        if (mode == 4)
-                        {
-                            NativeMemoryTestHooks.FailAtManagedPublicationBoundary(8);
-                            bool failed = false;
-                            try { using NativeTransfer<byte> unexpected = owner.DetachField(first, budget); }
-                            catch (InvalidOperationException) { failed = true; }
-                            Require(failed && budget.CaptureStatistics().CommittedBytes == extent
-                                && budget.CaptureStatistics().FreeCount == 1, "failed copy publication lost source or retained failed destination");
-                            expected = expected with { CopiedBytes = firstLength, Ownership = expected.Ownership with { PeakBorrowCount = 1 } };
-                            NativeLayoutDiagnosticOracle.Verify(owner.CaptureSnapshot(), expected, "generated-copy-publication-failed");
-                        }
                         int actual = owner.Read((first, second), static (view, fields) => view.Region(fields.first)[0] + view.Region(fields.second)[0]);
-                        Require(actual == payload * 2, "generated layout failure damaged source output");
-                        expected = expected with { Ownership = expected.Ownership with { PeakBorrowCount = 1 } };
+                        Require(actual == payload * 2, "generated layout move damaged source output");
                         NativeLayoutDiagnosticOracle.Verify(owner.CaptureSnapshot(), expected, "generated-read-ended");
                     }
-                    finally { owner.Dispose(); }
+                    finally { owner.Dispose(); sourceOwner?.Dispose(); }
                     NativeLayoutDiagnosticOracle.Verify(owner.CaptureSnapshot(), NativeLayoutDiagnosticOracle.Returned(expected), "generated-layout-returned");
                 }
             }

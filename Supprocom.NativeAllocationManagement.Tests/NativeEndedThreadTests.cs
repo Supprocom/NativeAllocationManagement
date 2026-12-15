@@ -167,24 +167,6 @@ public sealed class NativeEndedThreadTests
     }
 
     [Fact]
-    public void ATransferBlockAnEndedThreadParkedIsReleased()
-    {
-        NativeTransfer<int> transfer = default;
-        NativeThreadState state = TestThread.Run(() =>
-        {
-            transfer = NativeTransfer<int>.Create(1000, 1);
-            transfer.Dispose();
-        });
-
-        NativeBuilderControl<int> control = Assert.IsType<NativeBuilderControl<int>>(transfer.ControlForTest());
-        Assert.True(control.HasSpareForTest());
-        NativeEndedThreads.ReleaseEndedForTest();
-
-        Assert.False(control.HasSpareForTest());
-        GC.KeepAlive(state);
-    }
-
-    [Fact]
     public void BudgetedOwnersAnEndedThreadKeptReturnTheirCharges()
     {
         NativeMemoryBudget budget = new(1 << 20);

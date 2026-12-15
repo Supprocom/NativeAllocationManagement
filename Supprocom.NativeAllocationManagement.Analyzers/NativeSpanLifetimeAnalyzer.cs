@@ -21,14 +21,9 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         "Lease span is used after its storage ended",
         "Span '{0}' comes from a NAM lease and is used after '{1}'. A span carries no ownership; take a new span from a current lease.");
 
-    private static readonly DiagnosticDescriptor MemoryAfterOwnerEnd = NativeAllocationDiagnosticDescriptors.CreateDescriptor(
-        "NAM1052",
-        "Owner memory is used after its storage ended",
-        "Memory '{0}' comes from a NAM owner's AsMemory() and is used after '{1}'. A Memory<T> is valid only while its owner is; take a new one from a current owner.");
-
     /// <inheritdoc />
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
-        ImmutableArray.Create(SpanAfterLeaseEnd, MemoryAfterOwnerEnd);
+        ImmutableArray.Create(SpanAfterLeaseEnd);
 
     /// <inheritdoc />
     public override void Initialize(AnalysisContext context)
@@ -58,7 +53,6 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         {
             if (!block.DescendantsAndSelf().Any(operation =>
                 symbols.IsLeaseAsSpan(operation)
-                || symbols.IsOwnerAsMemory(operation)
                 || symbols.IsNativeObjectTrackable(operation)))
             {
                 continue;
@@ -131,12 +125,12 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            Walker walker = new(symbols, leases, state.Clone(), (syntax, span, reason, isMemory) =>
+            Walker walker = new(symbols, leases, state.Clone(), (syntax, span, reason) =>
             {
                 Location location = syntax.GetLocation();
                 if (reported.Add(location))
                 {
-                    context.ReportDiagnostic(Diagnostic.Create(isMemory ? MemoryAfterOwnerEnd : SpanAfterLeaseEnd, location, span, reason));
+                    context.ReportDiagnostic(Diagnostic.Create(SpanAfterLeaseEnd, location, span, reason));
                 }
             });
             walker.VisitBlock(block);
@@ -237,7 +231,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         Symbols _symbols,
         Dictionary<ISymbol, (ISymbol? Owner, bool Scoped)> _leases,
         FlowState _state,
-        Action<SyntaxNode, string, string, bool>? _report)
+        Action<SyntaxNode, string, string>? _report)
     {
 
         internal void VisitBlock(BasicBlock block)
@@ -259,7 +253,6 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             {
                 case ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } assignment
                     when Symbols.IsSpan(target.Local.Type)
-                        || Symbols.IsMemory(target.Local.Type)
                         || _symbols.IsNativeObjectView(target.Local.Type)
                         || (target.Local.IsRef && assignment.IsRef):
                     Visit(assignment.Value);
@@ -297,7 +290,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                     return;
                 case ILocalReferenceOperation reference
                     when _state.Spans.TryGetValue(reference.Local, out SpanFact? fact) && fact.EndedBy is not null:
-                    _report?.Invoke(reference.Syntax, reference.Local.Name, fact.EndedBy, fact.IsMemory);
+                    _report?.Invoke(reference.Syntax, reference.Local.Name, fact.EndedBy);
                     return;
                 case IFlowCaptureOperation { Value: { } captured } capture:
                     // A using over an existing variable disposes the captured resource.
@@ -334,7 +327,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                                 && ExtractOutLocal(argument.Value) is ILocalSymbol outSpanLocal
                                 && Symbols.IsSpan(outSpanLocal.Type))
                             {
-                                _state.Spans[outSpanLocal] = new SpanFact(ringSym, ringSym, scoped: false, endedBy: null, isMemory: false);
+                                _state.Spans[outSpanLocal] = new SpanFact(ringSym, ringSym, scoped: false, endedBy: null);
                             }
                         }
                     }
@@ -381,7 +374,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                 && _symbols.IsUtf8Table(tableInstance.Type))
             {
                 ISymbol? idSym = tableProp.Arguments.Length >= 1 ? SymbolOf(tableProp.Arguments[0].Value) : null;
-                return new SpanFact(idSym, SymbolOf(tableInstance), scoped: false, endedBy: null, isMemory: false);
+                return new SpanFact(idSym, SymbolOf(tableInstance), scoped: false, endedBy: null);
             }
 
             if (value is IPropertyReferenceOperation { Instance: { } propInstance } propRef
@@ -409,21 +402,21 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
 
             if (_symbols.IsNativeObjectViewGet(invocation, out IOperation? viewOwnerOp, out IOperation? handleOp))
             {
-                return new SpanFact(SymbolOf(handleOp), SymbolOf(viewOwnerOp), scoped: false, endedBy: null, isMemory: false);
+                return new SpanFact(SymbolOf(handleOp), SymbolOf(viewOwnerOp), scoped: false, endedBy: null);
             }
 
             if (_symbols.IsNativeMapRefGet(invocation, out IOperation? mapOp))
             {
                 ISymbol? mapSym = SymbolOf(mapOp);
                 (ISymbol? Owner, bool Scoped) mapOrigin = mapSym is not null && _leases.TryGetValue(mapSym, out var foundMap) ? foundMap : default;
-                return new SpanFact(mapSym, mapOrigin.Owner, scoped: false, endedBy: null, isMemory: false);
+                return new SpanFact(mapSym, mapOrigin.Owner, scoped: false, endedBy: null);
             }
 
             if (_symbols.IsNativeTextOrListAsSpan(invocation))
             {
                 ISymbol? handleSym = SymbolOf(invocation.Instance);
                 ISymbol? ownerSym = invocation.Arguments.Length >= 1 ? SymbolOf(invocation.Arguments[0].Value) : null;
-                return new SpanFact(handleSym, ownerSym, scoped: false, endedBy: null, isMemory: false);
+                return new SpanFact(handleSym, ownerSym, scoped: false, endedBy: null);
             }
 
             if (invocation.Instance is not null
@@ -435,13 +428,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                     : null;
                 return explicitOwner is null
                     ? receiverFact
-                    : new SpanFact(receiverFact.Lease, explicitOwner, receiverFact.Scoped, receiverFact.EndedBy, isMemory: false);
-            }
-
-            if (_symbols.IsOwnerAsMemory(invocation))
-            {
-                ISymbol? owner = invocation.Instance is null ? null : SymbolOf(invocation.Instance);
-                return owner is null ? null : new SpanFact(owner, null, false, null, isMemory: true);
+                    : new SpanFact(receiverFact.Lease, explicitOwner, receiverFact.Scoped, receiverFact.EndedBy);
             }
 
             if (_symbols.IsLeaseAsSpan(invocation))
@@ -449,20 +436,20 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                 IOperation? receiver = invocation.Instance is null ? null : Unwrap(invocation.Instance);
                 if (receiver is IInvocationOperation acquisition && _symbols.IsAcquisition(acquisition.TargetMethod))
                 {
-                    return new SpanFact(null, SymbolOf(acquisition.Instance), IsScopedMethod(acquisition.TargetMethod), null, isMemory: false);
+                    return new SpanFact(null, SymbolOf(acquisition.Instance), IsScopedMethod(acquisition.TargetMethod), null);
                 }
 
                 ISymbol? lease = SymbolOf(receiver);
                 (ISymbol? Owner, bool Scoped) origin = lease is not null && _leases.TryGetValue(lease, out var found) ? found : default;
-                return new SpanFact(lease, origin.Owner, origin.Scoped, null, isMemory: false);
+                return new SpanFact(lease, origin.Owner, origin.Scoped, null);
             }
 
             // Slices and conversions of a tracked span share its storage.
-            if ((Symbols.IsSpan(invocation.TargetMethod.ContainingType) || Symbols.IsMemory(invocation.TargetMethod.ContainingType))
+            if (Symbols.IsSpan(invocation.TargetMethod.ContainingType)
                 && invocation.Instance is not null
                 && Unwrap(invocation.Instance) is ILocalReferenceOperation source
                 && _state.Spans.TryGetValue(source.Local, out SpanFact? sliced)
-                && (Symbols.IsSpan(invocation.Type) || Symbols.IsMemory(invocation.Type)))
+                && Symbols.IsSpan(invocation.Type))
             {
                 return sliced;
             }
@@ -487,29 +474,13 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                     : SymbolOf(invocation.Instance);
             if (string.Equals(name, "Move", StringComparison.Ordinal)
                 && invocation.Instance is null
-                && (_symbols.IsLease(invocation.TargetMethod.ContainingType) || _symbols.IsMemoryOwner(invocation.TargetMethod.ContainingType)))
+                && _symbols.IsLease(invocation.TargetMethod.ContainingType))
             {
                 foreach (IArgumentOperation argument in invocation.Arguments)
                 {
                     if (argument.Parameter?.RefKind == RefKind.Ref && SymbolOf(argument.Value) is ISymbol moved)
                     {
                         End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, moved), moved.Name + " was moved");
-                    }
-                }
-
-                return;
-            }
-
-            // Sharing consumes the unique transfer it is given by reference.
-            if (string.Equals(name, "Create", StringComparison.Ordinal)
-                && invocation.Instance is null
-                && _symbols.IsSharedOwner(invocation.TargetMethod.ContainingType))
-            {
-                foreach (IArgumentOperation argument in invocation.Arguments)
-                {
-                    if (argument.Parameter?.RefKind == RefKind.Ref && SymbolOf(argument.Value) is ISymbol consumed)
-                    {
-                        End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, consumed), consumed.Name + " was shared");
                     }
                 }
 
@@ -566,13 +537,11 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             if (string.Equals(name, "Dispose", StringComparison.Ordinal)
                 && (disposesCapture
                     || _symbols.IsLease(invocation.TargetMethod.ContainingType)
-                    || _symbols.IsMemoryOwner(invocation.TargetMethod.ContainingType)
                     || _symbols.IsPoolOwner(invocation.TargetMethod.ContainingType)
                     || _symbols.IsBumpOwner(invocation.TargetMethod.ContainingType)
                     || _symbols.IsNativeMap(invocation.TargetMethod.ContainingType)
                     || _symbols.IsSharedRing(invocation.TargetMethod.ContainingType)
                     || _symbols.IsLease(receiverType)
-                    || _symbols.IsMemoryOwner(receiverType)
                     || _symbols.IsPoolOwner(receiverType)
                     || _symbols.IsBumpOwner(receiverType)
                     || _symbols.IsNativeMap(receiverType)
@@ -631,11 +600,8 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private sealed class SpanFact(ISymbol? lease, ISymbol? owner, bool scoped, string? endedBy, bool isMemory)
+    private sealed class SpanFact(ISymbol? lease, ISymbol? owner, bool scoped, string? endedBy)
     {
-        // A Memory<T> or ReadOnlyMemory<T> from an owner's AsMemory(), reported as NAM1052.
-        internal bool IsMemory { get; } = isMemory;
-
         internal ISymbol? Lease { get; } = lease;
 
         internal ISymbol? Owner { get; } = owner;
@@ -644,13 +610,12 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
 
         internal string? EndedBy { get; } = endedBy;
 
-        internal SpanFact WithEnd(string reason) => new(Lease, Owner, Scoped, reason, IsMemory);
+        internal SpanFact WithEnd(string reason) => new(Lease, Owner, Scoped, reason);
 
         internal bool SameAs(SpanFact other) =>
             SymbolEqualityComparer.Default.Equals(Lease, other.Lease)
             && SymbolEqualityComparer.Default.Equals(Owner, other.Owner)
             && Scoped == other.Scoped
-            && IsMemory == other.IsMemory
             && string.Equals(EndedBy, other.EndedBy, StringComparison.Ordinal);
     }
 
@@ -710,8 +675,6 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         private readonly INamedTypeSymbol? _region;
         private readonly INamedTypeSymbol? _mappedView;
         private readonly INamedTypeSymbol? _mappedFile;
-        private readonly INamedTypeSymbol? _transfer;
-        private readonly INamedTypeSymbol? _shared;
         private readonly INamedTypeSymbol? _pool;
         private readonly INamedTypeSymbol? _nativeObjectViewAttr;
         private readonly INamedTypeSymbol? _nativeText;
@@ -737,8 +700,6 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             _region = runtime.GetTypeByMetadataName(Namespace + "NativeRegion");
             _mappedView = runtime.GetTypeByMetadataName(Namespace + "MappedView`1");
             _mappedFile = runtime.GetTypeByMetadataName(Namespace + "NativeMappedFile");
-            _transfer = runtime.GetTypeByMetadataName(Namespace + "NativeTransfer`1");
-            _shared = runtime.GetTypeByMetadataName(Namespace + "NativeShared`1");
             _pool = runtime.GetTypeByMetadataName(Namespace + "NativePool`1");
             _nativeObjectViewAttr = runtime.GetTypeByMetadataName(Namespace + "NativeObjectViewAttribute");
             _nativeText = runtime.GetTypeByMetadataName(Namespace + "NativeText");
@@ -880,20 +841,6 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
 
         internal bool IsLease(ITypeSymbol? type) =>
             Is(type, _pooled) || Is(type, _preparedPooled) || Is(type, _arenaLease) || Is(type, _local) || Is(type, _mappedView);
-
-        // The owners whose AsMemory() hands out a Memory<T> bound to their lifetime.
-        internal bool IsMemoryOwner(ITypeSymbol? type) =>
-            Is(type, _transfer) || Is(type, _shared);
-
-        internal bool IsSharedOwner(ITypeSymbol? type) => Is(type, _shared);
-
-        internal static bool IsMemory(ITypeSymbol? type) =>
-            IsSystemGeneric(type, "Memory`1", "ReadOnlyMemory`1");
-
-        internal bool IsOwnerAsMemory(IOperation operation) =>
-            operation is IInvocationOperation invocation
-            && string.Equals(invocation.TargetMethod.Name, "AsMemory", StringComparison.Ordinal)
-            && IsMemoryOwner(invocation.TargetMethod.ContainingType);
 
         internal bool IsUtf8Table(ITypeSymbol? type) => Is(type, _utf8Table);
 

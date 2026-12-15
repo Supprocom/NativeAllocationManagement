@@ -37,16 +37,6 @@ public sealed unsafe class NativeLargeBlockTests
         }));
 
     [Fact]
-    public void ALargeTransferTakesTheBlockTheLastOneReturned() =>
-        Assert.True(ReusedWithinAttempts(static () =>
-        {
-            NativeTransfer<byte> transfer = NativeTransfer<byte>.CreateUninitialized(Bytes);
-            nint address = transfer.Process<int, nint, AddressOf>(0);
-            transfer.Dispose();
-            return address;
-        }));
-
-    [Fact]
     public void ANativeMemoryArenaFreesItsLargeSegment()
     {
         nint address;
@@ -208,10 +198,5 @@ public sealed unsafe class NativeLargeBlockTests
         {
             Free(block, bytes, metricsEpoch);
         }
-    }
-
-    private struct AddressOf : INativeSpanProcessor<byte, int, nint>
-    {
-        public static nint Invoke(scoped Span<byte> values, scoped in int state) => Address(values);
     }
 }

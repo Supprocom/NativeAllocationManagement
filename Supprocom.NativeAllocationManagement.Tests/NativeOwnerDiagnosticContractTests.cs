@@ -9,11 +9,6 @@ public sealed class NativeOwnerDiagnosticContractTests
     [Theory]
     [InlineData(0)]
     [InlineData(16)]
-    public void BuilderTransitionsMatchAllOwnerFields(int traceCapacity) => NativeOwnerDiagnosticOracle.RunBuilder(traceCapacity);
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(16)]
     public void WorkspaceTransitionsMatchAllOwnerFields(int traceCapacity) => NativeOwnerDiagnosticOracle.RunWorkspace(traceCapacity);
 
     [Theory]
@@ -49,33 +44,6 @@ public sealed class NativeOwnerDiagnosticContractTests
         NativeOwnerDiagnosticOracle.VerifyBoth(workspace.GetStatistics(), workspace.CaptureDiagnosticSnapshot(), expected,
             NativeOwnerDiagnosticOracle.Structural.From(expected, epoch) with { ActiveRecords = 1 });
         Assert.Throws<InvalidOperationException>(() => workspace.Read(static view => view[0]));
-    }
-
-    [Fact]
-    public void FailedBuilderReallocationKeepsRealPriorPeaksButNoSurvivingBacking()
-    {
-        long epoch = NativeMemoryDiagnostics.Snapshot().MetricsEpoch;
-        NativeMemoryBudget budget = new(64);
-        using NativeBuilder<int> builder = new(budget, 2);
-        builder.Append([17, 19]);
-        try
-        {
-            NativeMemoryTestHooks.FailNextAllocation();
-            Assert.Throws<NativeAllocationFailedException>(() => builder.Append(23));
-            NativeOwnerDiagnosticOracle.Statistics expected = new()
-            {
-                OwnerId = builder.Id,
-                Model = NativeOwnerModel.SingleWriterBuilder,
-                Lifecycle = NativeOwnerLifecycle.Disposed,
-                FreshSegmentAllocationCount = 1,
-                PeakOutstandingNativeBytes = 8
-            };
-            NativeOwnerDiagnosticOracle.VerifyBoth(builder.GetStatistics(), builder.CaptureDiagnosticSnapshot(), expected,
-                NativeOwnerDiagnosticOracle.Structural.From(expected, epoch));
-            Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-            Assert.Equal(0, budget.CaptureStatistics().ReservedBytes);
-        }
-        finally { NativeMemoryTestHooks.Reset(); }
     }
 
     [Fact]

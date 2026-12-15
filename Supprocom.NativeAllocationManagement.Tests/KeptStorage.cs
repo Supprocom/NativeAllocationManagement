@@ -1,14 +1,13 @@
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 // Storage NAM keeps for reuse stays counted as outstanding, and no free is
-// recorded for it until NAM frees it: parked builder and transfer blocks and
-// the large-block cache (NativeBuilderControl<T>.KeptInCurrentEpochForTest).
+// recorded for it until NAM frees it (NativeLargeBlocks.KeptInCurrentEpochForTest).
 // Call these once the test's threads are done.
 internal static class KeptStorage
 {
     internal static (int Count, long Bytes) InCurrentEpoch<T>()
         where T : unmanaged =>
-        NativeBuilderControl<T>.KeptInCurrentEpochForTest();
+        NativeLargeBlocks.KeptInCurrentEpochForTest;
 
     // Every allocation of the epoch was freed or is kept for reuse, and the
     // kept storage is all that stays outstanding.

@@ -404,8 +404,9 @@ internal static unsafe class Utf8TableBenchmark
             long t0 = Stopwatch.GetTimestamp();
             TimeSpan cpu0 = proc.TotalProcessorTime;
             using NativeUtf8Table table = new();
-            using NativeTransfer<NativeRow> rows = NativeTransfer<NativeRow>.CreateUninitialized(rowCount);
-            Span<NativeRow> rowSpan = rows.AsMemory().Span;
+            using NativeRegion rowRegion = new(checked((nuint)rowCount * (nuint)sizeof(NativeRow)), NativeMemoryReturn.Free);
+            Local<NativeRow> rows = rowRegion.LeaseUninitialized<NativeRow>(rowCount);
+            Span<NativeRow> rowSpan = rows.AsSpan();
             ParseNativeUtf8(table, rowSpan, csvBuf, rowCount);
             long checksum = ComputeNativeChecksum(table, rowSpan);
             double wallMs = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;

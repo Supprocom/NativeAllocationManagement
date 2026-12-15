@@ -7,15 +7,6 @@ internal static class NativeTestFieldAccessors
     private static class Generic<T>
         where T : unmanaged
     {
-        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_control")]
-        internal static extern ref readonly NativeBuilderControl<T> BuilderControl(NativeBuilder<T> builder);
-
-        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_spare")]
-        internal static extern ref NativeBlockSlot BuilderControlSpare(NativeBuilderControl<T> control);
-
-        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_control")]
-        internal static extern ref readonly NativeTransferControl<T>? TransferControl(ref NativeTransfer<T> transfer);
-
         [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_pointer")]
         internal static extern ref readonly nint PooledPointer(ref Pooled<T> lease);
 
@@ -46,18 +37,6 @@ internal static class NativeTestFieldAccessors
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_pages")]
     private static extern ref readonly NativePreparedPoolStorage.Page[] PreparedPoolPagesField(NativePreparedPoolBase pool);
-
-    internal static object ControlForTest<T>(this NativeBuilder<T> builder)
-        where T : unmanaged =>
-        Generic<T>.BuilderControl(builder);
-
-    internal static bool HasSpareForTest<T>(this NativeBuilderControl<T> control)
-        where T : unmanaged =>
-        Generic<T>.BuilderControlSpare(control).Pointer != IntPtr.Zero;
-
-    internal static object? ControlForTest<T>(this NativeTransfer<T> transfer)
-        where T : unmanaged =>
-        Generic<T>.TransferControl(ref transfer);
 
     internal static object? ControlForTest(this NativeLayoutReservation reservation) =>
         LayoutReservationControlField(ref reservation);

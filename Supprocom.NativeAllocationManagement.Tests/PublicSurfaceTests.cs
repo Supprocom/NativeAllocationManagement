@@ -33,12 +33,40 @@ public sealed class PublicSurfaceTests
             "Supprocom.NativeAllocationManagement.ConcurrentPooled`1",
             "Supprocom.NativeAllocationManagement.ConcurrentArenaLease`1",
             "Supprocom.NativeAllocationManagement.NativeTransferPoolExtensions",
+            "Supprocom.NativeAllocationManagement.NativeTransfer`1",
+            "Supprocom.NativeAllocationManagement.NativeTransferLifecycle",
+            "Supprocom.NativeAllocationManagement.NativeTransferStatistics",
+            "Supprocom.NativeAllocationManagement.NativeShared`1",
+            "Supprocom.NativeAllocationManagement.NativeWeak`1",
+            "Supprocom.NativeAllocationManagement.NativeSharingPreparation",
+            "Supprocom.NativeAllocationManagement.NativeSharingExhaustionReason",
+            "Supprocom.NativeAllocationManagement.NativeSharingStatistics",
+            "Supprocom.NativeAllocationManagement.NativeBuilder`1",
+            "Supprocom.NativeAllocationManagement.NativeBuilderBorrow`1",
+            "Supprocom.NativeAllocationManagement.NativeBuilderBorrowAction`1",
+            "Supprocom.NativeAllocationManagement.NativeBuilderPairBorrowAction`1",
+            "Supprocom.NativeAllocationManagement.NativeBuilderBorrowStateAction`2",
+            "Supprocom.NativeAllocationManagement.NativeBuilderWriter`1",
+            "Supprocom.NativeAllocationManagement.NativeBuilderWriteAction`1",
+            "Supprocom.NativeAllocationManagement.NativeBuilderWriteStateAction`2",
+            "Supprocom.NativeAllocationManagement.INativeBuilderWriteAction`2",
         })
         {
             Type stub = assembly.GetType(obsoleteStubName, throwOnError: true)!;
             Assert.True(stub.GetCustomAttribute<ObsoleteAttribute>()?.IsError == true, obsoleteStubName);
-            Assert.Empty(stub.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly));
+            if (!typeof(Delegate).IsAssignableFrom(stub))
+            {
+                Assert.Empty(stub.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly));
+            }
         }
+        Assert.All(
+            typeof(NativeMemoryReservation<int>).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(static m => string.Equals(m.Name, "Activate", StringComparison.Ordinal)),
+            static method => Assert.True(method.GetCustomAttribute<ObsoleteAttribute>()?.IsError == true));
+        Assert.All(
+            typeof(NativeLayoutOwner).GetMethods(BindingFlags.Public | BindingFlags.Instance).Where(static m => string.Equals(m.Name, "DetachField", StringComparison.Ordinal)),
+            static method => Assert.True(method.GetCustomAttribute<ObsoleteAttribute>()?.IsError == true));
+        Assert.True(typeof(NativeLayoutStatistics).GetProperty("Ownership")?.GetCustomAttribute<ObsoleteAttribute>()?.IsError == true);
+        Assert.True(typeof(NativeOwnerModel).GetField("SingleWriterBuilder")?.GetCustomAttribute<ObsoleteAttribute>()?.IsError == true);
         Assert.Contains(typeof(NativeRegion).GetMethods(), static method => string.Equals(method.Name, "Lease", StringComparison.Ordinal));
         Assert.NotNull(typeof(NativePool<int>).GetMethod("GetStatistics"));
         Assert.NotNull(typeof(NativeArena).GetMethod("GetStatistics"));
@@ -138,58 +166,6 @@ public sealed class PublicSurfaceTests
         Type concurrentPoolType = assembly.GetType("Supprocom.NativeAllocationManagement.NativeConcurrentPool`1", throwOnError: true)!;
         Assert.Empty(concurrentPoolType.GetConstructors());
         Assert.True(concurrentPoolType.GetCustomAttribute<ObsoleteAttribute>()?.IsError);
-        ConstructorInfo[] builderConstructors = typeof(NativeBuilder<int>).GetConstructors();
-        Assert.Equal(3, builderConstructors.Length);
-        ConstructorInfo builderConstructor = SingleExpected(
-            builderConstructors,
-            static constructor => constructor.GetParameters().Length == 1
-                && constructor.GetParameters()[0].ParameterType == typeof(int));
-        Assert.Contains(builderConstructors,
-            static constructor => constructor.GetParameters().Length == 0);
-        ConstructorInfo budgetedBuilderConstructor = SingleExpected(
-            builderConstructors,
-            static constructor => constructor.GetParameters().Length == 2);
-        Assert.Equal(typeof(NativeMemoryBudget), budgetedBuilderConstructor.GetParameters()[0].ParameterType);
-        Assert.Equal("preLease", budgetedBuilderConstructor.GetParameters()[1].Name);
-        Assert.Equal(
-            "preLease",
-            SingleExpected(builderConstructor.GetParameters()).Name);
-        Assert.DoesNotContain(
-            builderConstructor.GetParameters(),
-            parameter => string.Equals(parameter.Name, "initialCapacity", StringComparison.Ordinal));
-        FieldInfo[] builderFields = typeof(NativeBuilder<int>).GetFields(
-            BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.DoesNotContain(
-            builderFields,
-            field => field.Name is "_borrowEpoch"
-                or "_activeBorrowAuthority");
-        FieldInfo[] borrowFields = typeof(NativeBuilderBorrow<int>)
-            .GetFields(BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.Equal(4, borrowFields.Length);
-        Assert.Equal(
-            typeof(NativeBuilder<int>),
-            SingleExpected(
-                borrowFields,
-                static field => string.Equals(field.Name, "_builder", StringComparison.Ordinal)).FieldType);
-        Assert.Equal(
-            typeof(IntPtr).MakeByRefType(),
-            SingleExpected(
-                borrowFields,
-                static field => string.Equals(field.Name, "_address", StringComparison.Ordinal)).FieldType);
-        Assert.Equal(
-            typeof(int).MakeByRefType(),
-            SingleExpected(
-                borrowFields,
-                static field => string.Equals(field.Name, "_count", StringComparison.Ordinal)).FieldType);
-        Assert.Equal(
-            typeof(int).MakeByRefType(),
-            SingleExpected(
-                borrowFields,
-                static field => string.Equals(field.Name, "_capacity", StringComparison.Ordinal)).FieldType);
-        Assert.DoesNotContain(
-            borrowFields,
-            static field => field.Name is "_borrowEpoch"
-                or "_activeBorrowAuthority");
         ConstructorInfo[] arenaConstructors = typeof(NativeArena).GetConstructors();
         Assert.Equal(5, arenaConstructors.Length);
         ConstructorInfo arenaConstructor = SingleExpected(arenaConstructors,

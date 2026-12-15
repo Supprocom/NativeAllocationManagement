@@ -16,9 +16,8 @@ public sealed class NativeOwnershipCodeFixTests
 
     [Theory]
     [InlineData("NativeRegion region = new(); Local<int> value = region.Lease<int>(1, static writer => writer.Fill(17)); _ = value.Length;", "NAM1006", "using NativeRegion")]
-    [InlineData("NativeBuilder<int> builder = new(4); builder.Append(17);", "NAM1031", "using NativeBuilder<int>")]
     [InlineData("NativeWorkspace<int> workspace = new(4); workspace.Initialize(1, static writer => writer.Fill(17));", "NAM1038", "using NativeWorkspace<int>")]
-    [InlineData("using NativeBuilder<int> builder = new(4); builder.Append(17); NativeTransfer<int> owner = builder.Complete(); _ = owner.Read(static view => view[0]);", "NAM1025", "using NativeTransfer<int>")]
+    [InlineData("NativeLayoutBuilder shape = new(1); NativeLayoutField<int> field = shape.Add<int>(1); NativeLayout layout = shape.Build(); NativeMemoryBudget budget = new(16); if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _)) return; NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, field, static (writer, token) => writer.Region(token).Fill(17)); _ = owner.Read(field, static (view, token) => view.Region(token)[0]);", "NAM1025", "using NativeLayoutOwner")]
     public async Task LexicalCorrectionActuallyAppliesCompilesAndRemovesTheDefect(string body, string diagnosticId, string expectedText)
     {
         using AdhocWorkspace workspace = new();
@@ -57,7 +56,6 @@ public sealed class NativeOwnershipCodeFixTests
     [InlineData("NativeRegion region = new(); region.Dispose();", "NAM1006")]
     [InlineData("NativeRegion region = new(), other = new();", "NAM1006")]
     [InlineData("NativeRegion region = new(); System.Func<int> allocating = () => region.Id.GetHashCode(); _ = allocating();", "NAM1006")]
-    [InlineData("NativeBuilder<int> builder = new(4); _ = builder.Complete();", "NAM1031")]
     [InlineData("NativeRegion region = new(); region = new();", "NAM1006")]
     [InlineData("NativeRegion region = new(); static void Take(ref NativeRegion value) { } Take(ref region);", "NAM1006")]
     [InlineData("NativeRegion region = new(); goto done; done: _ = region.Id;", "NAM1006")]

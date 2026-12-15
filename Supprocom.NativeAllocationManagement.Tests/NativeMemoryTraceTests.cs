@@ -9,15 +9,11 @@ public sealed class NativeMemoryTraceTests
     public void DirectOwnerTraceRecordsActualAdmissionRefusalAndRelease()
     {
         NativeMemoryBudget budget = new(16, traceCapacity: 4);
-        NativeBuilder<int> builder = new(budget, 2);
-        long ownerId = builder.Id;
-        try
+        long ownerId;
+        using (NativeWorkspace<int> workspace = new(budget, 2))
         {
-            Assert.False(builder.TryEnsureCapacity(3));
-        }
-        finally
-        {
-            builder.Dispose();
+            ownerId = workspace.Id;
+            Assert.False(budget.TryReserve(12, out _, ownerId));
         }
         Span<NativeMemoryTraceEvent> events = stackalloc NativeMemoryTraceEvent[4];
         Assert.Equal(4, budget.CopyTraceTo(events));
@@ -67,13 +63,13 @@ public sealed class NativeMemoryTraceTests
     public void DisabledTracingConstructsNoEventsOrManagedExpectedExhaustionState()
     {
         NativeMemoryBudget budget = new(16);
-        using NativeBuilder<int> builder = new(budget, 4);
-        Assert.False(builder.TryEnsureCapacity(5));
+        using NativeWorkspace<int> workspace = new(budget, 4);
+        Assert.False(budget.TryReserve(4, out _));
         long before = GC.GetAllocatedBytesForCurrentThread();
         bool admitted = false;
         for (int attempt = 0; attempt < 1024; attempt++)
         {
-            admitted |= builder.TryEnsureCapacity(5);
+            admitted |= budget.TryReserve(4, out _);
         }
         long allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.False(admitted);
@@ -86,32 +82,30 @@ public sealed class NativeMemoryTraceTests
     }
 
     [Fact]
-    public void ReallocAndTransferMoveKeepTheSameBackingLineage()
+    public void LayoutActivationAndMoveKeepTheSameBackingLineage()
     {
-        NativeMemoryBudget budget = new(64, traceCapacity: 8);
-        using NativeBuilder<int> builder = new(budget, 0);
-        long id = builder.Id;
-        Assert.True(builder.TryEnsureCapacity(4));
-        builder.Append(42);
-        NativeTransfer<int>? transfer = builder.Complete();
-        NativeTransfer<int> moved = NativeTransfer<int>.Move(ref transfer);
+        NativeLayoutBuilder shape = new(1);
+        NativeLayoutField<int> field = shape.Add<int>(4);
+        NativeLayout layout = shape.Build();
+        NativeMemoryBudget budget = new(64, traceCapacity: 16);
+        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
+        long id = permission.Value.Id;
+        NativeLayoutOwner? source = NativeLayoutReservation.Activate(ref permission, field, static (w, f) => w.Region(f).Fill(42));
+        NativeLayoutOwner moved = NativeLayoutOwner.Move(ref source);
         try
         {
-            Assert.Null(transfer);
+            Assert.Null(source);
             Assert.Equal(id, moved.Id);
-            Assert.Equal(42, moved.Read(static view => view[0]));
+            Assert.Equal(42, moved.Read(field, static (view, f) => view.Region(f)[0]));
         }
         finally
         {
             moved.Dispose();
         }
-        Span<NativeMemoryTraceEvent> events = stackalloc NativeMemoryTraceEvent[8];
+        Span<NativeMemoryTraceEvent> events = stackalloc NativeMemoryTraceEvent[16];
         int count = budget.CopyTraceTo(events);
-        Assert.Equal(5, count);
-        Assert.Equal(NativeMemoryTraceKind.Reallocated, events[1].Kind);
-        Assert.Equal((nuint)0, events[1].PreviousBytes);
-        Assert.Equal(NativeMemoryTraceKind.Moved, events[2].Kind);
-        Assert.Equal(NativeMemoryTraceKind.UniqueReturned, events[4].Kind);
+        Assert.Contains(events[..count].ToArray(), static entry => entry.Kind == NativeMemoryTraceKind.Moved);
+        Assert.Equal(NativeMemoryTraceKind.UniqueReturned, events[count - 1].Kind);
         foreach (ref readonly NativeMemoryTraceEvent entry in events[..count])
         {
             Assert.Equal(id, entry.OwnerId);
@@ -119,20 +113,19 @@ public sealed class NativeMemoryTraceTests
     }
 
     [Fact]
-    public void EmptyCompletionAndMoveKeepIdentityWithoutFabricatingBackingEvents()
+    public void EmptyLayoutActivationAndMoveKeepIdentityWithoutFabricatingBackingEvents()
     {
+        NativeLayout layout = new NativeLayoutBuilder(0).Build();
         NativeMemoryBudget budget = new(0, traceCapacity: 1);
-        using NativeBuilder<int> builder = new(budget, 0);
-        long id = builder.Id;
-        NativeTransfer<int>? transfer = builder.Complete();
-        Assert.Equal(id, transfer.Value.Id);
-        NativeTransfer<int> moved = NativeTransfer<int>.Move(ref transfer);
+        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
+        long id = permission.Value.Id;
+        NativeLayoutOwner? source = NativeLayoutReservation.Activate(ref permission, 0, static (_, _) => { });
+        Assert.Equal(id, source.Value.Id);
+        NativeLayoutOwner moved = NativeLayoutOwner.Move(ref source);
         try
         {
-            Assert.Null(transfer);
+            Assert.Null(source);
             Assert.Equal(id, moved.Id);
-            Assert.Equal(0, moved.Length);
-            Assert.Equal(0, moved.Read(static view => view.Length));
         }
         finally
         {
@@ -144,7 +137,6 @@ public sealed class NativeMemoryTraceTests
         Assert.Equal(0, snapshot.AllocationCount);
         Assert.Equal(0, snapshot.FreeCount);
         Assert.Equal(1, snapshot.TraceCount);
-        Assert.Equal(1, snapshot.DroppedTraceEventCount);
         Span<NativeMemoryTraceEvent> events = stackalloc NativeMemoryTraceEvent[1];
         Assert.Equal(1, budget.CopyTraceTo(events));
         Assert.Equal(NativeMemoryTraceKind.UniqueReturned, events[0].Kind);
@@ -219,9 +211,18 @@ public sealed class NativeMemoryTraceTests
         try
         {
             NativeMemoryBudget budget = new(128, traceCapacity: 8);
-            using NativeBuilder<int> builder = new(budget, 4);
-            NativeMemoryTestHooks.FailNextAllocation();
-            Assert.Throws<NativeAllocationFailedException>(() => builder.TryEnsureCapacity(8));
+            const long ownerId = 51;
+            NativeBlock block = NativeBlockAllocator.Allocate(16, "TestOwner", "Allocate", budget, ownerId);
+            try
+            {
+                NativeMemoryTestHooks.FailNextAllocation();
+                Assert.Throws<NativeAllocationFailedException>(() =>
+                    NativeBlockAllocator.TryResize<byte>(block, 32, 32, "TestOwner", "Reallocate", budget, throwOnBudgetFailure: true, out _, out _, ownerId));
+            }
+            finally
+            {
+                NativeBlockAllocator.Free(block);
+            }
             Span<NativeMemoryTraceEvent> events = stackalloc NativeMemoryTraceEvent[8];
             Assert.Equal(5, budget.CopyTraceTo(events));
             Assert.Equal(NativeMemoryTraceKind.Admitted, events[2].Kind);
@@ -232,7 +233,7 @@ public sealed class NativeMemoryTraceTests
             Assert.Equal(0, events[4].CommittedBytes);
             foreach (ref readonly NativeMemoryTraceEvent entry in events[..5])
             {
-                Assert.Equal(builder.Id, entry.OwnerId);
+                Assert.Equal(ownerId, entry.OwnerId);
             }
             Assert.Equal(1, budget.CaptureStatistics().FailedAllocationCount);
             Assert.Equal(0, budget.CaptureStatistics().RejectedAllocationCount);

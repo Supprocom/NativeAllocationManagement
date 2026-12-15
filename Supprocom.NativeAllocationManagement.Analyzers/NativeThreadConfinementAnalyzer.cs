@@ -484,7 +484,6 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
                 {
                     if (symbols.IsOwnerOrHolder(decl.Symbol.Type)
                         && suspensions.Any(s => s.Syntax.Span.End > decl.Syntax.SpanStart && s.Syntax.SpanStart <= blockEnd)
-                        && !IsBuilderEndedUnconditionallyBeforeSuspensions(enclosingBlock, decl.Symbol, firstSuspensionEnd, symbols)
                         && reported.Add(decl.Symbol))
                     {
                         report(Diagnostic.Create(CaptureOrSuspension, decl.Syntax.GetLocation(), decl.Symbol.Name));
@@ -540,58 +539,6 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
                 }
             }
         }
-    }
-
-    private static bool IsBuilderEndedUnconditionallyBeforeSuspensions(
-        IOperation? enclosingBlock,
-        ILocalSymbol local,
-        int firstSuspensionEnd,
-        Symbols symbols)
-    {
-        if (enclosingBlock is null || !symbols.IsNativeBuilder(local.Type))
-        {
-            return false;
-        }
-
-        foreach (IOperation op in EnumerateSameFunctionOperations(enclosingBlock))
-        {
-            if (op is not IInvocationOperation inv
-                || inv.Syntax.Span.End > firstSuspensionEnd
-                || inv.TargetMethod.Name is not ("Complete" or "Dispose")
-                || inv.Instance is not ILocalReferenceOperation instLocal
-                || !SymbolEqualityComparer.Default.Equals(instLocal.Local, local)
-                || inv.Arguments.Any(static arg => EnumerateSameFunctionOperations(arg).Any(IsSuspension)))
-            {
-                continue;
-            }
-
-            bool unconditional = true;
-            for (IOperation? parent = inv.Parent; parent is not null && parent != enclosingBlock; parent = parent.Parent)
-            {
-                if (parent is not (IExpressionStatementOperation
-                    or IArgumentOperation
-                    or IInvocationOperation
-                    or IObjectCreationOperation
-                    or IConversionOperation
-                    or IParenthesizedOperation
-                    or IVariableDeclaratorOperation
-                    or IVariableDeclarationOperation
-                    or IVariableDeclarationGroupOperation
-                    or ISimpleAssignmentOperation
-                    or IAwaitOperation))
-                {
-                    unconditional = false;
-                    break;
-                }
-            }
-
-            if (unconditional)
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static bool IsInsideSuspendingLoop(IOperation op)
@@ -805,7 +752,6 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
         private const string Namespace = "Supprocom.NativeAllocationManagement.";
         private readonly IAssemblySymbol? _runtime;
         private readonly INamedTypeSymbol? _confinedAttribute;
-        private readonly INamedTypeSymbol? _nativeBuilder;
         private readonly ImmutableHashSet<INamedTypeSymbol> _confinedOwners;
         private readonly ConcurrentDictionary<ITypeSymbol, bool> _holderCache = new(SymbolEqualityComparer.Default);
 
@@ -817,12 +763,10 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
             if (_runtime is null || SymbolEqualityComparer.Default.Equals(_runtime, compilation.Assembly))
             {
                 _runtime = null;
-                _nativeBuilder = null;
                 _confinedOwners = ImmutableHashSet<INamedTypeSymbol>.Empty;
                 return;
             }
 
-            _nativeBuilder = _runtime.GetTypeByMetadataName(Namespace + "NativeBuilder`1");
             ImmutableHashSet<INamedTypeSymbol>.Builder builder =
                 ImmutableHashSet.CreateBuilder<INamedTypeSymbol>(SymbolEqualityComparer.Default);
             AddOwner(builder, "NativePool`1");
@@ -830,7 +774,6 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
             AddOwner(builder, "NativeArena");
             AddOwner(builder, "NativeRegion");
             AddOwner(builder, "NativeWorkspace`1");
-            AddOwner(builder, "NativeBuilder`1");
             AddOwner(builder, "NativeUtf8Table");
             AddOwner(builder, "NativeMap`2");
             AddOwner(builder, "NativeMappedFile");
@@ -874,12 +817,6 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
             ITypeSymbol unwrapped = UnwrapNullable(type);
             return unwrapped is INamedTypeSymbol named && _confinedOwners.Contains(named.OriginalDefinition);
         }
-
-        internal bool IsNativeBuilder(ITypeSymbol? type) =>
-            type is not null
-            && _nativeBuilder is not null
-            && UnwrapNullable(type) is INamedTypeSymbol named
-            && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, _nativeBuilder);
 
         internal bool IsConfinedHolder(ITypeSymbol? type) => IsConfinedHolderCore(type, visiting: null);
 

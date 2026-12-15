@@ -39,25 +39,6 @@ public sealed class AnalyzerMessageTests
     }
 
     [Fact]
-    public async Task UnguardedTryShareNamesTheValue()
-    {
-        string[] messages = await MessagesAsync("NAM1050", """
-            NativeBuilder<int> builder = new(4);
-            builder.Append(42);
-            NativeTransfer<int>? source = builder.Complete();
-            using NativeShared<int> shared = NativeShared<int>.Create(ref source, new(2, 1));
-            shared.TryShare(out NativeShared<int> acquired, out _);
-            acquired.Dispose();
-            """).ConfigureAwait(true);
-        Assert.NotEmpty(messages);
-        Assert.All(messages, message =>
-        {
-            Assert.Contains("'acquired'", message, StringComparison.Ordinal);
-            Assert.DoesNotContain("{", message, StringComparison.Ordinal);
-        });
-    }
-
-    [Fact]
     public async Task RegionLeaseReturnNamesTheExpressionAndTheReturnValue()
     {
         string[] messages = await MessagesAsync("NAM1012", "",
@@ -127,38 +108,12 @@ public sealed class AnalyzerMessageTests
     }
 
     [Theory]
-    [InlineData("NAM1027", "NativeTransfer<int>", "ref NativeTransfer<int> value")]
-    [InlineData("NAM1033", "NativeBuilder<int>", "NativeBuilder<int> value")]
+    [InlineData("NAM1027", "NativeLayoutOwner", "ref NativeLayoutOwner value")]
     [InlineData("NAM1040", "NativeWorkspace<int>", "NativeWorkspace<int> value")]
     public async Task ParameterRulesApplyInLocalFunctions(string id, string type, string parameter)
     {
         Assert.NotEmpty(type);
         string[] messages = await MessagesAsync(id, $"static void Helper({parameter}) {{ }}").ConfigureAwait(true);
         Assert.NotEmpty(messages);
-    }
-
-    [Fact]
-    public async Task PrimitiveWriteStateCanBeReadInTheCallback()
-    {
-        string source = """
-            using Supprocom.NativeAllocationManagement;
-            public static class Sample
-            {
-                public static void Run()
-                {
-                    using NativeBuilder<int> owner = new(preLease: 4);
-                    int value = 7;
-                    owner.Write(1, in value, static (scoped NativeBuilderWriter<int> writer, scoped in int state) =>
-                    {
-                        writer.AsSpan()[0] = state;
-                        writer.Commit(1);
-                    });
-                    NativeTransfer<int> transfer = owner.Complete();
-                    transfer.Dispose();
-                }
-            }
-            """;
-        var diagnostics = await AnalyzerContractTests.AnalyzeAsync(source).ConfigureAwait(true);
-        Assert.Empty(AnalyzerContractTests.NativeDiagnostics(diagnostics));
     }
 }

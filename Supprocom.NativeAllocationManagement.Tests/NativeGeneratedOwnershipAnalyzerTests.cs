@@ -6,12 +6,9 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 public sealed class NativeGeneratedOwnershipAnalyzerTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData("NativeTransfer<int>")]
     [InlineData("NativeMemoryReservation<int>")]
     [InlineData("NativeLayoutOwner")]
     [InlineData("NativeLayoutReservation")]
-    [InlineData("NativeShared<int>")]
-    [InlineData("NativeWeak<int>")]
     public async Task GeneratedParameterProgramsPreserveEveryOwnershipObligation(string type)
     {
         ArgumentNullException.ThrowIfNull(type);
@@ -38,12 +35,9 @@ public sealed class NativeGeneratedOwnershipAnalyzerTests(ITestOutputHelper outp
     }
 
     [Theory]
-    [InlineData("NativeTransfer<int>")]
     [InlineData("NativeMemoryReservation<int>")]
     [InlineData("NativeLayoutOwner")]
     [InlineData("NativeLayoutReservation")]
-    [InlineData("NativeShared<int>")]
-    [InlineData("NativeWeak<int>")]
     public async Task IdentityRequiresARealControlButNotLivePayloadAuthority(string type)
     {
         ArgumentNullException.ThrowIfNull(type);

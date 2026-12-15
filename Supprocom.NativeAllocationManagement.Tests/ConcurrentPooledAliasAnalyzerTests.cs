@@ -412,7 +412,6 @@ public sealed class ConcurrentPooledAliasAnalyzerTests
         CompilationWithAnalyzers analyzed = compilation.WithAnalyzers(
             ImmutableArray.Create<DiagnosticAnalyzer>(
                 new NativeAllocationAnalyzer(),
-                new NativeBuilderWriteAnalyzer(),
                 new NativeSpanLifetimeAnalyzer()));
         return await analyzed.GetAllDiagnosticsAsync().ConfigureAwait(true);
     }

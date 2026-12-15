@@ -86,10 +86,10 @@ public sealed class NativeAdmissionFullCostMeasurementTests
         Assert.Equal(NativeMemoryReservationOutcome.Activated, permission.Outcome);
         Assert.False(permission.HasReservationReturnObligation);
         Assert.Equal(0, permission.OwnedBackingBytes);
-        NativeTransferStatistics owner = Assert.IsType<NativeTransferStatistics>(report.MovedOwner);
-        Assert.Equal(1, owner.MoveCount);
-        Assert.Equal(0, owner.OwnedBackingBytes);
-        Assert.False(owner.HasReturnObligation);
+        NativeLayoutStatistics owner = Assert.IsType<NativeLayoutStatistics>(report.MovedOwner);
+        Assert.Equal(2, owner.Reservation.AuthorityVersion);
+        Assert.Equal(0, owner.Reservation.OwnedBackingBytes);
+        Assert.False(owner.Reservation.HasReservationReturnObligation);
         Assert.Null(report.Managed);
         Assert.Null(report.ManagedBeforeCleanup);
     }

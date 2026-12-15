@@ -15,7 +15,6 @@ public sealed class NativeGeneratedOwnershipModelTests(ITestOutputHelper output)
         try
         {
             NativeGeneratedScenarios.RunAdmission(seed, 2048, trace.Add);
-            NativeGeneratedScenarios.RunSharing(seed, 512, trace.Add);
             NativeGeneratedScenarios.RunPreparedPool(seed, 512, trace.Add);
             NativeGeneratedScenarios.RunPreparedArena(seed, 512, trace.Add);
             NativeGeneratedScenarios.RunLayouts(seed, 64, trace.Add);
@@ -28,12 +27,11 @@ public sealed class NativeGeneratedOwnershipModelTests(ITestOutputHelper output)
     [Theory]
     [InlineData(17)]
     [InlineData(379)]
-    public async Task SeededSchedulesRespectLegalWeakAndEnteredBorrowLinearization(int seed)
+    public async Task SeededSchedulesRespectEnteredBorrowLinearization(int seed)
     {
         List<string> trace = [];
         try
         {
-            await NativeGeneratedScenarios.RunSharingSchedulesAsync(seed, 64, trace.Add);
             await NativeGeneratedScenarios.RunBorrowReturnSchedulesAsync(seed, 32, trace.Add);
         }
         finally { SaveTrace(seed, "schedules", trace); }
@@ -51,22 +49,25 @@ public sealed class NativeGeneratedOwnershipModelTests(ITestOutputHelper output)
             for (int step = 0; step < 64; step++)
             {
                 int length = random.Next(1, 17);
+                NativeLayoutBuilder shape = new(1);
+                NativeLayoutField<byte> field = shape.Add<byte>(length * 4);
+                NativeLayout layout = shape.Build();
                 NativeMemoryBudget budget = new(length * 4L);
-                Assert.True(budget.TryReserve<int>(length, out NativeMemoryReservation<int>? permission, out _));
+                Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
                 NativeMemoryTestHooks.FailNextAllocation();
                 Assert.Throws<NativeAllocationFailedException>(() => permission.Value.PrepareBacking());
                 Assert.Equal(length * 4L, budget.CaptureStatistics().ReservedBytes);
                 Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-                NativeMemoryReservation<int> witness = permission.Value;
-                Assert.Throws<AggregateException>(() => NativeMemoryReservation<int>.Activate(ref permission, static _ =>
+                NativeLayoutReservation witness = permission.Value;
+                Assert.Throws<AggregateException>(() => NativeLayoutReservation.Activate(ref permission, field, static (_, _) =>
                 {
                     NativeMemoryTestHooks.FailAtManagedPublicationBoundary(4);
                     throw new InvalidOperationException("generated producer failure");
                 }));
                 Assert.Null(permission);
                 Assert.Equal(length * 4L, budget.CaptureStatistics().CommittedBytes);
-                Assert.False(witness.CaptureSnapshot().BindingIsActive);
-                Assert.True(witness.CaptureSnapshot().HasReservationReturnObligation);
+                Assert.False(witness.CaptureSnapshot().Reservation.BindingIsActive);
+                Assert.True(witness.CaptureSnapshot().Reservation.HasReservationReturnObligation);
                 Assert.Equal(1, budget.CaptureAdmissionStatistics().OutstandingReservationCount);
                 Assert.True(witness.TryCompletePayloadReturn());
                 Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
@@ -96,18 +97,15 @@ public sealed class NativeGeneratedOwnershipModelTests(ITestOutputHelper output)
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference CreateAndReleaseControl(int value)
     {
-        NativeMemoryBudget budget = new(4096);
-        Assert.True(budget.TryReserve<int>(1024, out NativeMemoryReservation<int>? permission, out _));
-        NativeTransfer<int>? unique = NativeMemoryReservation<int>.Activate(ref permission, writer => writer.Fill(value));
-        WeakReference control = new(unique.Value.ControlForTest()!);
-        NativeShared<int> owner = NativeShared<int>.Create(ref unique, new(4, 2));
-        Assert.True(owner.TryDowngrade(out NativeWeak<int> weak, out _));
-        owner.Dispose();
-        Assert.True(weak.IsExpired);
+        NativeLayoutBuilder shape = new(1);
+        NativeLayoutField<int> field = shape.Add<int>(1024);
+        NativeLayout layout = shape.Build();
+        NativeMemoryBudget budget = new(layout.BackingBytes);
+        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
+        NativeLayoutOwner unique = NativeLayoutReservation.Activate(ref permission, (field, value), static (writer, state) => writer.Region(state.field).Fill(state.value));
+        WeakReference control = new(unique.ControlForTest()!);
+        unique.Dispose();
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.False(weak.TryUpgrade(out _, out _));
-        weak.Dispose();
-        Assert.Equal(0, weak.CaptureSnapshot().ManagedBankBytes);
         return control;
     }
 
