@@ -76,6 +76,83 @@ public sealed class NativePoolSharedTests
         Assert.Contains(expected, await NativeIdsAsync(body), StringComparer.Ordinal);
     }
 
+    [Theory]
+    [InlineData("_ = System.Threading.Channels.Channel.CreateUnbounded<Pooled<byte>>();", "CS9244")]
+    [InlineData("using Pooled<byte> lease = NativePool<byte>.Shared.Rent(64, 0); _ = System.Threading.Tasks.Task.Run(() => lease.Dispose());", "CS8175")]
+    [InlineData("NativePool<byte> pool = NativePool<byte>.Shared; _ = System.Threading.Tasks.Task.Run(() => { using Pooled<byte> l = pool.Rent(64, 0); });", "NAM1059")]
+    public async Task SharedPoolAndLeaseCannotCrossThreadsAtCompileTime(string body, string expected)
+    {
+        Assert.Contains(expected, await AllErrorsAsync(body), StringComparer.Ordinal);
+    }
+
+    [Fact]
+    public async Task SharedPoolLeaseCannotBeReturnedToAnotherThreadPoolAndDisposesOnOwnerThreadExit()
+    {
+        const int standaloneLength = 131_072;
+        NativePool<byte>? sharedA = null;
+        nint leasedPtr = 0;
+        uint leasedGen = 0;
+        using ManualResetEventSlim rented = new(false);
+        using ManualResetEventSlim inspected = new(false);
+
+        Thread ownerThread = new(() =>
+        {
+            sharedA = NativePool<byte>.Shared;
+            using Pooled<byte> lease = sharedA.Rent(standaloneLength, 0x2A);
+            leasedPtr = lease._pointer;
+            leasedGen = lease._gen;
+            rented.Set();
+            inspected.Wait();
+        });
+        ownerThread.Start();
+        rented.Wait();
+
+        Assert.NotNull(sharedA);
+        try
+        {
+            await Task.Run(() =>
+            {
+                NativePool<byte> sharedB = NativePool<byte>.Shared;
+                Assert.NotSame(sharedA, sharedB);
+                Assert.NotEqual(sharedA!.Id, sharedB.Id);
+                Assert.Throws<NativeAllocationReturnedException>(() => sharedB.Return(leasedPtr, leasedGen, standaloneLength));
+                Assert.Throws<NativeAllocationStateException>(() => sharedA.GetStatistics());
+                Assert.Throws<NativeAllocationStateException>(() => sharedA.TrimRetainedMemory());
+                sharedB.Dispose();
+            }).ConfigureAwait(true);
+        }
+        finally
+        {
+            inspected.Set();
+            ownerThread.Join();
+        }
+
+        NativeEndedThreads.ReleaseEndedForTest();
+        Assert.Throws<NativeAllocationDisposedException>(() => sharedA!.Rent(64, 0));
+        Assert.Throws<NativeAllocationDisposedException>(() => sharedA!.Return(leasedPtr, leasedGen, standaloneLength));
+    }
+
+    private static async Task<string[]> AllErrorsAsync(string body)
+    {
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
+            $$"""
+            using System;
+            using Supprocom.NativeAllocationManagement;
+            public static class Sample
+            {
+                public static void Run()
+                {
+                    {{body}}
+                }
+            }
+            """,
+            treatWarningsAsErrors: true).ConfigureAwait(false);
+        return diagnostics
+            .Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+            .Select(static diagnostic => diagnostic.Id)
+            .ToArray();
+    }
+
     private static async Task<string[]> NativeIdsAsync(string body)
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
@@ -89,7 +166,8 @@ public sealed class NativePoolSharedTests
                     {{body}}
                 }
             }
-            """).ConfigureAwait(false);
+            """,
+            treatWarningsAsErrors: true).ConfigureAwait(false);
         Assert.DoesNotContain(diagnostics, static diagnostic => diagnostic.Id.StartsWith("CS", StringComparison.Ordinal) && diagnostic.Severity == DiagnosticSeverity.Error);
         return AnalyzerContractTests.NativeDiagnostics(diagnostics);
     }

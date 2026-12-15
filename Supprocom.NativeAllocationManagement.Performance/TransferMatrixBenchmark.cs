@@ -1,14 +1,18 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading.Channels;
 
 namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class TransferMatrixBenchmark
 {
+    private const int P1Capacity = 64;
     private static long s_sink;
     private static volatile int s_padSeed = 23;
 
@@ -29,6 +33,28 @@ internal static class TransferMatrixBenchmark
         NewArray = 2,
     }
 
+    private enum P1Arm
+    {
+        Nam = 0,
+        BcArrayPool = 1,
+        BcNewArray = 2,
+        CqArrayPool = 3,
+        CqNewArray = 4,
+        BlkArrayPool = 5,
+        BlkNewArray = 6,
+    }
+
+    private static readonly string[] P1ArmNames =
+    [
+        "NamChannel",
+        "BC+ArrayPool",
+        "BC+NewArray",
+        "CQSpin+ArrayPool",
+        "CQSpin+NewArray",
+        "BlkCol+ArrayPool",
+        "BlkCol+NewArray",
+    ];
+
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct SampleMetric(
         double WallNs,
@@ -40,7 +66,7 @@ internal static class TransferMatrixBenchmark
         long SteadyNativeBytes,
         long MaxRssKiB);
 
-    internal static Task<int> RunCommandAsync(string[] args)
+    internal static async Task<int> RunCommandAsync(string[] args)
     {
         args = args[1..];
         if (args.Length > 0 && args[0] is "--profile")
@@ -57,7 +83,7 @@ internal static class TransferMatrixBenchmark
             }
             _ = Dispatch(pat, impl, 0, size, touched, Math.Max(64, ops / 8), threads);
             _ = Dispatch(pat, impl, 0, size, touched, ops, threads);
-            return Task.FromResult(s_sink == long.MinValue ? 1 : 0);
+            return s_sink == long.MinValue ? 1 : 0;
         }
 
         string? filterPattern = ReadOpt(args, "--pattern");
@@ -65,26 +91,65 @@ internal static class TransferMatrixBenchmark
         int? filterSize = ReadOpt(args, "--size") is string sz ? int.Parse(sz, CultureInfo.InvariantCulture) : null;
         int? filterTouch = ReadOpt(args, "--touch") is string tc ? int.Parse(tc, CultureInfo.InvariantCulture) : null;
         int samples = ReadOpt(args, "--samples") is string sm ? int.Parse(sm, CultureInfo.InvariantCulture) : 12;
+        bool reverse = ReadOpt(args, "--reverse") is "1" or "true";
 
-        PreJit(filterPattern);
+        await PreJitAsync(filterPattern).ConfigureAwait(false);
 
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"# Multithreading Matrix Gate UTC={DateTimeOffset.UtcNow:O} Samples={samples} Processors={Environment.ProcessorCount} Load=\"{ReadLoadAvg()}\""));
+            $"# Multithreading Matrix Gate UTC={DateTimeOffset.UtcNow:O} Samples={samples} Reverse={reverse} Processors={Environment.ProcessorCount} Load=\"{ReadLoadAvg()}\""));
 
         int[] sizes = [64, 4096, 65536, 131072, 1048576, 2097152];
+        bool[] touches = [false, true];
+        if (reverse)
+        {
+            Array.Reverse(sizes);
+            Array.Reverse(touches);
+        }
+
         int totalCells = 0;
         int passedCells = 0;
 
+        if (filterPattern is null || string.Equals(filterPattern, "P1", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (bool touched in touches)
+            {
+                if (filterTouch is not null && (filterTouch.Value != 0) != touched)
+                {
+                    continue;
+                }
+
+                foreach (int size in sizes)
+                {
+                    if (filterSize is not null && filterSize.Value != size)
+                    {
+                        continue;
+                    }
+
+                    totalCells++;
+                    if (await RunP1CellAsync(size, touched, samples).ConfigureAwait(false))
+                    {
+                        passedCells++;
+                    }
+                }
+            }
+        }
+
         if (filterPattern is null || string.Equals(filterPattern, "P6", StringComparison.OrdinalIgnoreCase))
         {
-            foreach (int threads in new[] { 1, 2, 4 })
+            int[] threadCounts = [1, 2, 4];
+            if (reverse)
+            {
+                Array.Reverse(threadCounts);
+            }
+
+            foreach (int threads in threadCounts)
             {
                 if (filterThreads is not null && filterThreads.Value != threads)
                 {
                     continue;
                 }
 
-                foreach (bool touched in new[] { false, true })
+                foreach (bool touched in touches)
                 {
                     if (filterTouch is not null && (filterTouch.Value != 0) != touched)
                     {
@@ -110,7 +175,7 @@ internal static class TransferMatrixBenchmark
 
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"SUMMARY|Passed={passedCells}/{totalCells}|EndLoad=\"{ReadLoadAvg()}\"|Sink={s_sink}"));
-        return Task.FromResult(passedCells == totalCells ? 0 : 2);
+        return passedCells == totalCells ? 0 : 2;
     }
 
     private static void BlockingFullGc()
@@ -120,35 +185,78 @@ internal static class TransferMatrixBenchmark
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
     }
 
-    private static void PreJit(string? filterPattern)
+    private static async Task PreJitAsync(string? filterPattern)
     {
-        if (filterPattern is not null && !string.Equals(filterPattern, "P6", StringComparison.OrdinalIgnoreCase))
+        bool runP1 = filterPattern is null || string.Equals(filterPattern, "P1", StringComparison.OrdinalIgnoreCase);
+        bool runP6 = filterPattern is null || string.Equals(filterPattern, "P6", StringComparison.OrdinalIgnoreCase);
+
+        if (runP1)
         {
-            return;
+            using P1CellPipelines warmSmall = new();
+            using P1CellPipelines warmLarge = new();
+            WarmArrayPoolSlots(64);
+            WarmArrayPoolSlots(65536);
+            for (int pass = 0; pass < 2; pass++)
+            {
+                for (int layout = 0; layout < 4; layout++)
+                {
+                    for (int i = 0; i < 16; i++)
+                    {
+                        bool touched = (i & 1) != 0;
+                        for (int a = 0; a < 7; a++)
+                        {
+                            _ = await DispatchP1Async(warmSmall, (P1Arm)a, layout, 64, touched, 128).ConfigureAwait(false);
+                            _ = await DispatchP1Async(warmLarge, (P1Arm)a, layout, 65536, touched, 16).ConfigureAwait(false);
+                        }
+                    }
+                }
+
+                await Task.Delay(30).ConfigureAwait(false);
+            }
         }
 
-        for (int pass = 0; pass < 2; pass++)
+        if (runP6)
         {
-            for (int layout = 0; layout < 4; layout++)
+            for (int pass = 0; pass < 2; pass++)
             {
-                for (int i = 0; i < 64; i++)
+                for (int layout = 0; layout < 4; layout++)
                 {
-                    bool touched = (i & 1) != 0;
-                    _ = Dispatch("P6", Impl.Nam, layout, 64, touched, 256, 1);
-                    _ = Dispatch("P6", Impl.ArrayPool, layout, 64, touched, 256, 1);
-                    _ = Dispatch("P6", Impl.NewArray, layout, 64, touched, 256, 1);
-                    _ = Dispatch("P6", Impl.Nam, layout, 65536, touched, 16, 1);
-                    _ = Dispatch("P6", Impl.ArrayPool, layout, 65536, touched, 16, 1);
-                    _ = Dispatch("P6", Impl.Nam, layout, 64, touched, 256, 2);
-                    _ = Dispatch("P6", Impl.ArrayPool, layout, 64, touched, 256, 2);
-                    _ = Dispatch("P6", Impl.NewArray, layout, 64, touched, 256, 2);
+                    for (int i = 0; i < 64; i++)
+                    {
+                        bool touched = (i & 1) != 0;
+                        _ = Dispatch("P6", Impl.Nam, layout, 64, touched, 256, 1);
+                        _ = Dispatch("P6", Impl.ArrayPool, layout, 64, touched, 256, 1);
+                        _ = Dispatch("P6", Impl.NewArray, layout, 64, touched, 256, 1);
+                        _ = Dispatch("P6", Impl.Nam, layout, 65536, touched, 16, 1);
+                        _ = Dispatch("P6", Impl.ArrayPool, layout, 65536, touched, 16, 1);
+                        _ = Dispatch("P6", Impl.Nam, layout, 64, touched, 256, 2);
+                        _ = Dispatch("P6", Impl.ArrayPool, layout, 64, touched, 256, 2);
+                        _ = Dispatch("P6", Impl.NewArray, layout, 64, touched, 256, 2);
+                    }
                 }
-            }
 
-            Thread.Sleep(50);
+                await Task.Delay(50).ConfigureAwait(false);
+            }
         }
 
         BlockingFullGc();
+    }
+
+    private static void WarmArrayPoolSlots(int size)
+    {
+        int count = size >= 512 * 1024 ? 8 : P1Capacity;
+        byte[][] held = new byte[count][];
+        foreach (ref byte[] slot in held.AsSpan())
+        {
+            byte[] arr = ArrayPool<byte>.Shared.Rent(size);
+            arr.AsSpan(0, size).Clear();
+            slot = arr;
+        }
+
+        foreach (byte[] arr in held)
+        {
+            ArrayPool<byte>.Shared.Return(arr);
+        }
     }
 
     private static readonly Impl[][] Permutations =
@@ -165,17 +273,20 @@ internal static class TransferMatrixBenchmark
     {
         if (!touched)
         {
-            return size <= 4096 ? 200_000 : 100_000;
+            return size <= 4096 ? 120_000 : 60_000;
         }
 
         return size switch
         {
-            <= 64 => 500_000,
+            <= 64 => 200_000,
             <= 4096 => 40_000,
             <= 131072 => 4_000,
             _ => 256,
         };
     }
+
+    private static int BlkOpsForP1Cell(int size, bool touched, int ops) =>
+        !touched || size <= 4096 ? Math.Min(ops, 40_000) : ops;
 
     private static int NewArrayOpsForCell(int size, int ops) =>
         Math.Min(
@@ -186,6 +297,909 @@ internal static class TransferMatrixBenchmark
                 <= 131072 => 512,
                 _ => 64,
             });
+
+    private static async Task<bool> RunP1CellAsync(int size, bool touched, int samples)
+    {
+        int ops = OpsForCell(size, touched);
+        int warmOps = Math.Max(64, ops / 4);
+
+        WarmArrayPoolSlots(size);
+        using P1CellPipelines pipes = new();
+
+        double warmPrev = 0;
+        double warmLast = 0;
+        for (int w = 0; w < 6; w++)
+        {
+            int layout = w & 3;
+            int naWarm = NewArrayOpsForCell(size, warmOps);
+            int blkWarm = BlkOpsForP1Cell(size, touched, warmOps);
+            SampleMetric mNam = await MeasureP1OnceAsync(pipes, P1Arm.Nam, layout, size, touched, warmOps).ConfigureAwait(false);
+            _ = await MeasureP1OnceAsync(pipes, P1Arm.BcArrayPool, layout, size, touched, warmOps).ConfigureAwait(false);
+            _ = await MeasureP1OnceAsync(pipes, P1Arm.CqArrayPool, layout, size, touched, warmOps).ConfigureAwait(false);
+            _ = await MeasureP1OnceAsync(pipes, P1Arm.BlkArrayPool, layout, size, touched, blkWarm).ConfigureAwait(false);
+            _ = await MeasureP1OnceAsync(pipes, P1Arm.BcNewArray, layout, size, touched, naWarm).ConfigureAwait(false);
+            _ = await MeasureP1OnceAsync(pipes, P1Arm.CqNewArray, layout, size, touched, naWarm).ConfigureAwait(false);
+            _ = await MeasureP1OnceAsync(pipes, P1Arm.BlkNewArray, layout, size, touched, Math.Min(naWarm, blkWarm)).ConfigureAwait(false);
+            if (size >= 65536)
+            {
+                BlockingFullGc();
+            }
+
+            warmPrev = warmLast;
+            warmLast = mNam.WallNs;
+        }
+
+        BlockingFullGc();
+
+        string loadStart = ReadLoadAvg();
+        const int ArmCount = 7;
+        SampleMetric[][] armSamples = new SampleMetric[ArmCount][];
+        foreach (ref SampleMetric[] row in armSamples.AsSpan())
+        {
+            row = new SampleMetric[samples];
+        }
+
+        for (int s = 0; s < samples; s++)
+        {
+            int layout = s & 3;
+            for (int step = 0; step < ArmCount; step++)
+            {
+                int armIdx = (s & 1) == 0
+                    ? (s + step) % ArmCount
+                    : (s + ArmCount - 1 - step) % ArmCount;
+                P1Arm arm = (P1Arm)armIdx;
+
+                bool isNewArray = arm is P1Arm.BcNewArray or P1Arm.CqNewArray or P1Arm.BlkNewArray;
+                bool isBlk = arm is P1Arm.BlkArrayPool or P1Arm.BlkNewArray;
+                if (size >= 65536 && !isNewArray)
+                {
+                    _ = await DispatchP1Async(pipes, arm, layout, size, touched, Math.Min(ops, 8)).ConfigureAwait(false);
+                }
+
+                int armOps = isNewArray ? NewArrayOpsForCell(size, ops) : ops;
+                if (isBlk)
+                {
+                    armOps = BlkOpsForP1Cell(size, touched, armOps);
+                }
+
+                SampleMetric m = await MeasureP1OnceAsync(pipes, arm, layout, size, touched, armOps).ConfigureAwait(false);
+                armSamples[armIdx][s] = m;
+
+                if (isNewArray && size >= 65536)
+                {
+                    BlockingFullGc();
+                }
+            }
+        }
+
+        string loadEnd = ReadLoadAvg();
+
+        double[][] armWalls = new double[ArmCount][];
+        double[][] armCpus = new double[ArmCount][];
+        double[] medWalls = new double[ArmCount];
+        double[] medCpus = new double[ArmCount];
+        for (int a = 0; a < ArmCount; a++)
+        {
+            armWalls[a] = [.. armSamples[a].Select(static x => x.WallNs)];
+            armCpus[a] = [.. armSamples[a].Select(static x => x.CpuNs)];
+            medWalls[a] = Median(armWalls[a]);
+            medCpus[a] = Median(armCpus[a]);
+        }
+
+        int bestWallArm = 1;
+        int bestCpuArm = 1;
+        for (int a = 2; a < ArmCount; a++)
+        {
+            if (medWalls[a] < medWalls[bestWallArm])
+            {
+                bestWallArm = a;
+            }
+
+            if (medCpus[a] < medCpus[bestCpuArm])
+            {
+                bestCpuArm = a;
+            }
+        }
+
+        double[] wallPairRatios = new double[samples];
+        double[] cpuPairRatios = new double[samples];
+        for (int s = 0; s < samples; s++)
+        {
+            double bestWall = double.MaxValue;
+            double bestCpu = double.MaxValue;
+            foreach (ref readonly SampleMetric[] baselineSamples in armSamples.AsSpan(1))
+            {
+                if (baselineSamples[s].WallNs < bestWall)
+                {
+                    bestWall = baselineSamples[s].WallNs;
+                }
+
+                if (baselineSamples[s].CpuNs < bestCpu)
+                {
+                    bestCpu = baselineSamples[s].CpuNs;
+                }
+            }
+
+            wallPairRatios[s] = armSamples[0][s].WallNs / Math.Max(1.0, bestWall);
+            cpuPairRatios[s] = armSamples[0][s].CpuNs / Math.Max(1.0, bestCpu);
+        }
+
+        double medWallRatio = Median(wallPairRatios);
+        double medCpuRatio = Median(cpuPairRatios);
+        bool pass = medWallRatio <= 1.000 && medCpuRatio <= 1.000;
+
+        double namMedWall = medWalls[0];
+        double namMinWall = armWalls[0].Min();
+        double namWallIqr = Iqr(armWalls[0]);
+
+        double namMedCpu = medCpus[0];
+        double namMinCpu = armCpus[0].Min();
+        double namCpuIqr = Iqr(armCpus[0]);
+
+        double medManagedB = Median([.. armSamples[0].Select(static x => x.ManagedBytes)]);
+        double medNatAlloc = Median([.. armSamples[0].Select(static x => x.NativeAllocs)]);
+        long steadyNatB = armSamples[0][^1].SteadyNativeBytes;
+        long maxRssKiB = armSamples[0].Max(static x => x.MaxRssKiB);
+        BlockingFullGc();
+        long heapB = GC.GetTotalMemory(forceFullCollection: false);
+
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"CELL|Pat=P1|T=2|Size={size}|Touch={(touched ? 1 : 0)}|Pass={pass}"
+            + $"|WallRatio={medWallRatio:F4}|CpuRatio={medCpuRatio:F4}"
+            + $"|NamWall={namMedWall:F1}(min={namMinWall:F1},iqr={namWallIqr:F1})"
+            + $"|BcApWall={medWalls[1]:F1}|BcNaWall={medWalls[2]:F1}|CqApWall={medWalls[3]:F1}|CqNaWall={medWalls[4]:F1}|BlkApWall={medWalls[5]:F1}|BlkNaWall={medWalls[6]:F1}(best={P1ArmNames[bestWallArm]})"
+            + $"|NamCpu={namMedCpu:F1}(min={namMinCpu:F1},iqr={namCpuIqr:F1})"
+            + $"|BcApCpu={medCpus[1]:F1}|BcNaCpu={medCpus[2]:F1}|CqApCpu={medCpus[3]:F1}|CqNaCpu={medCpus[4]:F1}|BlkApCpu={medCpus[5]:F1}|BlkNaCpu={medCpus[6]:F1}(best={P1ArmNames[bestCpuArm]})"
+            + $"|Warm={warmPrev:F1}->{warmLast:F1}|ManagedB={medManagedB:F2}|NatAlloc={medNatAlloc:F4}|SteadyNatB={steadyNatB}|HeapB={heapB}|PeakRssKiB={maxRssKiB}|Load=\"{loadStart}->{loadEnd}\""));
+
+        return pass;
+    }
+
+    private static async Task<SampleMetric> MeasureP1OnceAsync(
+        P1CellPipelines pipes,
+        P1Arm arm,
+        int layout,
+        int size,
+        bool touched,
+        int ops)
+    {
+        NativeMemoryStatistics snap0 = NativeMemoryDiagnostics.Snapshot();
+        Environment.ProcessCpuUsage cpu0 = Environment.CpuUsage;
+        long gc0 = GC.GetTotalAllocatedBytes(precise: true);
+        long t0 = Stopwatch.GetTimestamp();
+
+        long totalOps = await DispatchP1Async(pipes, arm, layout, size, touched, ops).ConfigureAwait(false);
+
+        double wallNs = Stopwatch.GetElapsedTime(t0).TotalNanoseconds / totalOps;
+        long gc1 = GC.GetTotalAllocatedBytes(precise: true);
+        Environment.ProcessCpuUsage cpu1 = Environment.CpuUsage;
+        NativeMemoryStatistics snap1 = NativeMemoryDiagnostics.Snapshot();
+
+        double userNs = (cpu1.UserTime - cpu0.UserTime).TotalNanoseconds / totalOps;
+        double sysNs = (cpu1.PrivilegedTime - cpu0.PrivilegedTime).TotalNanoseconds / totalOps;
+        double managedB = Math.Max(0, gc1 - gc0) / (double)totalOps;
+        double natAllocs = (snap1.AllocationCount - snap0.AllocationCount) / (double)totalOps;
+
+        return new SampleMetric(
+            WallNs: wallNs,
+            CpuNs: userNs + sysNs,
+            UserNs: userNs,
+            SysNs: sysNs,
+            ManagedBytes: managedB,
+            NativeAllocs: natAllocs,
+            SteadyNativeBytes: snap1.OutstandingNativeBytes,
+            MaxRssKiB: PeakWorkingSetKiB());
+    }
+
+    private static async Task<long> DispatchP1Async(P1CellPipelines pipes, P1Arm arm, int layout, int size, bool touched, int ops)
+    {
+        int pad = layout switch
+        {
+            0 => L0.Pad(s_padSeed),
+            1 => L1.Pad(s_padSeed),
+            2 => L2.Pad(s_padSeed),
+            _ => L3.Pad(s_padSeed),
+        };
+        Interlocked.Add(ref s_sink, pad);
+
+        if (arm is P1Arm.BcArrayPool or P1Arm.BcNewArray)
+        {
+            bool useArrayPool = arm == P1Arm.BcArrayPool;
+            switch (layout)
+            {
+                case 0: await RunP1BoundedChannelAsync<L0>(pipes.BoundedChannel, useArrayPool, size, touched, ops).ConfigureAwait(false); break;
+                case 1: await RunP1BoundedChannelAsync<L1>(pipes.BoundedChannel, useArrayPool, size, touched, ops).ConfigureAwait(false); break;
+                case 2: await RunP1BoundedChannelAsync<L2>(pipes.BoundedChannel, useArrayPool, size, touched, ops).ConfigureAwait(false); break;
+                default: await RunP1BoundedChannelAsync<L3>(pipes.BoundedChannel, useArrayPool, size, touched, ops).ConfigureAwait(false); break;
+            }
+        }
+        else
+        {
+            GetP1Rig().Run(pipes, arm, layout, size, touched, ops);
+        }
+
+        return ops;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Task RunP1BoundedChannelAsync<TPad>(
+        Channel<byte[]> channel,
+        bool useArrayPool,
+        int size,
+        bool touched,
+        int ops)
+        where TPad : struct, ILayoutPad
+    {
+        ChannelWriter<byte[]> writer = channel.Writer;
+        ChannelReader<byte[]> reader = channel.Reader;
+        int p = TPad.Pad(size);
+
+        Task prod = Task.Run(async () =>
+        {
+            long pSum = 0;
+            if (useArrayPool)
+            {
+                if (touched)
+                {
+                    for (int i = 0; i < ops; i++)
+                    {
+                        byte[] buf = ArrayPool<byte>.Shared.Rent(size);
+                        buf.AsSpan(0, size).Fill((byte)((i + p) & 0x7F));
+                        if (!writer.TryWrite(buf))
+                        {
+                            await writer.WriteAsync(buf).ConfigureAwait(false);
+                        }
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < ops; i++)
+                    {
+                        byte[] buf = ArrayPool<byte>.Shared.Rent(size);
+                        pSum += buf.Length;
+                        if (!writer.TryWrite(buf))
+                        {
+                            await writer.WriteAsync(buf).ConfigureAwait(false);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                if (touched)
+                {
+                    for (int i = 0; i < ops; i++)
+                    {
+                        byte[] buf = new byte[size];
+                        buf.AsSpan().Fill((byte)((i + p) & 0x7F));
+                        if (!writer.TryWrite(buf))
+                        {
+                            await writer.WriteAsync(buf).ConfigureAwait(false);
+                        }
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < ops; i++)
+                    {
+                        byte[] buf = new byte[size];
+                        pSum += buf.Length;
+                        if (!writer.TryWrite(buf))
+                        {
+                            await writer.WriteAsync(buf).ConfigureAwait(false);
+                        }
+                    }
+                }
+            }
+
+            Interlocked.Add(ref s_sink, pSum);
+        });
+
+        Task cons = Task.Run(async () =>
+        {
+            long cSum = p;
+            int received = 0;
+            if (useArrayPool)
+            {
+                if (touched)
+                {
+                    while (received < ops)
+                    {
+                        while (received < ops && reader.TryRead(out byte[]? buf))
+                        {
+                            cSum += ChecksumAllBytes(buf.AsSpan(0, size));
+                            ArrayPool<byte>.Shared.Return(buf);
+                            received++;
+                        }
+
+                        if (received < ops)
+                        {
+                            _ = await reader.WaitToReadAsync().ConfigureAwait(false);
+                        }
+                    }
+                }
+                else
+                {
+                    while (received < ops)
+                    {
+                        while (received < ops && reader.TryRead(out byte[]? buf))
+                        {
+                            cSum += size;
+                            ArrayPool<byte>.Shared.Return(buf);
+                            received++;
+                        }
+
+                        if (received < ops)
+                        {
+                            _ = await reader.WaitToReadAsync().ConfigureAwait(false);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                if (touched)
+                {
+                    while (received < ops)
+                    {
+                        while (received < ops && reader.TryRead(out byte[]? buf))
+                        {
+                            cSum += ChecksumAllBytes(buf.AsSpan(0, size));
+                            received++;
+                        }
+
+                        if (received < ops)
+                        {
+                            _ = await reader.WaitToReadAsync().ConfigureAwait(false);
+                        }
+                    }
+                }
+                else
+                {
+                    while (received < ops)
+                    {
+                        while (received < ops && reader.TryRead(out byte[]? buf))
+                        {
+                            cSum += buf.Length;
+                            received++;
+                        }
+
+                        if (received < ops)
+                        {
+                            _ = await reader.WaitToReadAsync().ConfigureAwait(false);
+                        }
+                    }
+                }
+            }
+
+            Interlocked.Add(ref s_sink, cSum);
+        });
+
+        return Task.WhenAll(prod, cons);
+    }
+
+    private sealed class BoundedConcQueue64 : IDisposable
+    {
+        private readonly ConcurrentQueue<byte[]> _queue = new();
+        private readonly ManualResetEventSlim _canRead = new(initialState: false, spinCount: 0);
+        private readonly ManualResetEventSlim _canWrite = new(initialState: false, spinCount: 0);
+        private int _count;
+        private int _writerWaiting;
+        private int _readerWaiting;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void Write(byte[] item)
+        {
+            if (Volatile.Read(ref _count) >= P1Capacity)
+            {
+                WaitForWriteSpace();
+            }
+
+            _queue.Enqueue(item);
+            int after = Interlocked.Increment(ref _count);
+            if (after >= 1 && Volatile.Read(ref _readerWaiting) != 0)
+            {
+                _canRead.Set();
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void WaitForWriteSpace()
+        {
+            SpinWait sw = default;
+            while (Volatile.Read(ref _count) >= P1Capacity)
+            {
+                if (sw.Count < 32)
+                {
+                    sw.SpinOnce(sleep1Threshold: -1);
+                    continue;
+                }
+
+                _canWrite.Reset();
+                Volatile.Write(ref _writerWaiting, 1);
+                Thread.MemoryBarrier();
+                if (Volatile.Read(ref _count) < P1Capacity)
+                {
+                    Volatile.Write(ref _writerWaiting, 0);
+                    return;
+                }
+
+                _canWrite.Wait();
+                Volatile.Write(ref _writerWaiting, 0);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool TryRead([NotNullWhen(true)] out byte[]? item)
+        {
+            if (_queue.TryDequeue(out item))
+            {
+                int after = Interlocked.Decrement(ref _count);
+                if (after < P1Capacity && Volatile.Read(ref _writerWaiting) != 0)
+                {
+                    _canWrite.Set();
+                }
+
+                return true;
+            }
+
+            return false;
+        }
+
+        internal void WaitToRead()
+        {
+            if (Volatile.Read(ref _count) > 0)
+            {
+                return;
+            }
+
+            SpinWait sw = default;
+            while (Volatile.Read(ref _count) == 0)
+            {
+                if (sw.Count < 32)
+                {
+                    sw.SpinOnce(sleep1Threshold: -1);
+                    continue;
+                }
+
+                _canRead.Reset();
+                Volatile.Write(ref _readerWaiting, 1);
+                Thread.MemoryBarrier();
+                if (Volatile.Read(ref _count) > 0)
+                {
+                    Volatile.Write(ref _readerWaiting, 0);
+                    return;
+                }
+
+                _canRead.Wait();
+                Volatile.Write(ref _readerWaiting, 0);
+            }
+        }
+
+        public void Dispose()
+        {
+            _canRead.Dispose();
+            _canWrite.Dispose();
+        }
+    }
+
+    private sealed class P1CellPipelines : IDisposable
+    {
+        internal readonly NativeChannel<byte> NamChannel = new(P1Capacity, NativeMemoryReturn.Free);
+        internal readonly Channel<byte[]> BoundedChannel = Channel.CreateBounded<byte[]>(
+            new BoundedChannelOptions(P1Capacity)
+            {
+                SingleWriter = true,
+                SingleReader = true,
+                FullMode = BoundedChannelFullMode.Wait,
+                AllowSynchronousContinuations = false,
+            });
+        internal readonly BoundedConcQueue64 ConcQueue = new();
+        internal readonly BlockingCollection<byte[]> BlockingCol = new(new ConcurrentQueue<byte[]>(), P1Capacity);
+
+        public void Dispose()
+        {
+            NamChannel.Dispose();
+            ConcQueue.Dispose();
+            BlockingCol.Dispose();
+        }
+    }
+
+    private sealed class P1WorkerRig : IDisposable
+    {
+        private readonly Thread _producerThread;
+        private readonly Barrier _startBarrier = new(2);
+        private readonly Barrier _endBarrier = new(2);
+        private P1CellPipelines? _pipes;
+        private P1Arm _arm;
+        private int _layout;
+        private int _size;
+        private bool _touched;
+        private int _ops;
+        private volatile bool _stop;
+
+        internal P1WorkerRig()
+        {
+            _producerThread = new Thread(ProducerLoop)
+            {
+                IsBackground = true,
+                Name = "P1Producer",
+            };
+            _producerThread.Start();
+        }
+
+        private void ProducerLoop()
+        {
+            while (true)
+            {
+                _startBarrier.SignalAndWait();
+                if (_stop)
+                {
+                    return;
+                }
+
+                DispatchP1Producer(_pipes!, _arm, _layout, _size, _touched, _ops);
+                _endBarrier.SignalAndWait();
+            }
+        }
+
+        internal void Run(P1CellPipelines pipes, P1Arm arm, int layout, int size, bool touched, int ops)
+        {
+            _pipes = pipes;
+            _arm = arm;
+            _layout = layout;
+            _size = size;
+            _touched = touched;
+            _ops = ops;
+            _startBarrier.SignalAndWait();
+            DispatchP1Consumer(pipes, arm, layout, size, touched, ops);
+            _endBarrier.SignalAndWait();
+        }
+
+        public void Dispose()
+        {
+            _stop = true;
+            _startBarrier.SignalAndWait();
+            _producerThread.Join();
+            _startBarrier.Dispose();
+            _endBarrier.Dispose();
+        }
+    }
+
+    private static P1WorkerRig? s_p1Rig;
+
+    private static P1WorkerRig GetP1Rig() => s_p1Rig ??= new P1WorkerRig();
+
+    private static void DispatchP1Producer(P1CellPipelines pipes, P1Arm arm, int layout, int size, bool touched, int ops)
+    {
+        switch (layout)
+        {
+            case 0: RunP1Producer<L0>(pipes, arm, size, touched, ops); break;
+            case 1: RunP1Producer<L1>(pipes, arm, size, touched, ops); break;
+            case 2: RunP1Producer<L2>(pipes, arm, size, touched, ops); break;
+            default: RunP1Producer<L3>(pipes, arm, size, touched, ops); break;
+        }
+    }
+
+    private static void DispatchP1Consumer(P1CellPipelines pipes, P1Arm arm, int layout, int size, bool touched, int ops)
+    {
+        switch (layout)
+        {
+            case 0: RunP1Consumer<L0>(pipes, arm, size, touched, ops); break;
+            case 1: RunP1Consumer<L1>(pipes, arm, size, touched, ops); break;
+            case 2: RunP1Consumer<L2>(pipes, arm, size, touched, ops); break;
+            default: RunP1Consumer<L3>(pipes, arm, size, touched, ops); break;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RunP1Producer<TPad>(P1CellPipelines pipes, P1Arm arm, int size, bool touched, int ops)
+        where TPad : struct, ILayoutPad
+    {
+        int p = TPad.Pad(size);
+        long sum = 0;
+        switch (arm)
+        {
+            case P1Arm.Nam:
+                {
+                    NativeChannel<byte> ch = pipes.NamChannel;
+                    if (touched)
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            NativeChannelLease<byte> lease = ch.Rent(size, (byte)((i + p) & 0x7F));
+                            ch.Write(ref lease);
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            NativeChannelLease<byte> lease = ch.RentUninitialized(size);
+                            sum += lease.Length;
+                            ch.Write(ref lease);
+                        }
+                    }
+
+                    break;
+                }
+            case P1Arm.CqArrayPool:
+                {
+                    BoundedConcQueue64 cq = pipes.ConcQueue;
+                    if (touched)
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = ArrayPool<byte>.Shared.Rent(size);
+                            buf.AsSpan(0, size).Fill((byte)((i + p) & 0x7F));
+                            cq.Write(buf);
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = ArrayPool<byte>.Shared.Rent(size);
+                            sum += buf.Length;
+                            cq.Write(buf);
+                        }
+                    }
+
+                    break;
+                }
+            case P1Arm.CqNewArray:
+                {
+                    BoundedConcQueue64 cq = pipes.ConcQueue;
+                    if (touched)
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = new byte[size];
+                            buf.AsSpan().Fill((byte)((i + p) & 0x7F));
+                            cq.Write(buf);
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = new byte[size];
+                            sum += buf.Length;
+                            cq.Write(buf);
+                        }
+                    }
+
+                    break;
+                }
+            case P1Arm.BlkArrayPool:
+                {
+                    BlockingCollection<byte[]> blk = pipes.BlockingCol;
+                    if (touched)
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = ArrayPool<byte>.Shared.Rent(size);
+                            buf.AsSpan(0, size).Fill((byte)((i + p) & 0x7F));
+                            blk.Add(buf);
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = ArrayPool<byte>.Shared.Rent(size);
+                            sum += buf.Length;
+                            blk.Add(buf);
+                        }
+                    }
+
+                    break;
+                }
+            case P1Arm.BlkNewArray:
+                {
+                    BlockingCollection<byte[]> blk = pipes.BlockingCol;
+                    if (touched)
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = new byte[size];
+                            buf.AsSpan().Fill((byte)((i + p) & 0x7F));
+                            blk.Add(buf);
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = new byte[size];
+                            sum += buf.Length;
+                            blk.Add(buf);
+                        }
+                    }
+
+                    break;
+                }
+        }
+
+        Interlocked.Add(ref s_sink, sum);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RunP1Consumer<TPad>(P1CellPipelines pipes, P1Arm arm, int size, bool touched, int ops)
+        where TPad : struct, ILayoutPad
+    {
+        long sum = TPad.Pad(size);
+        int received = 0;
+        switch (arm)
+        {
+            case P1Arm.Nam:
+                {
+                    NativeChannel<byte> ch = pipes.NamChannel;
+                    if (touched)
+                    {
+                        while (received < ops)
+                        {
+                            while (received < ops && ch.TryRead(out NativeChannelLease<byte> lease))
+                            {
+                                sum += ChecksumAllBytes(lease.AsSpan());
+                                lease.Dispose();
+                                received++;
+                            }
+
+                            if (received < ops)
+                            {
+                                _ = ch.WaitToRead();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        while (received < ops)
+                        {
+                            while (received < ops && ch.TryRead(out NativeChannelLease<byte> lease))
+                            {
+                                sum += lease.Length;
+                                lease.Dispose();
+                                received++;
+                            }
+
+                            if (received < ops)
+                            {
+                                _ = ch.WaitToRead();
+                            }
+                        }
+                    }
+
+                    break;
+                }
+            case P1Arm.CqArrayPool:
+                {
+                    BoundedConcQueue64 cq = pipes.ConcQueue;
+                    if (touched)
+                    {
+                        while (received < ops)
+                        {
+                            while (received < ops && cq.TryRead(out byte[]? buf))
+                            {
+                                sum += ChecksumAllBytes(buf.AsSpan(0, size));
+                                ArrayPool<byte>.Shared.Return(buf);
+                                received++;
+                            }
+
+                            if (received < ops)
+                            {
+                                cq.WaitToRead();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        while (received < ops)
+                        {
+                            while (received < ops && cq.TryRead(out byte[]? buf))
+                            {
+                                sum += size;
+                                ArrayPool<byte>.Shared.Return(buf);
+                                received++;
+                            }
+
+                            if (received < ops)
+                            {
+                                cq.WaitToRead();
+                            }
+                        }
+                    }
+
+                    break;
+                }
+            case P1Arm.CqNewArray:
+                {
+                    BoundedConcQueue64 cq = pipes.ConcQueue;
+                    if (touched)
+                    {
+                        while (received < ops)
+                        {
+                            while (received < ops && cq.TryRead(out byte[]? buf))
+                            {
+                                sum += ChecksumAllBytes(buf.AsSpan(0, size));
+                                received++;
+                            }
+
+                            if (received < ops)
+                            {
+                                cq.WaitToRead();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        while (received < ops)
+                        {
+                            while (received < ops && cq.TryRead(out byte[]? buf))
+                            {
+                                sum += buf.Length;
+                                received++;
+                            }
+
+                            if (received < ops)
+                            {
+                                cq.WaitToRead();
+                            }
+                        }
+                    }
+
+                    break;
+                }
+            case P1Arm.BlkArrayPool:
+                {
+                    BlockingCollection<byte[]> blk = pipes.BlockingCol;
+                    if (touched)
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = blk.Take();
+                            sum += ChecksumAllBytes(buf.AsSpan(0, size));
+                            ArrayPool<byte>.Shared.Return(buf);
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = blk.Take();
+                            sum += size;
+                            ArrayPool<byte>.Shared.Return(buf);
+                        }
+                    }
+
+                    break;
+                }
+            case P1Arm.BlkNewArray:
+                {
+                    BlockingCollection<byte[]> blk = pipes.BlockingCol;
+                    if (touched)
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = blk.Take();
+                            sum += ChecksumAllBytes(buf.AsSpan(0, size));
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = blk.Take();
+                            sum += buf.Length;
+                        }
+                    }
+
+                    break;
+                }
+        }
+
+        Interlocked.Add(ref s_sink, sum);
+    }
 
     private static bool RunCell(string pattern, int threads, int size, bool touched, int samples)
     {
@@ -288,11 +1302,8 @@ internal static class TransferMatrixBenchmark
         double medNatAlloc = Median([.. namSamples.Select(static x => x.NativeAllocs)]);
         long steadyNatB = namSamples[^1].SteadyNativeBytes;
         long maxRssKiB = namSamples.Max(static x => x.MaxRssKiB);
-        // Managed heap after a full collection: ArrayPool's kept arrays (all cells so far) sit here, as
-        // NAM's kept blocks sit in SteadyNatB; both are process totals, read at the same point.
-        long heapB = GC.GetTotalMemory(forceFullCollection: false);
         BlockingFullGc();
-        heapB = GC.GetTotalMemory(forceFullCollection: false);
+        long heapB = GC.GetTotalMemory(forceFullCollection: false);
 
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"CELL|Pat={pattern}|T={threads}|Size={size}|Touch={(touched ? 1 : 0)}|Pass={pass}"

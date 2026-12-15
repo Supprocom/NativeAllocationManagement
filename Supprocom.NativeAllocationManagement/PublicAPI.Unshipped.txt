@@ -521,3 +521,32 @@ static Supprocom.NativeAllocationManagement.NativeSharedRing.Open(string! name) 
 *REMOVED*static Supprocom.NativeAllocationManagement.NativeTransfer<T>.Create(int length, T value) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
 *REMOVED*static Supprocom.NativeAllocationManagement.NativeTransfer<T>.Create(scoped System.ReadOnlySpan<T> values) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
 *REMOVED*static Supprocom.NativeAllocationManagement.NativeTransfer<T>.CreateUninitialized(int length) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
+
+Supprocom.NativeAllocationManagement.NativeChannel<T>
+Supprocom.NativeAllocationManagement.NativeChannel<T>.Capacity.get -> int
+Supprocom.NativeAllocationManagement.NativeChannel<T>.Complete() -> void
+Supprocom.NativeAllocationManagement.NativeChannel<T>.Dispose() -> void
+Supprocom.NativeAllocationManagement.NativeChannel<T>.Id.get -> long
+Supprocom.NativeAllocationManagement.NativeChannel<T>.IsCompleted.get -> bool
+Supprocom.NativeAllocationManagement.NativeChannel<T>.NativeChannel(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, int capacity) -> void
+Supprocom.NativeAllocationManagement.NativeChannel<T>.NativeChannel(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, int capacity, bool singleWriter, bool singleReader, Supprocom.NativeAllocationManagement.NativeMemoryReturn returnMemoryOnDispose) -> void
+Supprocom.NativeAllocationManagement.NativeChannel<T>.NativeChannel(int capacity) -> void
+Supprocom.NativeAllocationManagement.NativeChannel<T>.NativeChannel(int capacity, Supprocom.NativeAllocationManagement.NativeMemoryReturn returnMemoryOnDispose) -> void
+Supprocom.NativeAllocationManagement.NativeChannel<T>.NativeChannel(int capacity, bool singleWriter, bool singleReader, Supprocom.NativeAllocationManagement.NativeMemoryReturn returnMemoryOnDispose) -> void
+Supprocom.NativeAllocationManagement.NativeChannel<T>.Rent(int length, T value) -> Supprocom.NativeAllocationManagement.NativeChannelLease<T>
+Supprocom.NativeAllocationManagement.NativeChannel<T>.RentUninitialized(int length) -> Supprocom.NativeAllocationManagement.NativeChannelLease<T>
+Supprocom.NativeAllocationManagement.NativeChannel<T>.TrimRetainedMemory() -> nuint
+Supprocom.NativeAllocationManagement.NativeChannel<T>.TrimRetainedMemoryByBytes(nuint bytesToRelease) -> nuint
+Supprocom.NativeAllocationManagement.NativeChannel<T>.TryComplete() -> bool
+Supprocom.NativeAllocationManagement.NativeChannel<T>.TryRead(out Supprocom.NativeAllocationManagement.NativeChannelLease<T> lease) -> bool
+Supprocom.NativeAllocationManagement.NativeChannel<T>.TryWrite(scoped ref Supprocom.NativeAllocationManagement.NativeChannelLease<T> lease) -> bool
+Supprocom.NativeAllocationManagement.NativeChannel<T>.WaitToRead(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> bool
+Supprocom.NativeAllocationManagement.NativeChannel<T>.WaitToReadAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+Supprocom.NativeAllocationManagement.NativeChannel<T>.Write(scoped ref Supprocom.NativeAllocationManagement.NativeChannelLease<T> lease, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+Supprocom.NativeAllocationManagement.NativeChannel<T>.WriteAsync(Supprocom.NativeAllocationManagement.NativeChannelLease<T> lease, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Supprocom.NativeAllocationManagement.NativeChannelLease<T>
+Supprocom.NativeAllocationManagement.NativeChannelLease<T>.AsSpan() -> System.Span<T>
+Supprocom.NativeAllocationManagement.NativeChannelLease<T>.Clear() -> void
+Supprocom.NativeAllocationManagement.NativeChannelLease<T>.Dispose() -> void
+Supprocom.NativeAllocationManagement.NativeChannelLease<T>.Length.get -> int
+Supprocom.NativeAllocationManagement.NativeChannelLease<T>.NativeChannelLease() -> void

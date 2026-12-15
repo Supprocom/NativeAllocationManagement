@@ -178,10 +178,10 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                 foreach (IArgumentOperation argument in tryAcquisition.Arguments)
                 {
                     if (argument.Parameter?.RefKind == RefKind.Out
-                        && Unwrap(argument.Value) is ILocalReferenceOperation outLease
-                        && symbols.IsLease(outLease.Local.Type))
+                        && Walker.ExtractOutLocal(argument.Value) is ILocalSymbol outLeaseLocal
+                        && symbols.IsLease(outLeaseLocal.Type))
                     {
-                        origins[outLease.Local] = (
+                        origins[outLeaseLocal] = (
                             SymbolOf(tryAcquisition.Instance),
                             IsScopedMethod(tryAcquisition.TargetMethod));
                     }
@@ -541,16 +541,25 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                     || _symbols.IsBumpOwner(invocation.TargetMethod.ContainingType)
                     || _symbols.IsNativeMap(invocation.TargetMethod.ContainingType)
                     || _symbols.IsSharedRing(invocation.TargetMethod.ContainingType)
+                    || _symbols.IsChannelOwner(invocation.TargetMethod.ContainingType)
                     || _symbols.IsLease(receiverType)
                     || _symbols.IsPoolOwner(receiverType)
                     || _symbols.IsBumpOwner(receiverType)
                     || _symbols.IsNativeMap(receiverType)
-                    || _symbols.IsSharedRing(receiverType)))
+                    || _symbols.IsSharedRing(receiverType)
+                    || _symbols.IsChannelOwner(receiverType)))
             {
                 End(
                     fact => SymbolEqualityComparer.Default.Equals(fact.Lease, receiver)
                         || SymbolEqualityComparer.Default.Equals(fact.Owner, receiver),
                     receiver.Name + ".Dispose()");
+            }
+            else if ((_symbols.IsChannelOwner(invocation.TargetMethod.ContainingType) || _symbols.IsChannelOwner(receiverType))
+                && name is "Write" or "WriteAsync" or "TryWrite"
+                && invocation.Arguments.Length >= 1
+                && SymbolOf(invocation.Arguments[0].Value) is ISymbol sentLease)
+            {
+                End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, sentLease), sentLease.Name + " was sent");
             }
             else if ((_symbols.IsSharedRing(invocation.TargetMethod.ContainingType) || _symbols.IsSharedRing(receiverType))
                 && name is "TryRead" or "ResetAfterPeerCrash")
@@ -580,7 +589,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        private static ILocalSymbol? ExtractOutLocal(IOperation operation) => Unwrap(operation) switch
+        internal static ILocalSymbol? ExtractOutLocal(IOperation operation) => Unwrap(operation) switch
         {
             ILocalReferenceOperation localRef => localRef.Local,
             IDeclarationExpressionOperation { Expression: ILocalReferenceOperation declLocalRef } => declLocalRef.Local,
@@ -683,6 +692,8 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         private readonly INamedTypeSymbol? _nativeMap;
         private readonly INamedTypeSymbol? _nativeMapUtf8Ext;
         private readonly INamedTypeSymbol? _sharedRing;
+        private readonly INamedTypeSymbol? _channel;
+        private readonly INamedTypeSymbol? _channelLease;
 
         internal Symbols(Compilation compilation)
         {
@@ -708,6 +719,8 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             _nativeMap = runtime.GetTypeByMetadataName(Namespace + "NativeMap`2");
             _nativeMapUtf8Ext = runtime.GetTypeByMetadataName(Namespace + "NativeMapUtf8Extensions");
             _sharedRing = runtime.GetTypeByMetadataName(Namespace + "NativeSharedRing");
+            _channel = runtime.GetTypeByMetadataName(Namespace + "NativeChannel`1");
+            _channelLease = runtime.GetTypeByMetadataName(Namespace + "NativeChannelLease`1");
         }
 
         internal bool IsAvailable => _pooled is not null;
@@ -800,6 +813,8 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
 
         internal bool IsSharedRing(ITypeSymbol? type) => Is(type, _sharedRing);
 
+        internal bool IsChannelOwner(ITypeSymbol? type) => Is(type, _channel);
+
         internal bool IsSharedRingTryRead(IOperation operation) =>
             operation is IInvocationOperation invocation
             && string.Equals(invocation.TargetMethod.Name, "TryRead", StringComparison.Ordinal)
@@ -840,7 +855,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
                 && IsUtf8Table(inst.Type));
 
         internal bool IsLease(ITypeSymbol? type) =>
-            Is(type, _pooled) || Is(type, _preparedPooled) || Is(type, _arenaLease) || Is(type, _local) || Is(type, _mappedView);
+            Is(type, _pooled) || Is(type, _preparedPooled) || Is(type, _arenaLease) || Is(type, _local) || Is(type, _mappedView) || Is(type, _channelLease);
 
         internal bool IsUtf8Table(ITypeSymbol? type) => Is(type, _utf8Table);
 
@@ -870,7 +885,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             && IsLease(invocation.TargetMethod.ContainingType);
 
         internal bool IsAcquisition(IMethodSymbol method) =>
-            method.Name is "Rent" or "TryRent" or "Scratch" or "ScratchScoped" or "TryScratch" or "TryScratchScoped" or "Lease"
+            method.Name is "Rent" or "TryRent" or "TryRead" or "Scratch" or "ScratchScoped" or "TryScratch" or "TryScratchScoped" or "Lease"
                 or "View" or "RentUninitialized" or "RentShared" or "RentSharedUninitialized" or "LeaseUninitialized" or "ScratchUninitialized" or "ScratchScopedUninitialized"
             && IsLease(method.ReturnType is INamedTypeSymbol { SpecialType: SpecialType.System_Boolean }
                 ? method.Parameters.LastOrDefault(parameter => parameter.RefKind == RefKind.Out && IsLease(parameter.Type))?.Type
