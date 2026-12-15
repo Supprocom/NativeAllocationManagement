@@ -13,8 +13,6 @@
   <ItemGroup>
     <!-- Diagnostic contracts and measurement workers read per-event counters. -->
     <RuntimeHostConfigurationOption Include="Supprocom.NativeAllocationManagement.DetailedCounters" Value="true" />
-    <!-- NativeTransferRetirementRaceTests hold borrows at the points where they race a move. -->
-    <RuntimeHostConfigurationOption Include="Supprocom.NativeAllocationManagement.Testing.TransferRaces" Value="true" />
     <!-- dotnet test -p:NamTestRuntimeMajor=11 runs the suite as if under another runtime: NativeThreadState.Current then reads the thread-static only. -->
     <RuntimeHostConfigurationOption Include="Supprocom.NativeAllocationManagement.Testing.RuntimeMajorVersion" Value="$(NamTestRuntimeMajor)" Condition="'$(NamTestRuntimeMajor)' != ''" />
   </ItemGroup>
@@ -31,8 +29,6 @@
     <Compile Include="..\conformance\native-budget-diagnostic-oracle.cs" Link="Conformance\NativeBudgetDiagnosticOracle.cs" />
     <None Include="..\conformance\native-process-diagnostic-contracts.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="..\conformance\native-process-diagnostic-oracle.cs" Link="Conformance\NativeProcessDiagnosticOracle.cs" />
-    <None Include="..\conformance\native-sharing-diagnostic-contracts.json" CopyToOutputDirectory="PreserveNewest" />
-    <Compile Include="..\conformance\native-sharing-diagnostic-oracle.cs" Link="Conformance\NativeSharingDiagnosticOracle.cs" />
     <None Include="..\conformance\native-admission-diagnostic-contracts.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="..\conformance\native-admission-diagnostic-oracle.cs" Link="Conformance\NativeAdmissionDiagnosticOracle.cs" />
     <None Include="..\conformance\native-capacity-diagnostic-contracts.json" CopyToOutputDirectory="PreserveNewest" />
@@ -71,7 +67,6 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(NAM_RUN_VOXEL_DEMO)' != '1'">
-    <Compile Remove="VoxelHandoffBenchmarkTests.cs" />
     <Compile Remove="VoxelPressureResetTests.cs" />
     <Compile Remove="VoxelSharedContractTests.cs" />
     <Compile Remove="VoxelAllocatorDiagnosticContractTests.cs" />

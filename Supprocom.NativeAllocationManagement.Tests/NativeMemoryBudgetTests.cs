@@ -11,8 +11,8 @@ public sealed class NativeMemoryBudgetTests
     public void KeepingTheBudgetAliveDoesNotPreventAbandonedOwnerCleanup()
     {
         NativeMemoryBudget budget = new(128);
-        WeakReference builder = CreateAbandonedOwner(budget, workspace: false);
-        WeakReference workspace = CreateAbandonedOwner(budget, workspace: true);
+        WeakReference first = CreateAbandonedOwner(budget);
+        WeakReference workspace = CreateAbandonedOwner(budget);
         Assert.Equal(128, budget.CaptureStatistics().CommittedBytes);
         for (int attempt = 0; attempt < 8 && budget.CaptureStatistics().CommittedBytes != 0; attempt++)
         {
@@ -21,7 +21,7 @@ public sealed class NativeMemoryBudgetTests
             GC.Collect();
         }
 
-        Assert.False(builder.IsAlive);
+        Assert.False(first.IsAlive);
         Assert.False(workspace.IsAlive);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
         Assert.Equal(0, budget.CaptureStatistics().ActiveAllocationCount);
@@ -35,27 +35,29 @@ public sealed class NativeMemoryBudgetTests
         NativeMemoryTestHooks.Reset();
         try
         {
-            using NativeBuilder<int> builder = new(preLease: 1);
-            builder.Append(1);
-            NativeMemoryStatistics allocated = NativeMemoryDiagnostics.Snapshot();
-            Assert.Equal(1, allocated.AllocationCount);
-            Assert.Equal(0, allocated.ReallocationCount);
-            Assert.Equal(0, allocated.FreeCount);
-            Assert.Equal(4, allocated.OutstandingNativeBytes);
-            builder.Append(2);
-            NativeMemoryStatistics resized = NativeMemoryDiagnostics.Snapshot();
-            Assert.Equal(1, resized.AllocationCount);
-            Assert.Equal(1, resized.ReallocationCount);
-            Assert.Equal(0, resized.FreeCount);
-            Assert.Equal(8, resized.OutstandingNativeBytes);
-            Assert.Equal(8, resized.PeakOutstandingNativeBytes);
-            NativeTransfer<int> transfer = builder.Complete();
-            transfer.Dispose();
+            NativeBlock block = NativeBlockAllocator.Allocate(4, "TestOwner", "Allocate", budget: null, ownerId: 1);
+            try
+            {
+                NativeMemoryStatistics allocated = NativeMemoryDiagnostics.Snapshot();
+                Assert.Equal(1, allocated.AllocationCount);
+                Assert.Equal(0, allocated.ReallocationCount);
+                Assert.Equal(0, allocated.FreeCount);
+                Assert.Equal(4, allocated.OutstandingNativeBytes);
+                Assert.True(NativeBlockAllocator.TryResize<byte>(block, 8, 8, "TestOwner", "Reallocate", budget: null, throwOnBudgetFailure: true, out block, out _, ownerId: 1));
+                NativeMemoryStatistics resized = NativeMemoryDiagnostics.Snapshot();
+                Assert.Equal(1, resized.AllocationCount);
+                Assert.Equal(1, resized.ReallocationCount);
+                Assert.Equal(0, resized.FreeCount);
+                Assert.Equal(8, resized.OutstandingNativeBytes);
+                Assert.Equal(8, resized.PeakOutstandingNativeBytes);
+            }
+            finally
+            {
+                NativeBlockAllocator.Free(block);
+            }
             NativeMemoryStatistics returned = NativeMemoryDiagnostics.Snapshot();
             Assert.Equal(1, returned.AllocationCount);
             Assert.Equal(1, returned.ReallocationCount);
-            // Disposal parks the block for the next builder or frees it; a
-            // parked block stays outstanding and records no free.
             KeptStorage.AssertBalanced<int>(returned);
         }
         finally
@@ -66,10 +68,8 @@ public sealed class NativeMemoryBudgetTests
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000", Justification = "This helper deliberately abandons owners to prove finalizer cleanup while the shared budget remains alive.")]
-    private static WeakReference CreateAbandonedOwner(NativeMemoryBudget budget, bool workspace) =>
-        workspace
-            ? new WeakReference(new NativeWorkspace<int>(budget, preLease: 16))
-            : new WeakReference(new NativeBuilder<int>(budget, preLease: 16));
+    private static WeakReference CreateAbandonedOwner(NativeMemoryBudget budget) =>
+        new(new NativeWorkspace<int>(budget, preLease: 16));
     [Fact]
     public void GrowthPreferenceFallsBackWithoutInventingRejectedAllocations()
     {
@@ -87,109 +87,26 @@ public sealed class NativeMemoryBudgetTests
     }
 
     [Fact]
-    public void WorkspaceAndBuilderCompeteForBackingNotLogicalLength()
-    {
-        NativeMemoryBudget budget = new(64);
-        using NativeWorkspace<int> workspace = new(budget, preLease: 8);
-        using NativeBuilder<int> builder = new(budget, preLease: 4);
-        builder.Append([1, 2, 3, 4]);
-        Assert.Equal(48, budget.CaptureStatistics().CommittedBytes);
-        Assert.False(builder.TryEnsureCapacity(5));
-        Assert.Equal(4, builder.Count);
-        Assert.Equal(4, builder.Capacity);
-        Assert.Equal(48, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(0, budget.CaptureStatistics().ReservedBytes);
-        workspace.Dispose();
-        Assert.True(builder.TryEnsureCapacity(5));
-        builder.Append(5);
-        NativeTransfer<int> transfer = builder.Complete();
-        Assert.Equal(32, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(1, budget.CaptureStatistics().ActiveAllocationCount);
-        Assert.Equal(ExpectedPrefix, transfer.Read(static view => view.AsSpan().ToArray()));
-        transfer.Dispose();
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(0, budget.CaptureStatistics().ActiveAllocationCount);
-    }
-
-    [Fact]
     public void TightGrowthCapUsesExactCapacityAndAdmitsOldPlusNew()
     {
         NativeMemoryBudget budget = new(36);
-        using NativeBuilder<int> builder = new(budget, preLease: 4);
-        builder.Append([1, 2, 3, 4]);
-        Assert.True(builder.TryEnsureCapacity(5));
-        Assert.Equal(5, builder.Capacity);
-        NativeMemoryBudgetStatistics snapshot = budget.CaptureStatistics();
-        Assert.Equal(20, snapshot.CommittedBytes);
-        Assert.Equal(36, snapshot.PeakAdmittedBytes);
-        Assert.Equal(0, snapshot.RejectedAllocationCount);
-        Assert.Equal(1, snapshot.ReallocationCount);
-        builder.Append(5);
-        NativeTransfer<int> transfer = builder.Complete();
-        Assert.Equal(ExpectedPrefix, transfer.Read(static view => view.AsSpan().ToArray()));
-        transfer.Dispose();
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-    }
-
-    [Fact]
-    public void CompletedAndMovedTransferKeepsItsFullBackingCharge()
-    {
-        NativeMemoryBudget budget = new(64);
-        using NativeBuilder<int> builder = new(budget, preLease: 16);
-        builder.Append(42);
-        NativeTransfer<int>? source = builder.Complete();
-        builder.Dispose();
-        Assert.Equal(64, budget.CaptureStatistics().CommittedBytes);
-        NativeTransfer<int> destination = NativeTransfer<int>.Move(ref source);
-        Assert.Null(source);
-        Assert.Equal(1, destination.Length);
-        Assert.Equal(16, destination.Capacity);
-        Assert.Equal(42, destination.Read(static view => view[0]));
-        Assert.Equal(64, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(1, budget.CaptureStatistics().AllocationCount);
-        destination.Dispose();
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(1, budget.CaptureStatistics().FreeCount);
-    }
-
-    [Fact]
-    public void ExpectedBuilderExhaustionDoesNotAllocateOrDestroyThePrefix()
-    {
-        NativeMemoryBudget budget = new(16);
-        using NativeBuilder<int> builder = new(budget, preLease: 4);
-        builder.Append(42);
-        _ = builder.TryEnsureCapacity(5);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int attempt = 0; attempt < 1_024; attempt++)
+        const long ownerId = 7;
+        NativeBlock block = NativeBlockAllocator.Allocate(16, "TestOwner", "Allocate", budget, ownerId);
+        try
         {
-            Assert.False(builder.TryEnsureCapacity(5));
+            Assert.True(NativeBlockAllocator.TryResize<byte>(block, 32, 20, "TestOwner", "Reallocate", budget, throwOnBudgetFailure: true, out block, out _, ownerId));
+            NativeMemoryBudgetStatistics snapshot = budget.CaptureStatistics();
+            Assert.Equal(20, snapshot.CommittedBytes);
+            Assert.Equal(36, snapshot.PeakAdmittedBytes);
+            Assert.Equal(0, snapshot.RejectedAllocationCount);
+            Assert.Equal(1, snapshot.ReallocationCount);
         }
-
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
-        Assert.Equal(1, builder.Count);
-        Assert.Equal(4, builder.Capacity);
-        Assert.Equal(1_025, budget.CaptureStatistics().RejectedAllocationCount);
-        NativeTransfer<int> transfer = builder.Complete();
-        Assert.Equal(42, transfer.Read(static view => view[0]));
-        transfer.Dispose();
-    }
-
-    [Fact]
-    public void RefusalHappensBeforeBuilderProducerAndKeepsTerminalFailurePolicy()
-    {
-        NativeMemoryBudget budget = new(0);
-        using NativeBuilder<int> builder = new(budget, preLease: 0);
-        bool produced = false;
-        Assert.Throws<NativeMemoryBudgetExceededException>(() => builder.Write(1, writer =>
+        finally
         {
-            produced = true;
-            writer.AsSpan()[0] = 1;
-            writer.Commit(1);
-        }));
-        Assert.False(produced);
-        Assert.Throws<ObjectDisposedException>(() => builder.Append(2));
+            NativeBlockAllocator.Free(block);
+        }
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(1, budget.CaptureStatistics().RejectedAllocationCount);
+        GC.KeepAlive(ExpectedPrefix);
     }
 
     [Fact]
@@ -199,9 +116,18 @@ public sealed class NativeMemoryBudgetTests
         try
         {
             NativeMemoryBudget budget = new(128);
-            using NativeBuilder<int> builder = new(budget, preLease: 4);
-            NativeMemoryTestHooks.FailNextAllocation();
-            Assert.Throws<NativeAllocationFailedException>(() => builder.TryEnsureCapacity(8));
+            const long ownerId = 11;
+            NativeBlock block = NativeBlockAllocator.Allocate(16, "TestOwner", "Allocate", budget, ownerId);
+            try
+            {
+                NativeMemoryTestHooks.FailNextAllocation();
+                Assert.Throws<NativeAllocationFailedException>(() =>
+                    NativeBlockAllocator.TryResize<byte>(block, 32, 32, "TestOwner", "Reallocate", budget, throwOnBudgetFailure: true, out _, out _, ownerId));
+            }
+            finally
+            {
+                NativeBlockAllocator.Free(block);
+            }
             NativeMemoryBudgetStatistics snapshot = budget.CaptureStatistics();
             Assert.Equal(0, snapshot.CommittedBytes);
             Assert.Equal(0, snapshot.ReservedBytes);

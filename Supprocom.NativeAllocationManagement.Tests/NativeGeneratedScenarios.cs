@@ -10,11 +10,14 @@ internal static partial class NativeGeneratedScenarios
     {
         SeededRandom random = new(seed);
         NativeMemoryBudget budget = new(128);
-        NativeMemoryReservation<int>?[] permissions = new NativeMemoryReservation<int>?[8];
-        NativeTransfer<int>?[] owners = new NativeTransfer<int>?[8];
+        NativeLayout?[] layouts = new NativeLayout?[8];
+        NativeLayoutField<byte>[] fields = new NativeLayoutField<byte>[8];
+        NativeLayoutField<byte>[] secondFields = new NativeLayoutField<byte>[8];
+        NativeLayoutReservation?[] permissions = new NativeLayoutReservation?[8];
+        NativeLayoutOwner?[] owners = new NativeLayoutOwner?[8];
         int[] states = new int[8]; // Independent model: empty, pending, prepared, published.
         int[] lengths = new int[8];
-        int[] values = new int[8];
+        byte[] values = new byte[8];
         try
         {
             for (int step = 0; step < steps; step++)
@@ -25,14 +28,27 @@ internal static partial class NativeGeneratedScenarios
                 if (operation == 0 && states[slot] == 0)
                 {
                     int length = random.Next(1, 9);
+                    int totalBytes = length * 4;
+                    NativeLayoutBuilder shape = new(2);
+                    NativeLayoutField<byte> first = shape.Add<byte>(totalBytes - 1);
+                    NativeLayoutField<byte> second = shape.Add<byte>(1);
+                    NativeLayout layout = shape.Build();
                     long admitted = 0;
                     for (int index = 0; index < states.Length; index++)
                         if (states[index] != 0) admitted += lengths[index] * 4L;
                     bool expected = admitted + length * 4L <= 128;
-                    bool accepted = budget.TryReserve<int>(length, out permissions[slot], out NativeMemoryAdmissionExhaustionReason reason);
+                    bool accepted = layout.TryReserve(budget, out permissions[slot], out NativeMemoryAdmissionExhaustionReason reason);
                     Require(expected == accepted, "admission result differs from independent byte sum");
                     Require(reason == (expected ? NativeMemoryAdmissionExhaustionReason.None : NativeMemoryAdmissionExhaustionReason.NativeByteCapacity), "admission reason differs");
-                    if (accepted) { states[slot] = 1; lengths[slot] = length; values[slot] = random.Next(1, 1000); }
+                    if (accepted)
+                    {
+                        states[slot] = 1;
+                        lengths[slot] = length;
+                        values[slot] = (byte)random.Next(1, 100);
+                        layouts[slot] = layout;
+                        fields[slot] = first;
+                        secondFields[slot] = second;
+                    }
                     else Require(!permissions[slot].HasValue, "refusal published permission");
                 }
                 else if (operation == 1 && states[slot] == 1)
@@ -42,20 +58,26 @@ internal static partial class NativeGeneratedScenarios
                 }
                 else if (operation == 2 && states[slot] is 1 or 2)
                 {
-                    NativeMemoryReservation<int> stale = permissions[slot]!.Value;
-                    permissions[slot] = NativeMemoryReservation<int>.Move(ref permissions[slot]);
+                    NativeLayoutReservation stale = permissions[slot]!.Value;
+                    permissions[slot] = NativeLayoutReservation.Move(ref permissions[slot]);
                     ExpectInvalid(stale.Dispose);
                 }
                 else if (operation == 2 && states[slot] == 3)
                 {
-                    NativeTransfer<int> stale = owners[slot]!.Value;
-                    owners[slot] = NativeTransfer<int>.Move(ref owners[slot]);
+                    NativeLayoutOwner stale = owners[slot]!.Value;
+                    owners[slot] = NativeLayoutOwner.Move(ref owners[slot]);
                     ExpectInvalid(stale.Dispose);
                 }
                 else if (operation == 3 && states[slot] is 1 or 2)
                 {
-                    int value = values[slot];
-                    owners[slot] = NativeMemoryReservation<int>.Activate(ref permissions[slot], writer => writer.Fill(value));
+                    byte value = values[slot];
+                    NativeLayoutField<byte> first = fields[slot];
+                    NativeLayoutField<byte> second = secondFields[slot];
+                    owners[slot] = NativeLayoutReservation.Activate(ref permissions[slot], (first, second, value), static (writer, s) =>
+                    {
+                        writer.Region(s.first).Fill(s.value);
+                        writer.Region(s.second).Fill(s.value);
+                    });
                     Require(!permissions[slot].HasValue, "activation did not clear permission");
                     states[slot] = 3;
                 }
@@ -67,19 +89,23 @@ internal static partial class NativeGeneratedScenarios
                 }
                 else if (operation == 5 && states[slot] is 1 or 2)
                 {
-                    ExpectInvalid(() => NativeMemoryReservation<int>.Activate(ref permissions[slot], static _ => { }));
+                    NativeLayoutField<byte> first = fields[slot];
+                    ExpectInvalid(() => NativeLayoutReservation.Activate(ref permissions[slot], first, static (writer, f) => writer.Region(f).Fill(1)));
                     Require(!permissions[slot].HasValue, "incomplete publication retained producer permission");
                     states[slot] = 0;
                 }
                 else if (operation == 6 && states[slot] == 3)
                 {
-                    int actual = owners[slot]!.Value.Read(static view =>
+                    NativeLayoutField<byte> first = fields[slot];
+                    NativeLayoutField<byte> second = secondFields[slot];
+                    int actual = owners[slot]!.Value.Read((first, second), static (view, s) =>
                     {
                         int sum = 0;
-                        for (int index = 0; index < view.Length; index++) sum += view[index];
+                        foreach (ref readonly byte b in view.Region(s.first)) sum += b;
+                        foreach (ref readonly byte b in view.Region(s.second)) sum += b;
                         return sum;
                     });
-                    Require(actual == lengths[slot] * values[slot], "initialized unique output differs");
+                    Require(actual == lengths[slot] * 4 * values[slot], "initialized unique output differs");
                 }
                 long reserved = 0, committed = 0, prepared = 0, outstanding = 0;
                 for (int index = 0; index < states.Length; index++)
@@ -105,111 +131,6 @@ internal static partial class NativeGeneratedScenarios
             }
         }
         Require(budget.CaptureStatistics().CommittedBytes == 0 && budget.CaptureStatistics().ReservedBytes == 0, "admission teardown leaked native charge");
-    }
-
-    internal static void RunSharing(int seed, int steps, Action<string> trace)
-    {
-        SeededRandom random = new(seed);
-        NativeMemoryBudget budget = new(64);
-        Require(budget.TryReserve<int>(16, out NativeMemoryReservation<int>? permission, out _), "initial sharing admission failed");
-        NativeTransfer<int>? unique = NativeMemoryReservation<int>.Activate(ref permission, static writer => writer.Fill(37));
-        NativeShared<int> witness = NativeShared<int>.Create(ref unique, new(4, 3));
-        NativeShared<int>?[] strong = new NativeShared<int>?[4];
-        NativeWeak<int>?[] weak = new NativeWeak<int>?[3];
-        int[] lengths = new int[4];
-        int[] weakLengths = new int[3];
-        strong[0] = witness;
-        lengths[0] = 16;
-        int peakStrong = 1, peakWeak = 0;
-        long shares = 0, observers = 0, upgrades = 0, rejectedStrong = 0, rejectedWeak = 0, expiredUpgrades = 0;
-        try
-        {
-            for (int step = 0; step < steps; step++)
-            {
-                int strongCount = Count(strong), weakCount = Count(weak);
-                // Force every bounded-capacity edge before the seeded random tail.
-                int operation = step switch
-                {
-                    < 3 => 0,
-                    < 7 => 1,
-                    7 => 2,
-                    8 => 3,
-                    9 => 2,
-                    _ => random.Next(6)
-                };
-                int source = Find(strong, present: true), destination = Find(strong, present: false);
-                int observer = Find(weak, present: true), observerDestination = Find(weak, present: false);
-                trace($"sharing seed={seed} step={step} operation={operation} strong={strongCount} weak={weakCount}");
-                if (operation == 0 && source >= 0)
-                {
-                    int length = random.Next(lengths[source] + 1);
-                    bool accepted = strong[source]!.Value.TrySlice(0, length, out NativeShared<int> acquired, out NativeSharingExhaustionReason reason);
-                    Require(accepted == (destination >= 0), "slice slot result differs");
-                    Require(reason == (accepted ? NativeSharingExhaustionReason.None : NativeSharingExhaustionReason.NoStrongBinding), "slice refusal differs");
-                    if (accepted) { strong[destination] = acquired; lengths[destination] = length; shares++; }
-                    else rejectedStrong++;
-                }
-                else if (operation == 1 && source >= 0)
-                {
-                    bool accepted = strong[source]!.Value.TryDowngrade(out NativeWeak<int> acquired, out NativeSharingExhaustionReason reason);
-                    Require(accepted == (observerDestination >= 0), "weak slot result differs");
-                    Require(reason == (accepted ? NativeSharingExhaustionReason.None : NativeSharingExhaustionReason.NoWeakBinding), "weak refusal differs");
-                    if (accepted) { weak[observerDestination] = acquired; weakLengths[observerDestination] = lengths[source]; observers++; }
-                    else rejectedWeak++;
-                }
-                else if (operation == 2 && observer >= 0)
-                {
-                    bool expected = strongCount > 0 && destination >= 0;
-                    bool accepted = weak[observer]!.Value.TryUpgrade(out NativeShared<int> acquired, out NativeSharingExhaustionReason reason);
-                    Require(accepted == expected, "weak upgrade differs from independent live-owner/slot model");
-                    NativeSharingExhaustionReason expectedReason = strongCount == 0 ? NativeSharingExhaustionReason.ExpiredPayload
-                        : destination < 0 ? NativeSharingExhaustionReason.NoStrongBinding : NativeSharingExhaustionReason.None;
-                    Require(reason == expectedReason, "upgrade reason differs");
-                    if (accepted) { strong[destination] = acquired; lengths[destination] = weakLengths[observer]; upgrades++; }
-                    else if (strongCount == 0) expiredUpgrades++;
-                    else rejectedStrong++;
-                }
-                else if (operation == 3 && source >= 0)
-                {
-                    NativeShared<int> stale = strong[source]!.Value;
-                    stale.Dispose(); strong[source] = null;
-                    ExpectInvalid(stale.Dispose);
-                    ExpectInvalid(() => stale.Read(static view => view.Length));
-                }
-                else if (operation == 4 && observer >= 0)
-                {
-                    NativeWeak<int> stale = weak[observer]!.Value;
-                    stale.Dispose(); weak[observer] = null;
-                    ExpectInvalid(stale.Dispose);
-                    ExpectInvalid(() => stale.TryUpgrade(out _, out _));
-                }
-                else if (operation == 5 && source >= 0)
-                {
-                    int sum = strong[source]!.Value.Read(static view =>
-                    {
-                        int total = 0;
-                        for (int index = 0; index < view.Length; index++) total += view[index];
-                        return total;
-                    });
-                    Require(sum == lengths[source] * 37, "immutable slice output differs");
-                }
-                strongCount = Count(strong); weakCount = Count(weak);
-                peakStrong = Math.Max(peakStrong, strongCount); peakWeak = Math.Max(peakWeak, weakCount);
-                NativeSharingStatistics actual = witness.CaptureSnapshot();
-                Require(actual.StrongBindingCount == strongCount && actual.WeakBindingCount == weakCount && actual.ActiveReadCount == 0, "sharing current counts differ");
-                Require(actual.PeakStrongBindingCount == peakStrong && actual.PeakWeakBindingCount == peakWeak, "sharing high-water differs");
-                Require(actual.ShareCount == shares && actual.WeakCreationCount == observers && actual.SuccessfulUpgradeCount == upgrades, "sharing success history differs");
-                Require(actual.RejectedStrongCount == rejectedStrong && actual.RejectedWeakCount == rejectedWeak && actual.ExpiredUpgradeCount == expiredUpgrades, "sharing rejection history differs");
-                Require(actual.Expired == (strongCount == 0) && actual.PayloadReleased == (strongCount == 0), "weak observers retained payload or resurrected ownership");
-                Require(actual.OwnedBackingBytes == (strongCount == 0 ? 0 : 64) && budget.CaptureStatistics().CommittedBytes == (strongCount == 0 ? 0 : 64), "slice backing was mischarged");
-            }
-        }
-        finally
-        {
-            foreach (NativeShared<int>? owner in strong) owner?.Dispose();
-            foreach (NativeWeak<int>? observer in weak) observer?.Dispose();
-        }
-        Require(budget.CaptureStatistics().CommittedBytes == 0, "sharing teardown leaked native charge");
     }
 
     internal static void RunPreparedPool(int seed, int steps, Action<string> trace)
@@ -368,7 +289,6 @@ internal static partial class NativeGeneratedScenarios
             });
             NativeLayoutOwner stale = source.Value;
             NativeLayoutOwner owner = NativeLayoutOwner.Move(ref source);
-            NativeTransfer<int>? detached = null;
             bool ownerReturned = false;
             try
             {
@@ -377,18 +297,12 @@ internal static partial class NativeGeneratedScenarios
                 NativeLayoutStatistics actual = owner.CaptureSnapshot();
                 Require(actual.LogicalInitializedBytes == byteCount + intCount * 4L && actual.InitializedRegionCount == 2, "typed initialization gauges differ");
                 Require(actual.InterRegionPaddingBytes == offset - byteCount && actual.AlignmentSlackBytes == 15, "typed padding/slack differs");
-                detached = owner.DetachField(integers, budget);
-                Require(detached.Value.Length == intCount && detached.Value.Read(static view => view[0]) == 29, "typed field detach differs");
-                Require(budget.CaptureStatistics().CommittedBytes == backing + intCount * 4L, "detach overlap was not charged");
                 owner.Dispose(); ownerReturned = true;
-                Require(budget.CaptureStatistics().CommittedBytes == intCount * 4L, "layout return erased detached charge");
-                detached.Value.Dispose(); detached = null;
                 Require(budget.CaptureStatistics().CommittedBytes == 0, "layout teardown leaked charge");
             }
             finally
             {
                 if (!ownerReturned) owner.Dispose();
-                detached?.Dispose();
             }
         }
     }
@@ -429,22 +343,6 @@ internal static partial class NativeGeneratedScenarios
         {
             NativeMemoryBudget budget = new(320, traceCapacity: 32);
             using NativeWorkspace<int> workspace = new(budget, 32);
-            using NativeBuilder<int> builder = new(budget, 2);
-            int count = random.Next(1, 33);
-            int expectedCapacity = 2;
-            for (int index = 0; index < count; index++)
-            {
-                if (index == expectedCapacity) expectedCapacity *= 2;
-                builder.Append(seed + step + index);
-            }
-            long expectedBacking = expectedCapacity * 4L;
-            NativeOwnerStatistics builderStatistics = builder.GetStatistics();
-            Require(builderStatistics.Model == NativeOwnerModel.SingleWriterBuilder
-                && builderStatistics.RequestedBytes == count * 4L
-                && builderStatistics.OutstandingNativeBytes == expectedBacking
-                && builderStatistics.PeakOutstandingNativeBytes == expectedBacking,
-                "direct builder differs from independent prefix/capacity model");
-
             int processLength = random.Next(33);
             int value = seed + step;
             int result = workspace.Process(processLength, (workspace, value), static (values, state) =>
@@ -469,21 +367,6 @@ internal static partial class NativeGeneratedScenarios
                 && workspaceSnapshot.OutstandingNativeBytes == 0
                 && workspaceSnapshot.PeakOutstandingNativeBytes == 128,
                 "workspace reset/release erased genuine historical backing");
-
-            NativeTransfer<int> transfer = builder.Complete();
-            try
-            {
-                Require(transfer.Read(static values => values[0]) == seed + step
-                    && transfer.Read(static values => values[^1]) == seed + step + count - 1,
-                    "builder handoff output differs");
-                NativeOwnerDiagnosticSnapshot builderSnapshot = builder.CaptureDiagnosticSnapshot();
-                Require(builderSnapshot.Lifecycle == NativeOwnerLifecycle.Returned
-                    && builderSnapshot.OutstandingNativeBytes == 0
-                    && builderSnapshot.PeakOutstandingNativeBytes == expectedBacking
-                    && budget.CaptureStatistics().CommittedBytes == expectedBacking,
-                    "completed builder retained authority or lost numerical history");
-            }
-            finally { transfer.Dispose(); }
             Require(budget.CaptureStatistics().CommittedBytes == 0, "direct owner teardown leaked charge");
             int eventCount = budget.CopyTraceTo(events);
             Require(eventCount != 0 && budget.CaptureStatistics().DroppedTraceEventCount == 0,
@@ -492,10 +375,10 @@ internal static partial class NativeGeneratedScenarios
             {
                 if (entry.Kind is NativeMemoryTraceKind.Allocated or NativeMemoryTraceKind.Reallocated or NativeMemoryTraceKind.Released)
                     Require(entry.AllocationOrdinal == 1 && entry.RequestedBytes != 0
-                        && (entry.OwnerId == workspace.Id || entry.OwnerId == builder.Id),
+                        && entry.OwnerId == workspace.Id,
                         "direct backing trace differs from its single-block owner lineage");
             }
-            trace($"direct seed={seed} step={step} builderCount={count} builderPeak={expectedBacking} workspaceProcess={processLength} workspaceInitialized={initializedLength} finalCommitted=0");
+            trace($"direct seed={seed} step={step} workspaceProcess={processLength} workspaceInitialized={initializedLength} finalCommitted=0");
         }
     }
 
@@ -533,20 +416,6 @@ internal static partial class NativeGeneratedScenarios
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maximum, minimum);
             return checked(minimum + Next(checked(maximum - minimum)));
         }
-    }
-
-    private static int Count<T>(T?[] bindings) where T : struct
-    {
-        int count = 0;
-        foreach (T? binding in bindings) if (binding.HasValue) count++;
-        return count;
-    }
-
-    private static int Find<T>(T?[] bindings, bool present) where T : struct
-    {
-        for (int index = 0; index < bindings.Length; index++)
-            if (bindings[index].HasValue == present) return index;
-        return -1;
     }
 
     private static void ExpectInvalid(Action action)

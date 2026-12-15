@@ -77,26 +77,7 @@ public sealed class NativeSpanProcessorTests
         }
     }
 
-    [Fact]
-    public void SmartPointerAndConcurrentProcessorsReadTheirOwnedRanges()
-    {
-        int state = 1;
-        NativeTransfer<int> direct = BuildTransfer([3, 4, 5]);
-        Assert.Equal(12, direct.Process<int, int, SumValues>(in state));
-        Assert.Equal(2 + 1, direct.Process<int, int, WriteIndexPlusState>(in state));
-        NativeTransfer<int>? source = direct;
-        NativeShared<int> shared = NativeShared<int>.Create(ref source, new NativeSharingPreparation(2, 0));
-        Assert.Equal(1 + 2 + 3, shared.Process<int, int, SumReadOnly>(in state));
-        shared.Dispose();
-
-        NativeTransfer<int> second = NativeTransfer<int>.Create(3, 2);
-        Assert.Equal(6, second.Process<int, int, SumValues>(in state));
-        second.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => second.Process<int, int, SumValues>(in state));
-    }
-
     [Theory]
-    [InlineData("int s = 1; using NativeBuilder<int> builder = new(4); builder.Append(1); NativeTransfer<int> t = builder.Complete(); try { _ = t.Process<int, int, P>(in s); } finally { t.Dispose(); }")]
     [InlineData("int s = 1; using NativePool<int> pool = new(4); _ = pool.Process<int, int, P>(4, 0, in s);")]
     [InlineData("int s = 1; using NativePool<int> pool = new(4); using Pooled<int> lease = pool.Rent(4, 0); _ = lease.Process<int, int, P>(4, in s);")]
     [InlineData("int s = 1; using NativeArena arena = new(); { ArenaLease<int> lease = arena.Scratch<int>(4, 0); _ = lease.Process<int, int, P>(in s); } arena.Reset();")]
@@ -197,27 +178,6 @@ public sealed class NativeSpanProcessorTests
 
             return sum;
         }
-    }
-
-    private readonly struct SumReadOnly : INativeReadOnlySpanProcessor<int, int, int>
-    {
-        public static int Invoke(scoped ReadOnlySpan<int> values, scoped in int state)
-        {
-            int sum = 0;
-            foreach (ref readonly int value in values)
-            {
-                sum += value;
-            }
-
-            return sum;
-        }
-    }
-
-    private static NativeTransfer<int> BuildTransfer(int[] values)
-    {
-        using NativeBuilder<int> builder = new(values.Length);
-        builder.Append(values);
-        return builder.Complete();
     }
 
     private readonly struct Throwing : INativeSpanProcessor<int, int, int>

@@ -12,7 +12,7 @@ public sealed class NativeProductionAccountingTests
         NativeSegment? segment = null;
         try
         {
-            using NativeBuilder<int> direct = new(2);
+            using NativeWorkspace<int> direct = new(2);
             segment = NativeSegment.Allocate(8, "AccountingTest", 0,
                 "retained extent", NativeOwnerLifecycle.Active, zeroed: false);
             long extent = OperatingSystem.IsWindows() ? 8 : 64;
@@ -134,19 +134,16 @@ public sealed class NativeProductionAccountingTests
     {
         NativeMemoryStatistics before = NativeMemoryDiagnostics.Snapshot();
         (int keptBefore, long keptBytesBefore) = KeptStorage.InCurrentEpoch<int>();
-        using (NativeBuilder<int> builder = new(preLease: 2))
+        using (NativeWorkspace<int> workspace = new(preLease: 4))
         {
-            builder.Append([17, 19, 23]);
+            workspace.Initialize(3, static writer => writer.Fill(17));
             NativeMemoryStatistics live = NativeMemoryDiagnostics.Snapshot();
             Assert.Equal(before.MetricsEpoch, live.MetricsEpoch);
             Assert.Equal(before.AllocationCount + 1, live.AllocationCount);
-            Assert.Equal(before.ReallocationCount + 1, live.ReallocationCount);
             Assert.Equal(before.OutstandingNativeBytes + 16, live.OutstandingNativeBytes);
             Assert.True(live.PeakOutstandingNativeBytes >= live.OutstandingNativeBytes);
         }
         NativeMemoryStatistics released = NativeMemoryDiagnostics.Snapshot();
-        // Disposal parks the block for the next builder or frees it; a parked
-        // block stays outstanding and records no free.
         (int keptAfter, long keptBytesAfter) = KeptStorage.InCurrentEpoch<int>();
         Assert.Equal(before.OutstandingNativeBytes + keptBytesAfter - keptBytesBefore, released.OutstandingNativeBytes);
         Assert.Equal(before.FreeCount + 1 - (keptAfter - keptBefore), released.FreeCount);
@@ -159,16 +156,14 @@ public sealed class NativeProductionAccountingTests
         try
         {
             NativeMemoryTestHooks.FailNextAllocation();
-            Assert.Throws<NativeAllocationFailedException>(() => new NativeBuilder<int>(preLease: 2));
+            Assert.Throws<NativeAllocationFailedException>(() => new NativeWorkspace<int>(preLease: 2));
             Assert.Equal(0, NativeMemoryDiagnostics.Snapshot().AllocationCount);
-            using (NativeBuilder<int> builder = new(preLease: 2))
+            using (NativeWorkspace<int> workspace = new(preLease: 2))
             {
-                builder.Append(42);
+                workspace.Initialize(1, static writer => writer.Write(42));
                 Assert.Equal(8, NativeMemoryDiagnostics.Snapshot().OutstandingNativeBytes);
             }
             Assert.Equal(1, NativeMemoryDiagnostics.Snapshot().AllocationCount);
-            // Disposal parks the block for the next builder or frees it; a
-            // parked block stays outstanding and records no free.
             KeptStorage.AssertBalanced<int>(NativeMemoryDiagnostics.Snapshot());
         }
         finally
@@ -183,21 +178,27 @@ public sealed class NativeProductionAccountingTests
         NativeMemoryTestHooks.Reset();
         try
         {
-            using NativeBuilder<int> releasedBeforeMeasurement = new(preLease: 2);
-            using NativeBuilder<int> resizedIntoMeasurement = new(preLease: 2);
-            long previousEpoch = NativeMemoryDiagnostics.Snapshot().MetricsEpoch;
-            NativeMemoryTestHooks.Reset();
-            Assert.Equal(previousEpoch + 1, NativeMemoryDiagnostics.Snapshot().MetricsEpoch);
-            releasedBeforeMeasurement.Dispose();
-            Assert.Equal(0, NativeMemoryDiagnostics.Snapshot().FreeCount);
-            resizedIntoMeasurement.Append([1, 2, 3]);
-            NativeMemoryStatistics live = NativeMemoryDiagnostics.Snapshot();
-            Assert.Equal(1, live.AllocationCount);
-            Assert.Equal(1, live.ReallocationCount);
-            Assert.Equal(16, live.OutstandingNativeBytes);
-            resizedIntoMeasurement.Dispose();
-            // Disposal parks the block, now of this epoch, for the next builder
-            // or frees it; a parked block stays outstanding and records no free.
+            NativeBlock releasedBeforeMeasurement = NativeBlockAllocator.Allocate(8, "TestOwner", "Allocate", budget: null, ownerId: 1);
+            NativeBlock resizedIntoMeasurement = NativeBlockAllocator.Allocate(8, "TestOwner", "Allocate", budget: null, ownerId: 2);
+            try
+            {
+                long previousEpoch = NativeMemoryDiagnostics.Snapshot().MetricsEpoch;
+                NativeMemoryTestHooks.Reset();
+                Assert.Equal(previousEpoch + 1, NativeMemoryDiagnostics.Snapshot().MetricsEpoch);
+                NativeBlockAllocator.Free(releasedBeforeMeasurement);
+                releasedBeforeMeasurement = default;
+                Assert.Equal(0, NativeMemoryDiagnostics.Snapshot().FreeCount);
+                Assert.True(NativeBlockAllocator.TryResize<byte>(resizedIntoMeasurement, 16, 16, "TestOwner", "Reallocate", budget: null, throwOnBudgetFailure: true, out resizedIntoMeasurement, out _, ownerId: 2));
+                NativeMemoryStatistics live = NativeMemoryDiagnostics.Snapshot();
+                Assert.Equal(1, live.AllocationCount);
+                Assert.Equal(1, live.ReallocationCount);
+                Assert.Equal(16, live.OutstandingNativeBytes);
+            }
+            finally
+            {
+                if (releasedBeforeMeasurement.Pointer != IntPtr.Zero) NativeBlockAllocator.Free(releasedBeforeMeasurement);
+                if (resizedIntoMeasurement.Pointer != IntPtr.Zero) NativeBlockAllocator.Free(resizedIntoMeasurement);
+            }
             KeptStorage.AssertBalanced<int>(NativeMemoryDiagnostics.Snapshot());
             Assert.Equal(16, NativeMemoryDiagnostics.Snapshot().PeakOutstandingNativeBytes);
         }

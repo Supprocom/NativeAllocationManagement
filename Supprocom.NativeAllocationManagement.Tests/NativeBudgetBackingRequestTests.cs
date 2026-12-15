@@ -43,22 +43,33 @@ public sealed class NativeBudgetBackingRequestTests
     public void NullReallocationAndReplacementTargetsAreDisjoint(int initialCapacity, int traceCapacity)
     {
         NativeMemoryBudget budget = new(128, traceCapacity);
-        using (NativeBuilder<int> builder = new(budget, initialCapacity))
+        const long ownerId = 19;
+        NativeBlock block;
+        if (initialCapacity == 0)
         {
-            Assert.True(builder.TryEnsureCapacity(4));
-            Assert.Equal(4, builder.Capacity);
-            Assert.True(builder.TryEnsureCapacity(5));
-            Assert.Equal(8, builder.Capacity);
-            builder.Append(42);
+            block = new NativeBlock(IntPtr.Zero, 0, 0, budget, ownerId);
+            Assert.True(NativeBlockAllocator.TryResize<byte>(block, 16, 16, "TestOwner", "Reallocate", budget, throwOnBudgetFailure: true, out block, out _, ownerId));
+        }
+        else
+        {
+            nuint initialBytes = (nuint)(initialCapacity * sizeof(int));
+            block = NativeBlockAllocator.Allocate(initialBytes, "TestOwner", "Allocate", budget, ownerId);
+            Assert.True(NativeBlockAllocator.TryResize<byte>(block, 16, 16, "TestOwner", "Reallocate", budget, throwOnBudgetFailure: true, out block, out _, ownerId));
+        }
+
+        try
+        {
+            Assert.True(NativeBlockAllocator.TryResize<byte>(block, 32, 32, "TestOwner", "Reallocate", budget, throwOnBudgetFailure: true, out block, out _, ownerId));
             NativeMemoryBudgetStatistics live = budget.CaptureStatistics();
             Assert.Equal(initialCapacity == 0 ? 16 : 8, live.AcquiredBackingBytes);
             Assert.Equal(initialCapacity == 0 ? 32 : 48, live.ReplacementBackingBytes);
             Assert.Equal(1, live.AllocationCount);
             Assert.Equal(2, live.ReallocationCount);
             Assert.Equal(32, live.CommittedBytes);
-            NativeTransfer<int> transfer = builder.Complete();
-            try { Assert.Equal(42, transfer.Read(static view => view[0])); }
-            finally { transfer.Dispose(); }
+        }
+        finally
+        {
+            NativeBlockAllocator.Free(block);
         }
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
         Assert.Equal(1, budget.CaptureStatistics().FreeCount);
@@ -80,15 +91,18 @@ public sealed class NativeBudgetBackingRequestTests
             Assert.Equal(16, budget.CaptureStatistics().AcquiredBackingBytes);
         }
         Assert.Equal(16, budget.CaptureStatistics().AcquiredBackingBytes);
-        Assert.True(budget.TryReserve<int>(4, out permission, out _));
-        NativeTransfer<int> transfer = NativeMemoryReservation<int>.Activate(ref permission, static writer => writer.Fill(42));
+        NativeLayoutBuilder shape = new(1);
+        NativeLayoutField<byte> field = shape.Add<byte>(16);
+        NativeLayout layout = shape.Build();
+        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? layoutPermission, out _));
+        NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref layoutPermission, field, static (writer, target) => writer.Region(target).Fill(42));
         try
         {
             Assert.Equal(32, budget.CaptureStatistics().AcquiredBackingBytes);
             Assert.Equal(0, budget.CaptureStatistics().ReplacementBackingBytes);
-            Assert.Equal(42, transfer.Read(static view => view[0]));
+            Assert.Equal(42, owner.Read(field, static (view, target) => view.Region(target)[0]));
         }
-        finally { transfer.Dispose(); }
+        finally { owner.Dispose(); }
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 
@@ -96,14 +110,14 @@ public sealed class NativeBudgetBackingRequestTests
     public void RetainedReuseAndSnapshotsDoNotAddRequestBytesOrAllocate()
     {
         NativeMemoryBudget budget = new(16);
-        using NativeBuilder<int> builder = new(budget, 4);
-        Assert.True(builder.TryEnsureCapacity(4));
+        using NativeWorkspace<int> workspace = new(budget, 4);
+        workspace.Initialize(4, static writer => writer.Fill(1));
         _ = budget.CaptureStatistics();
         bool unchanged = true;
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int iteration = 0; iteration < 1000; iteration++)
         {
-            unchanged &= builder.TryEnsureCapacity(4);
+            workspace.Reset();
             NativeMemoryBudgetStatistics snapshot = budget.CaptureStatistics();
             unchanged &= snapshot.AcquiredBackingBytes == 16 && snapshot.ReplacementBackingBytes == 0;
         }
@@ -142,22 +156,31 @@ public sealed class NativeBudgetBackingRequestTests
         NativeMemoryBudget budget = new(64);
         string field = replacing ? "_replacementBackingBytes" : "_acquiredBackingBytes";
         typeof(NativeMemoryBudget).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(budget, long.MaxValue - 16);
-        using (NativeBuilder<int> builder = new(budget, replacing ? 2 : 4))
+        if (replacing)
         {
-            if (replacing) Assert.True(builder.TryEnsureCapacity(4));
-            NativeMemoryBudgetStatistics exact = budget.CaptureStatistics();
-            Assert.Equal(long.MaxValue, replacing ? exact.ReplacementBackingBytes : exact.AcquiredBackingBytes);
-            Assert.False(exact.HistoryOverflowed);
-            if (replacing) Assert.True(builder.TryEnsureCapacity(5));
-            else
+            const long ownerId = 23;
+            NativeBlock block = NativeBlockAllocator.Allocate(8, "TestOwner", "Allocate", budget, ownerId);
+            try
             {
-                using NativeWorkspace<int> another = new(budget, 4);
-                Assert.True(budget.CaptureStatistics().HistoryOverflowed);
+                Assert.True(NativeBlockAllocator.TryResize<byte>(block, 16, 16, "TestOwner", "Reallocate", budget, throwOnBudgetFailure: true, out block, out _, ownerId));
+                NativeMemoryBudgetStatistics exact = budget.CaptureStatistics();
+                Assert.Equal(long.MaxValue, exact.ReplacementBackingBytes);
+                Assert.False(exact.HistoryOverflowed);
+                Assert.True(NativeBlockAllocator.TryResize<byte>(block, 32, 32, "TestOwner", "Reallocate", budget, throwOnBudgetFailure: true, out block, out _, ownerId));
             }
-            builder.Append(42);
-            NativeTransfer<int> transfer = builder.Complete();
-            try { Assert.Equal(42, transfer.Read(static view => view[0])); }
-            finally { transfer.Dispose(); }
+            finally
+            {
+                NativeBlockAllocator.Free(block);
+            }
+        }
+        else
+        {
+            using NativeWorkspace<int> first = new(budget, 4);
+            NativeMemoryBudgetStatistics exact = budget.CaptureStatistics();
+            Assert.Equal(long.MaxValue, exact.AcquiredBackingBytes);
+            Assert.False(exact.HistoryOverflowed);
+            using NativeWorkspace<int> another = new(budget, 4);
+            Assert.True(budget.CaptureStatistics().HistoryOverflowed);
         }
         NativeMemoryBudgetStatistics ended = budget.CaptureStatistics();
         Assert.True(ended.HistoryOverflowed);

@@ -548,7 +548,6 @@ public sealed class NativeMapTests
         CompilationWithAnalyzers analyzed = compilation.WithAnalyzers(
             ImmutableArray.Create<DiagnosticAnalyzer>(
                 new NativeAllocationAnalyzer(),
-                new NativeBuilderWriteAnalyzer(),
                 new NativeSpanLifetimeAnalyzer(),
                 new NativeObjectUsageAnalyzer()));
         return await analyzed.GetAllDiagnosticsAsync().ConfigureAwait(false);

@@ -2122,7 +2122,6 @@ public sealed class AnalyzerContractTests
         CompilationWithAnalyzers analyzed = compilation.WithAnalyzers(
             ImmutableArray.Create<DiagnosticAnalyzer>(
                 new NativeAllocationAnalyzer(),
-                new NativeBuilderWriteAnalyzer(),
                 new NativeSpanLifetimeAnalyzer(),
                 new NativeObjectUsageAnalyzer(),
                 new NativeThreadConfinementAnalyzer()));

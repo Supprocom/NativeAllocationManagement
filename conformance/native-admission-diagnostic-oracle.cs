@@ -7,16 +7,8 @@ namespace Supprocom.NativeAllocationManagement.Conformance;
 // not a selection; it is verification work and never runs in an allocator.
 internal static class NativeAdmissionDiagnosticOracle
 {
-    // Sequential native block: pointer, native extent, metrics epoch, budget
-    // reference and owner identity. Excludes CLR headers and field padding.
-    // The descriptor retains the complete acquired extent for terminal history;
-    // the control no longer keeps a second copy of that same scalar.
-    internal static long UniqueControlFieldBytes => 6L * IntPtr.Size + 5L * sizeof(long) + 8L * sizeof(int) + 2L * sizeof(bool);
-    // A builder-produced unique control adds its reuse fields: lifetime start version,
-    // parked block descriptor, park epoch and parked flag.
-    internal static long BuilderUniqueControlFieldBytes => UniqueControlFieldBytes
-        + sizeof(long) + (3L * IntPtr.Size + 2L * sizeof(long)) + sizeof(bool);
-    internal static long ReservationControlFieldBytes => UniqueControlFieldBytes + 3L * sizeof(long) + sizeof(int) + sizeof(bool);
+    internal static long ReservationControlFieldBytes =>
+        3L * IntPtr.Size + 8L * sizeof(long) + 6L * sizeof(int) + 2L * sizeof(bool);
 
     internal static void Run(int traceCapacity)
     {
@@ -71,12 +63,12 @@ internal static class NativeAdmissionDiagnosticOracle
             { BindingIsActive = false, Outcome = NativeMemoryReservationOutcome.Cancelled, ReservedBytes = 0, HasReservationReturnObligation = false }, "second-cancelled");
             Verify(budget.CaptureAdmissionStatistics(), expected, "second-cancelled");
 
-            NativeMemoryReservation<int>? moved = NativeMemoryReservation<int>.Move(ref source);
+            NativeMemoryReservation<int> moved = NativeMemoryReservation<int>.Move(ref source);
             try
             {
                 reservation = reservation with { BindingVersion = 2, AuthorityVersion = 2, ReservationMoveCount = 1 };
-                Verify(moved.Value.CaptureSnapshot(), reservation, "current-after-move");
-                moved.Value.PrepareBacking();
+                Verify(moved.CaptureSnapshot(), reservation, "current-after-move");
+                moved.PrepareBacking();
                 reservation = reservation with
                 {
                     Outcome = NativeMemoryReservationOutcome.Prepared,
@@ -92,62 +84,65 @@ internal static class NativeAdmissionDiagnosticOracle
                     PeakPreparedUnpublishedBytes = 12,
                     BackingPreparationCount = 1
                 };
-                Verify(moved.Value.CaptureSnapshot(), reservation, "prepared");
+                Verify(moved.CaptureSnapshot(), reservation, "prepared");
                 Verify(budget.CaptureAdmissionStatistics(), expected, "prepared");
-                NativeTransfer<int> unique = NativeMemoryReservation<int>.Activate(ref moved, static writer => writer.Fill(42));
-                Unique uniqueExpected = Unique.Initial(ownerId, 12) with
-                { BindingVersion = 2, AuthorityVersion = 2, ControlFieldBytes = ReservationControlFieldBytes };
-                try
-                {
-                    reservation = reservation with { Outcome = NativeMemoryReservationOutcome.Activated, HasReservationReturnObligation = false };
-                    expected = expected with { OutstandingReservationCount = 0, PreparedUnpublishedBytes = 0, ActivationCount = 1 };
-                    Verify(budget.CaptureAdmissionStatistics(), expected, "activated");
-                    Verify(unique.CaptureSnapshot(), uniqueExpected, "same-control-unique");
-                    if (unique.Read(static view => view[0] + view[1] + view[2]) != 126)
-                        throw new InvalidOperationException("Initialized output differs.");
-                    Verify(unique.CaptureSnapshot(), uniqueExpected with { PeakBorrowCount = 1 }, "read-ended");
-                }
-                finally { unique.Dispose(); }
-                Verify(unique.CaptureSnapshot(), (uniqueExpected with { PeakBorrowCount = 1 }).Returned(), "unique-returned");
-                Verify(budget.CaptureAdmissionStatistics(), expected, "unique-returned");
-                if (budget.CaptureStatistics().CommittedBytes != 0 || budget.CaptureStatistics().ReservedBytes != 0)
-                    throw new InvalidOperationException("Terminal storage obligations remain.");
             }
-            finally { moved?.Dispose(); }
+            finally
+            {
+                moved.Dispose();
+            }
+
+            reservation = reservation with
+            {
+                BindingIsActive = false,
+                Outcome = NativeMemoryReservationOutcome.Cancelled,
+                OwnedBackingBytes = 0,
+                HasReservationReturnObligation = false
+            };
+            expected = expected with
+            {
+                OutstandingReservationCount = 0,
+                PreparedUnpublishedBytes = 0,
+                CancelledReservationCount = 2
+            };
+            Verify(moved.CaptureSnapshot(), reservation, "prepared-cancelled");
+            Verify(budget.CaptureAdmissionStatistics(), expected, "prepared-cancelled");
         }
         finally { source?.Dispose(); }
-    }
 
-    internal static void RunOrdinaryUnique(int traceCapacity)
-    {
-        NativeMemoryBudget budget = new(16, traceCapacity);
-        using NativeBuilder<int> builder = new(budget, 4);
-        builder.Append(42);
-        NativeTransfer<int>? source = builder.Complete();
-        Unique expected = Unique.InitialFromBuilder(builder.Id, 16);
-        Verify(source.Value.CaptureSnapshot(), expected, "ordinary-initial");
+        NativeLayoutBuilder layoutBuilder = new(1);
+        NativeLayoutField<byte> field = layoutBuilder.Add<byte>(12);
+        NativeLayout layout = layoutBuilder.Build();
+        if (!layout.TryReserve(budget, out NativeLayoutReservation? layoutPermission, out _))
+            throw new InvalidOperationException("Declared twelve-byte layout permission was refused.");
         try
         {
-            NativeTransfer<int> moved = NativeTransfer<int>.Move(ref source);
-            try
+            layoutPermission.Value.PrepareBacking();
+            using (NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref layoutPermission, field, static (writer, target) => writer.Region(target).Fill(42)))
             {
-                expected = expected with { AuthorityVersion = 2, BindingVersion = 2, MoveCount = 1 };
-                Verify(moved.CaptureSnapshot(), expected, "ordinary-moved");
-                if (moved.Read(static view => view[0]) != 42) throw new InvalidOperationException("Unique output differs.");
-                expected = expected with { PeakBorrowCount = 1 };
-                Verify(moved.CaptureSnapshot(), expected, "ordinary-read-ended");
+                expected = expected with
+                {
+                    AdmittedReservationCount = 3,
+                    BackingPreparationCount = 2,
+                    ActivationCount = 1
+                };
+                Verify(budget.CaptureAdmissionStatistics(), expected, "layout-activated");
+                if (owner.Read(field, static (view, target) => view.Region(target)[0] + view.Region(target)[11]) != 84)
+                    throw new InvalidOperationException("Initialized layout output differs.");
             }
-            finally { moved.Dispose(); }
-            Verify(moved.CaptureSnapshot(), expected.Returned(), "ordinary-returned");
+            Verify(budget.CaptureAdmissionStatistics(), expected, "layout-returned");
+            if (budget.CaptureStatistics().CommittedBytes != 0 || budget.CaptureStatistics().ReservedBytes != 0)
+                throw new InvalidOperationException("Terminal storage obligations remain.");
         }
-        finally { source?.Dispose(); }
-        if (budget.CaptureStatistics().CommittedBytes != 0) throw new InvalidOperationException("Unique charge remains.");
+        finally { layoutPermission?.Dispose(); }
     }
 
     internal static void Verify<TActual, TExpected>(TActual actual, TExpected expected, string stage)
     {
         const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
-        PropertyInfo[] actualFields = typeof(TActual).GetProperties(flags);
+        PropertyInfo[] actualFields = typeof(TActual).GetProperties(flags)
+            .Where(static property => property.GetCustomAttribute<ObsoleteAttribute>()?.IsError != true)
+            .ToArray();
         PropertyInfo[] expectedFields = typeof(TExpected).GetProperties(flags);
         if (actualFields.Length != expectedFields.Length) throw new InvalidOperationException($"{stage}: property set differs.");
         foreach (PropertyInfo field in actualFields)
@@ -220,55 +215,6 @@ internal static class NativeAdmissionDiagnosticOracle
             ReservedBytes = bytes,
             HasReservationReturnObligation = true,
             ControlFieldBytes = ReservationControlFieldBytes
-        };
-    }
-
-    internal readonly record struct Unique
-    {
-        public long OwnerId { get; init; }
-        public long AllocationId { get; init; }
-        public long BindingVersion { get; init; }
-        public long AuthorityVersion { get; init; }
-        public bool BindingIsActive { get; init; }
-        public NativeTransferLifecycle Lifecycle { get; init; }
-        public int ActiveBorrowCount { get; init; }
-        public int PeakBorrowCount { get; init; }
-        public long MoveCount { get; init; }
-        public int LiveUniqueOwnerCount { get; init; }
-        public bool HasReturnObligation { get; init; }
-        public long OwnedBackingBytes { get; init; }
-        public long BorrowedBackingBytes { get; init; }
-        public long PeakOwnedBackingBytes { get; init; }
-        public long PayloadReturnCount { get; init; }
-        public long PayloadReturnFailureCount { get; init; }
-        public bool HistoryOverflowed { get; init; }
-        public long ControlFieldBytes { get; init; }
-        internal static Unique Initial(long ownerId, long backingBytes) => new()
-        {
-            OwnerId = ownerId,
-            AllocationId = ownerId,
-            BindingVersion = 1,
-            AuthorityVersion = 1,
-            BindingIsActive = true,
-            Lifecycle = NativeTransferLifecycle.Active,
-            LiveUniqueOwnerCount = 1,
-            HasReturnObligation = true,
-            OwnedBackingBytes = backingBytes,
-            PeakOwnedBackingBytes = backingBytes,
-            ControlFieldBytes = UniqueControlFieldBytes
-        };
-        internal static Unique InitialFromBuilder(long ownerId, long backingBytes) =>
-            Initial(ownerId, backingBytes) with { ControlFieldBytes = BuilderUniqueControlFieldBytes };
-
-        internal Unique Returned() => this with
-        {
-            BindingIsActive = false,
-            Lifecycle = NativeTransferLifecycle.Returned,
-            LiveUniqueOwnerCount = 0,
-            HasReturnObligation = false,
-            OwnedBackingBytes = 0,
-            BorrowedBackingBytes = 0,
-            PayloadReturnCount = 1
         };
     }
 }

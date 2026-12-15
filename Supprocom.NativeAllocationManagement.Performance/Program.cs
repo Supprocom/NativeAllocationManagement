@@ -163,26 +163,9 @@ internal static class Program
             return NativeLayoutFullCostMeasurement.RunCommand(args);
         }
 
-        if (args.Length != 0 && string.Equals(args[0], "--ownership-full-cost-worker", StringComparison.Ordinal))
-        {
-            return NativeOwnershipFullCostMeasurement.RunCommand(args);
-        }
-
         if (args is ["--detailed-counters-probe"])
         {
             return DetailedCountersProbe.Run();
-        }
-
-        if (args is ["--transfer-borrow-bench", var opsText]
-            && int.TryParse(opsText, System.Globalization.CultureInfo.InvariantCulture, out int borrowOps)
-            && borrowOps > 0)
-        {
-            return DetailedCountersProbe.RunTransferBorrowBench(borrowOps);
-        }
-
-        if (args.Length != 0 && string.Equals(args[0], "--ownership-allocation-probe", StringComparison.Ordinal))
-        {
-            return NativeOwnershipAllocationProbe.RunCommand(args);
         }
 
         if (args.Length != 0 && string.Equals(args[0], "--admission-full-cost-worker", StringComparison.Ordinal))
@@ -191,63 +174,14 @@ internal static class Program
         }
 
         if (args.Length != 0
-            && args[0] is "--voxel-handoff" or "--voxel-handoff-worker")
-        {
-            return await VoxelHandoffBenchmark.RunCommandAsync(args).ConfigureAwait(false);
-        }
-
-        if (args.Length != 0
-            && args[0] is "--native-builder" or "--native-builder-worker")
-        {
-            return await NativeBuilderBenchmark.RunCommandAsync(args).ConfigureAwait(false);
-        }
-
-        if (args.Length != 0
-            && args[0] is "--native-builder-write"
-                or "--native-builder-write-worker")
-        {
-            return await NativeBuilderWriteRegression.RunCommandAsync(args).ConfigureAwait(false);
-        }
-
-        if (args.Length != 0
-            && args[0] is "--native-builder-pair"
-                or "--native-builder-pair-worker")
-        {
-            return await NativeBuilderPairRegression.RunCommandAsync(args).ConfigureAwait(false);
-        }
-
-        if (args.Length != 0
-            && args[0] is "--native-builder-state"
-                or "--native-builder-state-worker")
-        {
-            return await NativeBuilderStateRegression.RunCommandAsync(args).ConfigureAwait(false);
-        }
-
-        if (args.Length != 0
             && args[0] is "--pooled-regression" or "--pooled-regression-worker")
         {
             return await PooledPerformanceRegression.RunCommandAsync(args).ConfigureAwait(false);
         }
 
-        if (args.Length != 0 && string.Equals(args[0], "--memory-native-handoff", StringComparison.Ordinal))
-        {
-            return await MemoryHandoffBenchmarks.RunCommandAsync(args).ConfigureAwait(false);
-        }
-
         if (args.Length != 0 && string.Equals(args[0], "--transfer-matrix", StringComparison.Ordinal))
         {
             return await TransferMatrixBenchmark.RunCommandAsync(args).ConfigureAwait(false);
-        }
-
-        if (args.Length != 0 && string.Equals(args[0], "--memory-cost", StringComparison.Ordinal))
-        {
-            return MemoryCostBenchmarks.RunCommand();
-        }
-
-        if (args.Length != 0
-            && args[0] is "--memory-echo" or "--memory-pipe-copy")
-        {
-            return await MemoryBenchmarks.RunCommandAsync(args).ConfigureAwait(false);
         }
 
         if (args.Length != 0 && string.Equals(args[0], "--shared-pool-rent", StringComparison.Ordinal))
@@ -485,7 +419,6 @@ internal static class Program
         DiagnosticAnalyzer[] analyzers =
         [
             new NativeAllocationAnalyzer(),
-            new NativeBuilderWriteAnalyzer(),
             .. additionalAnalyzers
         ];
         CompilationWithAnalyzers analyzed = compilation.WithAnalyzers(ImmutableArray.CreateRange(analyzers));

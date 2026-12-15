@@ -54,45 +54,4 @@ internal static partial class NativeGeneratedScenarios
             trace($"sparse-page cleanup seed={seed} iteration={iteration} allocatedPages=2 actualFrees=2 committed=0");
         }
     }
-
-    internal static void RunTighterGrowthAtTheCap(int seed, int iterations, int traceCapacity, Action<string> trace)
-    {
-        SeededRandom random = new(seed);
-        for (int iteration = 0; iteration < iterations; iteration++)
-        {
-            int initial = random.Next(1, 5);
-            int target = initial * 2 + 1;
-            int payload = random.Next(1, 1000);
-            long oldExtent = initial * 4L;
-            long targetExtent = target * 4L;
-            long overlapCap = oldExtent + targetExtent;
-            trace($"tight-growth seed={seed} iteration={iteration} initial={initial} target={target} payload={payload} oldExtent={oldExtent} replacement={targetExtent} overlapCap={overlapCap} tracing={traceCapacity}");
-            NativeMemoryBudget budget = new(overlapCap, traceCapacity);
-            using NativeBuilder<int> builder = new(budget, initial);
-            for (int index = 0; index < initial; index++) builder.Append(payload + index);
-            Require(builder.TryEnsureCapacity(target), "known-size tighter growth was refused solely for optional slack");
-            Require(builder.Capacity == target && budget.CaptureStatistics().CommittedBytes == targetExtent
-                && budget.CaptureStatistics().PeakAdmittedBytes == overlapCap && budget.CaptureStatistics().ReservedBytes == 0,
-                "tighter growth bypassed or misreported conservative overlap admission");
-            for (int index = initial; index < target; index++) builder.Append(payload + index);
-            int expectedSum = target * payload + target * (target - 1) / 2;
-            Require(!builder.TryEnsureCapacity(target + 1), "near-cap repeated growth exceeded full overlap");
-            NativeTransfer<int> owner = builder.Complete();
-            try
-            {
-                int actualSum = owner.Read(static view =>
-                {
-                    int sum = 0;
-                    for (int index = 0; index < view.Length; index++) sum += view[index];
-                    return sum;
-                });
-                Require(actualSum == expectedSum && budget.CaptureStatistics().CommittedBytes == targetExtent,
-                    "near-cap refusal or transfer damaged earlier output/charge");
-            }
-            finally { owner.Dispose(); }
-            Require(budget.CaptureStatistics().CommittedBytes == 0 && budget.CaptureStatistics().ReservedBytes == 0,
-                "near-cap growth terminal return leaked charge");
-            trace($"tight-growth cleanup seed={seed} iteration={iteration} checksum={expectedSum} committed=0 reserved=0");
-        }
-    }
 }

@@ -11,7 +11,8 @@ public enum NativeOwnerModel
     ThreadConfinedRegion,
     /// <summary>Thread-confined ordinary and scoped bump lanes with checked epochs.</summary>
     ThreadConfinedArena,
-    /// <summary>One growable unmanaged block with exclusive builder admission and destructive completion.</summary>
+    /// <summary>[wording: SingleWriterBuilder was removed with NativeBuilder&lt;T&gt;.]</summary>
+    [Obsolete("NativeOwnerModel.SingleWriterBuilder was removed with NativeBuilder<T>.", error: true)]
     SingleWriterBuilder = 7,
     /// <summary>One fixed zero-initialized unmanaged block with thread-confined bounded use.</summary>
     ThreadConfinedWorkspace = 8

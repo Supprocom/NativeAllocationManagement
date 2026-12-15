@@ -72,12 +72,10 @@ public sealed class NativeColdAccountingTests
         {
             Assert.Null(ThreadAccounting());
             NativeMemoryBudget budget = new(length);
-            Assert.True(budget.TryReserve<byte>(length, out NativeMemoryReservation<byte>? permission, out _));
-            try
+            using (NativePool<byte> pool = new(budget, preLease: 0, preAllocateBytes: 0, NativeMemoryReturn.Free))
             {
-                permission.Value.PrepareBacking();
-                using NativeTransfer<byte> owner = NativeMemoryReservation<byte>.Activate(ref permission, static writer => writer.Fill(7));
-                Assert.Equal(length * 7L, owner.Read(static view =>
+                using Pooled<byte> lease = pool.Rent(length, (byte)7);
+                Assert.Equal(length * 7L, lease.Read(static view =>
                 {
                     long sum = 0;
                     foreach (ref readonly byte value in view.AsSpan()) sum += value;
@@ -85,13 +83,9 @@ public sealed class NativeColdAccountingTests
                 }));
                 Assert.Null(ThreadAccounting());
             }
-            // Activation consumes the nullable ref permission on success/failure.
-#pragma warning disable CA1508
-            finally { permission?.Dispose(); }
-#pragma warning restore CA1508
+
             Assert.Null(ThreadAccounting());
             Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-            Assert.Equal(0, budget.CaptureAdmissionStatistics().OutstandingReservationCount);
         });
     }
 
@@ -104,13 +98,11 @@ public sealed class NativeColdAccountingTests
             OnFreshThread(static () =>
             {
                 Assert.Null(ThreadAccounting());
-                NativeMemoryBudget budget = new(16);
-                Assert.True(budget.TryReserve<int>(4, out NativeMemoryReservation<int>? permission, out _));
-                try
+                NativeMemoryBudget budget = new(64);
+                using (NativePool<int> pool = new(budget, preLease: 0, preAllocateBytes: 0, NativeMemoryReturn.Free))
                 {
                     Assert.Null(ThreadAccounting());
-                    using NativeTransfer<int> owner = NativeMemoryReservation<int>.Activate(ref permission,
-                        static writer => writer.Write(Input.AsSpan()));
+                    using Pooled<int> owner = pool.Rent(4, static writer => writer.Write(Input.AsSpan()));
                     Assert.NotNull(ThreadAccounting());
                     Assert.Equal(16, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
                     owner.Access(static view =>
@@ -121,9 +113,7 @@ public sealed class NativeColdAccountingTests
                     });
                     Assert.Equal(32, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
                 }
-#pragma warning disable CA1508
-                finally { permission?.Dispose(); }
-#pragma warning restore CA1508
+
                 Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
                 Assert.Equal(32, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
             });

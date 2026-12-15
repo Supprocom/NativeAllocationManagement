@@ -70,13 +70,6 @@
       "additionalProofs": ["NativeProductionAccountingTests.SaturatedGlobalEventHistoryCannotWrapOrThrowAfterAccounting", "NativeProductionAccountingTests.PreEpochReleaseAndResizeRespectMeasurementBoundaries"]
     },
     {
-      "name": "FinalizedTransferCount", "units": "transfers", "role": "history",
-      "definition": "Undisposed transfers whose storage the finalizer returned. A disposed transfer, or one the finalizer re-registered because an operation still held it, is not counted.",
-      "implementation": ["NativeMemoryAccounting.cs#Interlocked.Increment(ref _finalizedTransferCount)", "NativeTransfer.cs#NativeMemoryAccounting.RecordFinalizedTransfer();"],
-      "overflow": "Wraps like any Int64 Interlocked increment; not part of the saturating event history and not cleared by an epoch reset.",
-      "additionalProofs": ["NativeFinalizedTransferCountTests.AnUndisposedTransferCountsOnceWhenTheFinalizerFreesIt"]
-    },
-    {
       "name": "MetricsEpoch", "units": "measurement identity", "role": "identity",
       "definition": "Process-local non-reusing internal measurement epoch. Public capture and owner lifecycle changes do not advance it or provide reset authority.",
       "implementation": ["NativeMemoryAccounting.cs#long next = checked(CurrentMetricsEpoch + 1);", "NativeMemoryAccounting.cs#MetricsEpoch = CurrentMetricsEpoch,"],
@@ -158,7 +151,7 @@
       "definition": "Actual completed NAM-controlled unmanaged bulk copy/memmove bytes. Excludes empty or same-start no-ops, opaque realloc, managed-root assignment and arbitrary consumer copy operations.",
       "implementation": ["NativeMemoryAccounting.cs#AddHotHistory(metrics, ref metrics.CopiedBytes,"],
       "overflow": "Saturates with HistoryOverflowed after successful movement; initialization/output and ownership remain correct.",
-      "additionalProofs": ["NativeCopyAccountingTests.BuilderBulkAppendAndBoundedExportCountRealCopiesNotOpaqueRealloc", "NativeCopyAccountingTests.CopyHistorySaturatesAfterSuccessfulMovementWithoutAffectingOutput"]
+      "additionalProofs": ["NativeCopyAccountingTests.BoundedExportCountsRealCopiesAndExcludesEmptyRanges", "NativeCopyAccountingTests.CopyHistorySaturatesAfterSuccessfulMovementWithoutAffectingOutput"]
     }
   ]
 }

@@ -59,21 +59,36 @@ public sealed class NativeBudgetHistoryTests
     public void ReallocHistorySaturationCannotLoseTheReplacementOrItsCharge(int initialCapacity, int expectedCapacity)
     {
         NativeMemoryBudget budget = new(64);
-        using NativeBuilder<int> builder = new(budget, initialCapacity);
-        SetHistory(budget, "_reallocationCount", long.MaxValue);
-        Assert.True(builder.TryEnsureCapacity(2));
-        builder.Append(42);
-        NativeMemoryBudgetStatistics resized = budget.CaptureStatistics();
-        Assert.Equal(1, resized.ActiveAllocationCount);
-        Assert.Equal(1, resized.AllocationCount);
-        Assert.Equal(long.MaxValue, resized.ReallocationCount);
-        Assert.True(resized.HistoryOverflowed);
-        Assert.Equal(expectedCapacity, builder.Capacity);
-        Assert.Equal(expectedCapacity * sizeof(int), resized.CommittedBytes);
-        Assert.Equal(0, resized.ReservedBytes);
-        NativeTransfer<int> transfer = builder.Complete();
-        try { Assert.Equal(42, transfer.Read(static view => view[0])); }
-        finally { transfer.Dispose(); }
+        const long ownerId = 29;
+        NativeBlock block;
+        if (initialCapacity == 0)
+        {
+            block = new NativeBlock(IntPtr.Zero, 0, 0, budget, ownerId);
+        }
+        else
+        {
+            nuint initialBytes = (nuint)(initialCapacity * sizeof(int));
+            block = NativeBlockAllocator.Allocate(initialBytes, "TestOwner", "Allocate", budget, ownerId);
+        }
+
+        try
+        {
+            SetHistory(budget, "_reallocationCount", long.MaxValue);
+            int targetBytes = expectedCapacity * sizeof(int);
+            Assert.True(NativeBlockAllocator.TryResize<byte>(block, targetBytes, targetBytes, "TestOwner", "Reallocate", budget, throwOnBudgetFailure: true, out block, out _, ownerId));
+            NativeMemoryBudgetStatistics resized = budget.CaptureStatistics();
+            Assert.Equal(1, resized.ActiveAllocationCount);
+            Assert.Equal(1, resized.AllocationCount);
+            Assert.Equal(long.MaxValue, resized.ReallocationCount);
+            Assert.True(resized.HistoryOverflowed);
+            Assert.Equal((nuint)(expectedCapacity * sizeof(int)), block.ByteLength);
+            Assert.Equal(expectedCapacity * sizeof(int), resized.CommittedBytes);
+            Assert.Equal(0, resized.ReservedBytes);
+        }
+        finally
+        {
+            NativeBlockAllocator.Free(block);
+        }
         Assert.Equal(0, budget.CaptureStatistics().ActiveAllocationCount);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
@@ -82,12 +97,12 @@ public sealed class NativeBudgetHistoryTests
     public void RefusalHistorySaturationPreservesNonAllocatingExpectedExhaustion()
     {
         NativeMemoryBudget budget = new(16);
-        using NativeBuilder<int> builder = new(budget, 4);
-        builder.Append(42);
+        using NativeWorkspace<int> workspace = new(budget, 4);
+        workspace.Initialize(1, static writer => writer.Write(42));
         SetHistory(budget, "_rejectedAllocationCount", long.MaxValue);
-        Assert.False(builder.TryEnsureCapacity(5));
+        Assert.False(budget.TryReserve(4, out _));
         long before = GC.GetAllocatedBytesForCurrentThread();
-        Assert.False(builder.TryEnsureCapacity(5));
+        Assert.False(budget.TryReserve(4, out _));
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
         NativeMemoryBudgetStatistics refused = budget.CaptureStatistics();
         Assert.Equal(long.MaxValue, refused.RejectedAllocationCount);
@@ -95,7 +110,7 @@ public sealed class NativeBudgetHistoryTests
         Assert.Equal(16, refused.CommittedBytes);
         Assert.Equal(0, refused.ReservedBytes);
         Assert.Equal(1, refused.ActiveAllocationCount);
-        Assert.Equal(1, builder.Count);
+        Assert.Equal(1, workspace.Length);
     }
 
     [Fact]

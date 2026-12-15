@@ -16,8 +16,8 @@ internal static class NativeAdmissionFullCostMeasurement
     internal const int WarmupCycles = 32;
     private static readonly int[] Lengths = [32_768, 16_384, 4_096, 1_024];
     private static readonly int[] Offsets = [0, 32_768, 49_152, 53_248];
-    private static readonly NativeLeaseInitializer<byte> Fill = static writer => writer.Fill(7);
-    private static readonly NativeLeaseFunc<byte, long> Check = static view => Verify(view.AsSpan());
+    private static readonly NativeLayoutInitializer<NativeLayoutField<byte>> Fill = static (writer, field) => writer.Region(field).Fill(7);
+    private static readonly NativeLayoutFunc<NativeLayoutField<byte>, long> Check = static (view, field) => Verify(view.Region(field));
     private static readonly JsonSerializerOptions ReportJsonOptions = new()
     {
         Converters = { new NativeExtentJsonConverter() }
@@ -77,8 +77,8 @@ internal static class NativeAdmissionFullCostMeasurement
             if (trace is not null && nativeSchedule!.Budget.CopyTraceTo(trace) != trace.Length)
                 throw new InvalidDataException("Retained trace count differs from the actual copy.");
             ManagedAdmissionObservation? managed = managedSchedule?.Capture();
-            NativeMemoryReservationStatistics? movedPermission = nativeSchedule?.LastPermission?.CaptureSnapshot();
-            NativeTransferStatistics? movedOwner = nativeSchedule?.LastOwner?.CaptureSnapshot();
+            NativeMemoryReservationStatistics? movedPermission = nativeSchedule?.LastPermission?.CaptureSnapshot().Reservation;
+            NativeLayoutStatistics? movedOwner = nativeSchedule?.LastOwner?.CaptureSnapshot();
             NativeMemoryStatistics terminal = NativeMemoryDiagnostics.Snapshot();
             phases[3] = clock.End("terminal cleanup and diagnostics", 1, 0, process);
             if (original.MetricsEpoch != terminal.MetricsEpoch) throw new InvalidOperationException("The process accounting epoch changed.");
@@ -106,7 +106,7 @@ internal static class NativeAdmissionFullCostMeasurement
                 && admission.Value.BackingPreparationCount == 6 * visits && admission.Value.ActivationCount == 5 * visits
                 && admission.Value.CancelledReservationCount == 2 * visits
                 && movedPermission is { ReservationMoveCount: 1, Outcome: NativeMemoryReservationOutcome.Activated, HasReservationReturnObligation: false }
-                && movedOwner is { MoveCount: 1, HasReturnObligation: false, OwnedBackingBytes: 0 }
+                && movedOwner is { InitializedRegionCount: 0, LogicalInitializedBytes: 0, Reservation: { AuthorityVersion: 2, OwnedBackingBytes: 0, HasReservationReturnObligation: false } }
                 : managed is { PeakAdmittedBytes: CapacityBytes, PeakLiveBackingBytes: CapacityBytes }
                     && managed.Value.AdmissionCount == 7 * visits && managed.Value.RefusalCount == 3 * visits
                     && managed.Value.PendingCancellationCount == visits && managed.Value.PreparedCancellationCount == visits
@@ -129,10 +129,6 @@ internal static class NativeAdmissionFullCostMeasurement
 
     internal static long ExpectedChecksum(int cycles) => checked(cycles * 838_656L);
 
-    // Trace extents are numeric native-width quantities, not native addresses.
-    // JSON natively supports UInt64 but deliberately rejects System.UIntPtr.
-    // This output-only worker policy preserves every actual event field; it
-    // does not change the runtime API or enter any measured phase.
     private sealed class NativeExtentJsonConverter : JsonConverter<nuint>
     {
         public override nuint Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
@@ -154,51 +150,74 @@ internal static class NativeAdmissionFullCostMeasurement
 
     private sealed class NativeSchedule : IDisposable
     {
-        private readonly NativeMemoryReservation<byte>?[] _permissions = new NativeMemoryReservation<byte>?[4];
-        private readonly NativeTransfer<byte>?[] _owners = new NativeTransfer<byte>?[4];
+        private readonly NativeLayout[] _layouts = new NativeLayout[4];
+        private readonly NativeLayoutField<byte>[] _fields = new NativeLayoutField<byte>[4];
+        private readonly NativeLayoutReservation?[] _permissions = new NativeLayoutReservation?[4];
+        private readonly NativeLayoutOwner?[] _owners = new NativeLayoutOwner?[4];
         internal NativeMemoryBudget Budget { get; }
-        internal NativeMemoryReservation<byte>? LastPermission { get; private set; }
-        internal NativeTransfer<byte>? LastOwner { get; private set; }
-        internal NativeSchedule(bool trace) => Budget = new(CapacityBytes, trace ? 64 : 0);
+        internal NativeLayoutReservation? LastPermission { get; private set; }
+        internal NativeLayoutOwner? LastOwner { get; private set; }
+
+        internal NativeSchedule(bool trace)
+        {
+            Budget = new(CapacityBytes, trace ? 64 : 0);
+            for (int index = 0; index < Lengths.Length; index++)
+            {
+                NativeLayoutBuilder builder = new(1);
+                _fields[index] = builder.Add<byte>(Lengths[index]);
+                _layouts[index] = builder.Build();
+            }
+        }
 
         internal long Visit()
         {
-            NativeMemoryReservation<byte>? probe = null;
-            NativeTransfer<byte>? replacement = null;
+            NativeLayoutReservation? replacementPermission = null;
+            NativeLayoutOwner? replacement = null;
             try
             {
-                for (int index = 0; index < Lengths.Length; index++) _permissions[index] = Admit(Lengths[index]);
-                _permissions[1] = NativeMemoryReservation<byte>.Move(ref _permissions[1]);
+                for (int index = 0; index < Lengths.Length; index++) _permissions[index] = AdmitLayout(_layouts[index]);
+                _permissions[1] = NativeLayoutReservation.Move(ref _permissions[1]);
                 LastPermission = _permissions[1];
-                probe = Admit(ProbeBytes);
-                Refuse(1);
-                probe.Value.Dispose(); probe = null;
-                foreach (NativeMemoryReservation<byte>? permission in _permissions) permission!.Value.PrepareBacking();
-                probe = Admit(ProbeBytes);
-                probe.Value.PrepareBacking();
-                Refuse(1);
-                probe.Value.Dispose(); probe = null;
+                using (NativeMemoryReservation<byte> probe = Admit(ProbeBytes))
+                {
+                    Refuse(1);
+                }
+
+                foreach (NativeLayoutReservation? permission in _permissions) permission!.Value.PrepareBacking();
+                using (NativeMemoryReservation<byte> probe = Admit(ProbeBytes))
+                {
+                    probe.PrepareBacking();
+                    Refuse(1);
+                }
+
                 long checksum = 0;
                 for (int index = 0; index < Lengths.Length; index++)
                 {
-                    _owners[index] = NativeMemoryReservation<byte>.Activate(ref _permissions[index], Fill);
-                    _owners[index] = NativeTransfer<byte>.Move(ref _owners[index]);
-                    checksum += _owners[index]!.Value.Read(Check);
+                    _owners[index] = NativeLayoutReservation.Activate(ref _permissions[index], _fields[index], Fill);
+                    _owners[index] = NativeLayoutOwner.Move(ref _owners[index]);
+                    checksum += _owners[index]!.Value.Read(_fields[index], Check);
                 }
                 Refuse(16_384);
-                foreach (ref NativeTransfer<byte>? owner in _owners.AsSpan(1)) Return(ref owner);
-                probe = Admit(32_768);
-                probe.Value.PrepareBacking();
-                replacement = NativeMemoryReservation<byte>.Activate(ref probe, Fill);
-                replacement = NativeTransfer<byte>.Move(ref replacement);
+                foreach (ref NativeLayoutOwner? owner in _owners.AsSpan(1)) Return(ref owner);
+                replacementPermission = AdmitLayout(_layouts[0]);
+                replacementPermission.Value.PrepareBacking();
+                replacement = NativeLayoutReservation.Activate(ref replacementPermission, _fields[0], Fill);
+                replacement = NativeLayoutOwner.Move(ref replacement);
                 LastOwner = replacement;
-                checksum += replacement.Value.Read(Check);
-                checksum += _owners[0]!.Value.Read(Check);
+                checksum += replacement.Value.Read(_fields[0], Check);
+                checksum += _owners[0]!.Value.Read(_fields[0], Check);
                 Return(ref _owners[0]);
                 Return(ref replacement);
                 return checksum;
             }
-            finally { probe?.Dispose(); replacement?.Dispose(); Dispose(); }
+            finally { replacementPermission?.Dispose(); replacement?.Dispose(); Dispose(); }
+        }
+
+        private NativeLayoutReservation AdmitLayout(NativeLayout layout)
+        {
+            if (!layout.TryReserve(Budget, out NativeLayoutReservation? permission, out NativeMemoryAdmissionExhaustionReason reason)
+                || reason != NativeMemoryAdmissionExhaustionReason.None) throw new InvalidDataException("Declared layout admission was refused.");
+            return permission.Value;
         }
 
         private NativeMemoryReservation<byte> Admit(int bytes)
@@ -219,7 +238,7 @@ internal static class NativeAdmissionFullCostMeasurement
                 throw new InvalidDataException("Expected refusal lost its distinct reason.");
         }
 
-        private static void Return(ref NativeTransfer<byte>? owner)
+        private static void Return(ref NativeLayoutOwner? owner)
         {
             owner!.Value.Dispose();
             owner = null;
@@ -236,9 +255,6 @@ internal static class NativeAdmissionFullCostMeasurement
         }
     }
 
-    // Lexical single-threaded jobs need no reference counting, stale-native
-    // version banks or per-producer wrapper. Storage authority and permission
-    // are distinct: retained backing is charged once, not once per reuse.
     private sealed class ManagedSchedule : IDisposable
     {
         private byte[]? _retained;
@@ -398,6 +414,6 @@ internal sealed record AdmissionFullCostReport(AdmissionFullCostImplementation I
     long Checksum, long ExpectedChecksum, long WarmupChecksum, long ExpectedWarmupChecksum,
     NativeMemoryStatistics ProcessBefore, NativeMemoryStatistics ProcessAfter, NativeMemoryBudgetStatistics? Budget,
     NativeMemoryAdmissionStatistics? Admission, NativeMemoryTraceEvent[]? Trace,
-    NativeMemoryReservationStatistics? MovedPermission, NativeTransferStatistics? MovedOwner,
+    NativeMemoryReservationStatistics? MovedPermission, NativeLayoutStatistics? MovedOwner,
     ManagedAdmissionObservation? ManagedBeforeCleanup, ManagedAdmissionObservation? Managed,
     bool ExactOutput, bool ExactCleanup, bool ExactAccounting, string MemoryDomain, string MeasurementScope);

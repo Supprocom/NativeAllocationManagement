@@ -55,7 +55,6 @@ public sealed class NativeLayoutDiagnosticContractTests
                 NativeLayoutDiagnosticOracle.Verify(owner.CaptureSnapshot(), expected, "aligned-active");
                 Assert.Equal(37, owner.Read((first, second), static (view, fields) => view.Region(fields.first)[0]
                     + view.Region(fields.second)[0] + view.Region(fields.second)[1]));
-                expected = expected with { Ownership = expected.Ownership with { PeakBorrowCount = 1 } };
                 NativeLayoutDiagnosticOracle.Verify(owner.CaptureSnapshot(), expected, "aligned-read-ended");
             }
             finally { owner.Dispose(); }
@@ -97,7 +96,6 @@ public sealed class NativeLayoutDiagnosticContractTests
         expected = expected with
         {
             InitializationCompleted = cancellation,
-            Ownership = expected.Ownership.Returned(),
             Reservation = expected.Reservation with
             {
                 BindingIsActive = false,
@@ -136,7 +134,6 @@ public sealed class NativeLayoutDiagnosticContractTests
         finally { permission.Value.Dispose(); NativeMemoryTestHooks.Reset(); }
         expected = expected with
         {
-            Ownership = expected.Ownership.Returned(),
             Reservation = expected.Reservation with
             { BindingIsActive = false, Outcome = NativeMemoryReservationOutcome.Cancelled, HasReservationReturnObligation = false, OwnedBackingBytes = 0 }
         };
@@ -145,36 +142,33 @@ public sealed class NativeLayoutDiagnosticContractTests
     }
 
     [Fact]
-    public void FailedCopyPublicationPreservesActualCopyButNoPublishedOwner()
+    public void SaturatedReservationFailureHistorySetsLayoutOverflowFlag()
     {
-        using NativeLayoutOwner owner = CreateByteOwner(out NativeLayoutField<byte> field, out NativeMemoryBudget budget,
-            out NativeLayoutDiagnosticOracle.Statistics expected);
+        NativeLayoutBuilder builder = new(1);
+        builder.Add<byte>(3);
+        NativeLayout layout = builder.Build();
+        NativeMemoryBudget budget = new(3);
+        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
+        NativeLayoutDiagnosticOracle.Statistics expected = NativeLayoutDiagnosticOracle.Pending(layout.Id, budget.Id,
+            permission.Value.Id, 1, 3, 3, 1);
         try
         {
-            NativeMemoryTestHooks.FailAtManagedPublicationBoundary(8);
-            Assert.Throws<InvalidOperationException>(() => owner.DetachField(field, budget));
-            expected = expected with { CopiedBytes = 3, Ownership = expected.Ownership with { PeakBorrowCount = 1 } };
-            NativeLayoutDiagnosticOracle.Verify(owner.CaptureSnapshot(), expected, "copied-publication-failed");
-            Assert.Equal(3, budget.CaptureStatistics().CommittedBytes);
-            Assert.Equal(1, budget.CaptureStatistics().FreeCount);
+            object control = permission.Value.ControlForTest()!;
+            typeof(NativeMemoryReservationControl<byte>).GetField("_preparationFailures", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
+            NativeMemoryTestHooks.FailNextAllocation();
+            Assert.Throws<NativeAllocationFailedException>(() => permission.Value.PrepareBacking());
+            expected = expected with
+            {
+                HistoryOverflowed = true,
+                Reservation = expected.Reservation with { BackingPreparationFailureCount = long.MaxValue, HistoryOverflowed = true }
+            };
+            NativeLayoutDiagnosticOracle.Verify(permission.Value.CaptureSnapshot(), expected, "saturated-preparation-failures");
         }
-        finally { NativeMemoryTestHooks.Reset(); }
-    }
-
-    [Fact]
-    public void SaturatedRealCopyHistoriesPreserveAllExactFields()
-    {
-        using NativeLayoutOwner owner = CreateByteOwner(out NativeLayoutField<byte> field, out NativeMemoryBudget budget,
-            out NativeLayoutDiagnosticOracle.Statistics expected);
-        object control = owner.ControlForTest()!;
-        typeof(NativeLayoutControl).GetField("_copiedBytes", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
-        typeof(NativeLayoutControl).GetField("_detachedOwners", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
-        using NativeTransfer<byte> copy = owner.DetachField(field, budget);
-        expected = expected with
-        { CopiedBytes = long.MaxValue, DetachedOwnerCount = long.MaxValue, HistoryOverflowed = true, Ownership = expected.Ownership with { PeakBorrowCount = 1 } };
-        NativeLayoutDiagnosticOracle.Verify(owner.CaptureSnapshot(), expected, "real-saturating-copy");
-        Assert.Equal(6, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(34, copy.Read(static view => view[0] + view[2]));
+        finally
+        {
+            NativeMemoryTestHooks.Reset();
+            permission?.Dispose();
+        }
     }
 
     [Fact]
@@ -198,7 +192,6 @@ public sealed class NativeLayoutDiagnosticContractTests
             Assert.Null(permission);
             expected = expected with
             {
-                Ownership = expected.Ownership with { Lifecycle = NativeTransferLifecycle.Retiring, PayloadReturnFailureCount = 1 },
                 Reservation = expected.Reservation with
                 { BindingIsActive = false, Outcome = NativeMemoryReservationOutcome.InitializationFailed, ReturnFailureCount = 1 }
             };
@@ -207,7 +200,6 @@ public sealed class NativeLayoutDiagnosticContractTests
             Assert.True(numericAlias.TryCompletePayloadReturn());
             expected = expected with
             {
-                Ownership = expected.Ownership.Returned(),
                 Reservation = expected.Reservation with { OwnedBackingBytes = 0, HasReservationReturnObligation = false }
             };
             NativeLayoutDiagnosticOracle.Verify(numericAlias.CaptureSnapshot(), expected, "retry-returned");
@@ -234,6 +226,7 @@ public sealed class NativeLayoutDiagnosticContractTests
             Type actualType = typeof(NativeMemoryBudget).Assembly.GetType(schema.GetProperty("schema").GetString()!, throwOnError: true)!;
             Type expectedType = typeof(NativeLayoutDiagnosticOracle).GetNestedType(schema.GetProperty("expected").GetString()!, BindingFlags.NonPublic)!;
             PropertyInfo[] actual = actualType.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+                .Where(static property => property.GetCustomAttribute<ObsoleteAttribute>()?.IsError != true)
                 .OrderBy(static property => property.Name, StringComparer.Ordinal).ToArray();
             PropertyInfo[] expected = expectedType.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
                 .OrderBy(static property => property.Name, StringComparer.Ordinal).ToArray();
@@ -243,7 +236,6 @@ public sealed class NativeLayoutDiagnosticContractTests
                 Assert.Equal(actual[index].Name, expected[index].Name);
                 Type expectedProperty = expected[index].Name switch
                 {
-                    nameof(NativeLayoutStatistics.Ownership) => typeof(NativeTransferStatistics),
                     nameof(NativeLayoutStatistics.Reservation) => typeof(NativeMemoryReservationStatistics),
                     _ => expected[index].PropertyType
                 };
@@ -262,28 +254,14 @@ public sealed class NativeLayoutDiagnosticContractTests
                 VerifyTestReference(field.GetProperty("proof").GetString()!);
             }
         }
-        Assert.Equal(17, total);
+        Assert.Equal(16, total);
     }
 
     private static int ActualPayloadOffset(object control, int alignment)
     {
-        NativeBlock block = ((NativeBlockSlot)typeof(NativeTransferControl<byte>).GetField("_block", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(control)!).Value;
+        NativeBlock block = ((NativeBlockSlot)typeof(NativeMemoryReservationControl<byte>).GetField("_block", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(control)!).Value;
         nuint remainder = (nuint)block.Pointer % (nuint)alignment;
         return remainder == 0 ? 0 : checked(alignment - (int)remainder);
-    }
-
-    private static NativeLayoutOwner CreateByteOwner(out NativeLayoutField<byte> field, out NativeMemoryBudget budget,
-        out NativeLayoutDiagnosticOracle.Statistics expected)
-    {
-        NativeLayoutBuilder builder = new(1);
-        field = builder.Add<byte>(3);
-        NativeLayout layout = builder.Build();
-        budget = new(6);
-        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
-        expected = NativeLayoutDiagnosticOracle.Activated(NativeLayoutDiagnosticOracle.Prepared(
-            NativeLayoutDiagnosticOracle.Pending(layout.Id, budget.Id, permission.Value.Id, 1, 3, 3, 1)), 3);
-        try { return NativeLayoutReservation.Activate(ref permission, field, static (writer, token) => writer.Region(token).Fill(17)); }
-        finally { permission?.Dispose(); }
     }
 
     private static void VerifyTestReference(string reference)

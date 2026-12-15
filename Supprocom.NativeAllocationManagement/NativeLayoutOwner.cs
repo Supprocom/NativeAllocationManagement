@@ -68,11 +68,11 @@ public readonly struct NativeLayoutOwner : IDisposable
     /// <summary>Mutates typed fields in one bounded synchronous borrow, using explicit caller state.</summary>
     public void Access<TState>(TState state, NativeLayoutAction<TState> action) where TState : allows ref struct =>
         Control(nameof(Access)).AccessLayout(_authorityVersion, state, action);
-    /// <summary>Copies a checked field into independently admitted unique ownership; the source is preserved on failure.</summary>
-    /// <remarks>Temporary overlap is charged before copying. This is explicit copy, not a view or transfer of the source field.</remarks>
+    /// <summary>[wording: NativeLayoutOwner.DetachField was removed with NativeTransfer&lt;T&gt;.]</summary>
+    [Obsolete("NativeLayoutOwner.DetachField was removed with NativeTransfer<T>. Read or copy field spans inside Read or Access instead.", error: true)]
     public NativeTransfer<T> DetachField<T>(NativeLayoutField<T> field, NativeMemoryBudget budget,
         CancellationToken cancellationToken = default) where T : unmanaged =>
-        Control(nameof(DetachField)).DetachField(_authorityVersion, field, budget, cancellationToken);
+        throw new NotSupportedException("NativeLayoutOwner.DetachField was removed.");
     /// <summary>Returns unique payload authority exactly once, rejecting stale or entered ownership.</summary>
     public void Dispose() => Control(nameof(Dispose)).Dispose(_authorityVersion);
     /// <summary>Samples actual layout/control metadata, available on stale and returned non-default aliases.</summary>
@@ -88,8 +88,9 @@ public readonly record struct NativeLayoutStatistics
 {
     /// <summary>Immutable descriptor identity.</summary>
     public long LayoutId { get; init; }
-    /// <summary>Actual unique control state and complete backing extent; initialized bytes describe typed payload only.</summary>
-    public NativeTransferStatistics Ownership { get; init; }
+    /// <summary>[wording: NativeLayoutStatistics.Ownership was removed with NativeTransferStatistics.]</summary>
+    [Obsolete("NativeLayoutStatistics.Ownership was removed with NativeTransfer<T>. Inspect Reservation and layout properties on NativeLayoutStatistics instead.", error: true)]
+    public NativeTransferStatistics Ownership { get => default; init { } }
     /// <summary>Actual admission/control history over the same owner, not a second backing charge.</summary>
     public NativeMemoryReservationStatistics Reservation { get; init; }
     /// <summary>Declared regions, including empty fields.</summary>

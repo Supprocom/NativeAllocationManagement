@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 namespace Supprocom.NativeAllocationManagement;
 
 internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
@@ -8,30 +6,19 @@ internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
     private int _payloadOffset;
     private bool _layoutPrepared;
     private bool _initializationCompleted;
-    private long _copiedBytes;
-    private long _detachedOwners;
-    private bool _layoutHistoryOverflowed;
 
     internal NativeLayoutControl(NativeMemoryBudget budget, long ownerId, NativeLayout layout)
         : base(budget, ownerId, layout.BackingBytes) => _layout = layout;
 
-    internal override NativeTransferStatistics CaptureSnapshot(long bindingVersion)
-    {
-        NativeTransferStatistics actual = base.CaptureSnapshot(bindingVersion);
-        return actual with
-        {
-            ControlFieldBytes = actual.ControlFieldBytes + IntPtr.Size + sizeof(int) + 2L * sizeof(long) + 3L * sizeof(bool)
-        };
-    }
+    internal override long ControlFieldBytes =>
+        base.ControlFieldBytes + IntPtr.Size + sizeof(int) + 2L * sizeof(bool);
 
     internal NativeLayoutStatistics CaptureLayout(long version)
     {
-        NativeTransferStatistics actual = CaptureSnapshot(version);
         bool published = HasActivated && !StorageReturned;
         return new()
         {
             LayoutId = _layout.Id,
-            Ownership = actual,
             Reservation = CaptureReservation(version),
             RegionCount = _layout.RegionCount,
             InitializedRegionCount = published ? _layout.RegionCount : 0,
@@ -44,9 +31,9 @@ internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
             LayoutIsPrepared = _layoutPrepared,
             InitializationCompleted = _initializationCompleted,
             DescriptorFieldBytes = _layout.MetadataFieldBytes,
-            CopiedBytes = Volatile.Read(ref _copiedBytes),
-            DetachedOwnerCount = Volatile.Read(ref _detachedOwners),
-            HistoryOverflowed = actual.HistoryOverflowed || Volatile.Read(ref _layoutHistoryOverflowed)
+            CopiedBytes = 0,
+            DetachedOwnerCount = 0,
+            HistoryOverflowed = ReservationHistoryOverflowed
         };
     }
 
@@ -145,67 +132,5 @@ internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
         bool lone = EnterTransferOperation(version, "NativeLayoutOwner.Access");
         try { action(new(_layout, new Span<byte>((byte*)OwnedBlock.Pointer + _payloadOffset, _layout.ExtentBytes)), state); }
         finally { ExitTransferOperation(lone); GC.KeepAlive(this); }
-    }
-
-    internal unsafe NativeTransfer<T> DetachField<T>(long version, NativeLayoutField<T> field,
-        NativeMemoryBudget budget, CancellationToken cancellationToken) where T : unmanaged
-    {
-        ArgumentNullException.ThrowIfNull(budget);
-        NativeLayoutRegion region = _layout.Region(field);
-        cancellationToken.ThrowIfCancellationRequested();
-        bool lone = EnterTransferOperation(version, "NativeLayoutOwner.DetachField");
-        try
-        {
-            if (!budget.TryReserve<T>(region.Length, out NativeMemoryReservation<T>? permission, out _))
-            {
-                NativeMemoryBudgetStatistics actual = budget.CaptureStatistics();
-                throw new NativeMemoryBudgetExceededException(budget.Id, budget.CapacityBytes,
-                    (nuint)region.Bytes, actual.CapacityBytes - actual.CommittedBytes - actual.ReservedBytes);
-            }
-            try
-            {
-                NativeAdmittedInitializer<T, CopyState<T>> copyInitializer = static (writer, context) =>
-                {
-                    writer.CopyDirectInitialization(context.Values);
-                    context.Source.RecordLayoutHistory(ref context.Source._copiedBytes, (long)context.Values.Length * Unsafe.SizeOf<T>());
-                    NativeMemoryTestHooks.CheckManagedPublicationBoundary("NativeLayoutOwner.DetachField", 8, "field copy observation after actual copy and before publication");
-                };
-                var control = (NativeMemoryReservationControl<T>)permission.Value.Control!;
-                permission = null;
-                ReadOnlySpan<T> source = new((byte*)OwnedBlock.Pointer + _payloadOffset + region.Offset, region.Length);
-                long destinationVersion = control.ActivateWithState(1, copyInitializer, new CopyState<T>(this, source), cancellationToken);
-                RecordLayoutHistory(ref _detachedOwners, 1);
-                NativeMemoryBudget sourceBudget = OwnedBlock.Budget!;
-                if (sourceBudget.TraceEnabled)
-                    sourceBudget.RecordOwnershipTransition(NativeMemoryTraceKind.Detached, Id, control.Id, (nuint)region.Bytes,
-                        BackingOrdinal);
-                return NativeTransfer<T>.CreateAdmitted(control, destinationVersion);
-            }
-            finally { permission?.Dispose(); }
-        }
-        finally { ExitTransferOperation(lone); GC.KeepAlive(this); }
-    }
-
-    private void RecordLayoutHistory(ref long history, long delta)
-    {
-        long observed = Volatile.Read(ref history);
-        while (true)
-        {
-            bool overflow = delta > long.MaxValue - observed;
-            long next = overflow ? long.MaxValue : observed + delta;
-            long competing = Interlocked.CompareExchange(ref history, next, observed);
-            if (competing == observed)
-            {
-                if (overflow) Volatile.Write(ref _layoutHistoryOverflowed, true);
-                return;
-            }
-            observed = competing;
-        }
-    }
-
-    private readonly ref struct CopyState<T>(NativeLayoutControl source, ReadOnlySpan<T> values)
-    {
-        internal NativeLayoutControl Source { get; } = source;
-        internal ReadOnlySpan<T> Values { get; } = values;
     }
 }

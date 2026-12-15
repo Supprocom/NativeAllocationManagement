@@ -8,45 +8,20 @@ public sealed class NativeCopyAccountingTests
     private static readonly int[] OverlappedOutput = [1, 1, 2, 3];
 
     [Fact]
-    public void BorrowedAppendCountsCompletedCopyEvenWhenItsCallbackFails()
+    public void BoundedExportCountsRealCopiesAndExcludesEmptyRanges()
     {
         NativeMemoryTestHooks.Reset();
         try
         {
-            using NativeBuilder<int> completed = new(preLease: 4);
-            completed.Borrow(static (scoped ref NativeBuilderBorrow<int> borrow) => borrow.Append(Input.AsSpan()));
-            Assert.Equal(16, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
-            using NativeTransfer<int> transfer = completed.Complete();
-            Assert.Equal(29, transfer.Read(static view => view[3]));
-            using NativeBuilder<int> failed = new(preLease: 4);
-            Assert.Throws<InvalidOperationException>(() => failed.Borrow(static (scoped ref NativeBuilderBorrow<int> borrow) =>
+            using NativeWorkspace<int> workspace = new(preLease: 4);
+            workspace.Initialize(4, static writer =>
             {
-                borrow.Append(Input.AsSpan());
-                throw new InvalidOperationException("Borrow failed after completed copy.");
-            }));
-            Assert.Equal(32, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
-            // The failed builder returned its block once: parked for the next
-            // builder, which records no free, or freed.
-            Assert.Equal(1, NativeMemoryDiagnostics.Snapshot().FreeCount + KeptStorage.InCurrentEpoch<int>().Count);
-        }
-        finally { NativeMemoryTestHooks.Reset(); }
-    }
-
-    [Fact]
-    public void BuilderBulkAppendAndBoundedExportCountRealCopiesNotOpaqueRealloc()
-    {
-        NativeMemoryTestHooks.Reset();
-        try
-        {
-            using NativeBuilder<int> builder = new(preLease: 1);
-            builder.Append(Input.AsSpan(0, 3));
-            builder.Append(29);
+                writer.Write(Input.AsSpan(0, 3));
+                writer.Write(29);
+            });
             Assert.Equal(12, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
-            Assert.True(builder.TryEnsureCapacity(128));
-            Assert.Equal(12, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
-            using NativeTransfer<int> transfer = builder.Complete();
             int[] exported = new int[4];
-            transfer.Access(view => view.CopyTo(exported));
+            workspace.Access(view => view.CopyTo(exported));
             Assert.Equal(Input, exported);
             Assert.Equal(28, NativeMemoryDiagnostics.Snapshot().CopiedBytes);
         }

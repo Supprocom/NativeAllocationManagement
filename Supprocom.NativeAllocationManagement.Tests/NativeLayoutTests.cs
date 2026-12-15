@@ -42,7 +42,7 @@ public sealed class NativeLayoutTests
         Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
         permission.Value.PrepareBacking();
         object control = permission.Value.ControlForTest()!;
-        NativeBlock block = ((NativeBlockSlot)typeof(NativeTransferControl<byte>).GetField("_block", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(control)!).Value;
+        NativeBlock block = ((NativeBlockSlot)typeof(NativeMemoryReservationControl<byte>).GetField("_block", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(control)!).Value;
         NativeLayoutStatistics prepared = permission.Value.CaptureSnapshot();
         // Three bytes followed by an aligned pair of ints: these expectations
         // come from the declared shape, not from the descriptor's own totals.
@@ -69,9 +69,9 @@ public sealed class NativeLayoutTests
             NativeLayoutStatistics actual = owner.CaptureSnapshot();
             Assert.Equal(11, actual.LogicalInitializedBytes);
             Assert.Equal(2, actual.InitializedRegionCount);
-            Assert.Equal(layout.BackingBytes, actual.Ownership.OwnedBackingBytes);
+            Assert.Equal(layout.BackingBytes, actual.Reservation.OwnedBackingBytes);
             Assert.Equal(layout.BackingBytes - 11, NativeMemoryDiagnostics.Snapshot().StorageClearBytes - before.StorageClearBytes);
-            Assert.Equal(0, actual.Ownership.MoveCount);
+            Assert.Equal(1, actual.Reservation.AuthorityVersion);
         }
         finally { owner.Dispose(); }
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
@@ -113,7 +113,7 @@ public sealed class NativeLayoutTests
         using NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, 0, static (_, _) => { });
         Assert.Equal(emptyField ? 1 : 0, owner.CaptureSnapshot().InitializedRegionCount);
         Assert.True(owner.CaptureSnapshot().InitializationCompleted);
-        Assert.Equal(0, owner.CaptureSnapshot().Ownership.OwnedBackingBytes);
+        Assert.Equal(0, owner.CaptureSnapshot().Reservation.OwnedBackingBytes);
         Assert.Equal(0, owner.CaptureSnapshot().LayoutExtentBytes);
         Assert.Equal(0, owner.CaptureSnapshot().InterRegionPaddingBytes);
         Assert.Equal(0, owner.CaptureSnapshot().AlignmentSlackBytes);
@@ -137,9 +137,6 @@ public sealed class NativeLayoutTests
         Assert.True(first.TryReserve(budget, out NativeLayoutReservation? permission, out _));
         using NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, field, static (writer, token) => writer.Region(token).Write(17));
         Assert.Throws<ArgumentException>(() => owner.Read(foreign, static (view, token) => view.Region(token)[0]));
-        NativeMemoryBudget destination = new(4);
-        Assert.Throws<ArgumentException>(() => owner.DetachField(foreign, destination));
-        Assert.Equal(0, destination.CaptureAdmissionStatistics().AdmittedReservationCount);
     }
 
     [Fact]
@@ -217,42 +214,10 @@ public sealed class NativeLayoutTests
         {
             Assert.Equal(0, activationBytes);
             Assert.Equal(0, operationBytes);
-            Assert.Equal(10_000, current.CaptureSnapshot().Ownership.MoveCount);
+            Assert.Equal(10_001, current.CaptureSnapshot().Reservation.AuthorityVersion);
             Assert.Equal(17, current.Read(field, read));
         }
         finally { current.Dispose(); }
-    }
-
-    [Fact]
-    public void DetachChargesTemporaryOverlapCopiesExactlyAndPreservesTheSourceOnFailure()
-    {
-        NativeLayoutBuilder builder = new(1);
-        NativeLayoutField<int> field = builder.Add<int>(2);
-        NativeLayout layout = builder.Build();
-        NativeMemoryBudget budget = new(layout.BackingBytes + 8L);
-        NativeLayoutOwner owner = Create(layout, field, budget);
-        NativeMemoryBudget full = new(7);
-        Assert.Throws<NativeMemoryBudgetExceededException>(() => owner.DetachField(field, full));
-        Assert.Equal(0, owner.CaptureSnapshot().CopiedBytes);
-        Assert.Equal(0, full.CaptureStatistics().ReservedBytes);
-        NativeMemoryTestHooks.FailNextAllocation();
-        Assert.Throws<NativeAllocationFailedException>(() => owner.DetachField(field, budget));
-        Assert.Equal(layout.BackingBytes, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(0, budget.CaptureStatistics().ReservedBytes);
-        NativeMemoryStatistics before = NativeMemoryDiagnostics.Snapshot();
-        NativeTransfer<int> detached = owner.DetachField(field, budget);
-        try
-        {
-            Assert.Equal(layout.BackingBytes + 8L, budget.CaptureStatistics().PeakAdmittedBytes);
-            Assert.Equal(8, owner.CaptureSnapshot().CopiedBytes);
-            Assert.Equal(8, NativeMemoryDiagnostics.Snapshot().CopiedBytes - before.CopiedBytes);
-            Assert.Equal(1, owner.CaptureSnapshot().DetachedOwnerCount);
-            owner.Dispose();
-            Assert.Equal(8, budget.CaptureStatistics().CommittedBytes);
-            Assert.Equal(17, detached.Read(static view => view[1]));
-        }
-        finally { detached.Dispose(); }
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 
     [Fact]
@@ -298,34 +263,32 @@ public sealed class NativeLayoutTests
                 return view.Region(field)[0];
             });
             Assert.Equal(layout.Id, current.CaptureSnapshot().LayoutId);
-            Assert.Equal(1, stale.CaptureSnapshot().Ownership.MoveCount);
+            Assert.Equal(2, stale.CaptureSnapshot().Reservation.AuthorityVersion);
         }
         finally { current.Dispose(); }
-        Assert.Equal(0, stale.CaptureSnapshot().Ownership.OwnedBackingBytes);
+        Assert.Equal(0, stale.CaptureSnapshot().Reservation.OwnedBackingBytes);
         Assert.Equal(0, stale.CaptureSnapshot().InitializedRegionCount);
     }
 
     [Fact]
-    public void TraceAndFieldMeasurementsDescribeActualPreparedInitializedAndCopiedTransitions()
+    public void TraceAndFieldMeasurementsDescribeActualPreparedAndInitializedTransitions()
     {
         NativeLayoutBuilder builder = new(1);
         NativeLayoutField<int> field = builder.Add<int>(1, 16);
         NativeLayout layout = builder.Build();
-        NativeMemoryBudget budget = new(layout.BackingBytes + 4L, 32);
+        NativeMemoryBudget budget = new(layout.BackingBytes, 32);
         NativeLayoutOwner owner = Create(layout, field, budget);
-        using NativeTransfer<int> detached = owner.DetachField(field, budget);
         NativeLayoutStatistics actual = owner.CaptureSnapshot();
         long controlFields = 0;
         for (Type? type = owner.ControlForTest()!.GetType(); type is not null && type != typeof(object); type = type.BaseType)
             controlFields += type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly).Sum(static member => FieldBytes(member.FieldType));
-        Assert.Equal(controlFields, actual.Ownership.ControlFieldBytes);
+        Assert.Equal(controlFields, actual.Reservation.ControlFieldBytes);
         Assert.Equal(layout.MetadataFieldBytes, actual.DescriptorFieldBytes);
         Span<NativeMemoryTraceEvent> events = stackalloc NativeMemoryTraceEvent[32];
         int count = budget.CopyTraceTo(events);
         NativeMemoryTraceEvent[] recorded = events[..count].ToArray();
         Assert.Contains(recorded, entry => entry.Kind == NativeMemoryTraceKind.LayoutPrepared && entry.OwnerId == owner.Id && entry.CorrelationId == layout.Id);
         Assert.Contains(recorded, entry => entry.Kind == NativeMemoryTraceKind.LayoutInitialized && entry.RequestedBytes == 4 && entry.CorrelationId == layout.Id);
-        Assert.Contains(recorded, entry => entry.Kind == NativeMemoryTraceKind.Detached && entry.OwnerId == owner.Id && entry.CorrelationId == detached.Id);
         owner.Dispose();
     }
 
@@ -359,26 +322,6 @@ public sealed class NativeLayoutTests
             return (allocated, owner.Read(field, static (view, token) => view.Region(token)[0]));
         }
         finally { owner.Dispose(); }
-    }
-
-    [Fact]
-    public void ActualCopyRemainsMeasuredWhenDestinationPublicationFails()
-    {
-        NativeLayoutBuilder builder = new(1);
-        NativeLayoutField<int> field = builder.Add<int>(1);
-        NativeLayout layout = builder.Build();
-        NativeMemoryBudget budget = new(layout.BackingBytes + 4L);
-        using NativeLayoutOwner owner = Create(layout, field, budget);
-        NativeMemoryStatistics before = NativeMemoryDiagnostics.Snapshot();
-        NativeMemoryTestHooks.FailAtManagedPublicationBoundary(8);
-        Assert.Throws<InvalidOperationException>(() => owner.DetachField(field, budget));
-        Assert.Equal(4, owner.CaptureSnapshot().CopiedBytes);
-        Assert.Equal(4, NativeMemoryDiagnostics.Snapshot().CopiedBytes - before.CopiedBytes);
-        Assert.Equal(0, owner.CaptureSnapshot().DetachedOwnerCount);
-        Assert.Equal(layout.BackingBytes, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(0, budget.CaptureStatistics().ReservedBytes);
-        Assert.Equal(1, budget.CaptureAdmissionStatistics().InitializationFailureCount);
-        Assert.Equal(17, owner.Read(field, static (view, token) => view.Region(token)[0]));
     }
 
     [Fact]
@@ -467,26 +410,6 @@ public sealed class NativeLayoutTests
         permission.Value.Dispose();
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
         Assert.Equal(1, budget.CaptureStatistics().FreeCount);
-    }
-
-    [Fact]
-    public void RealCopiedAndDetachedHistoriesSaturateWithoutChangingBackingOrAuthority()
-    {
-        NativeLayoutBuilder builder = new(1);
-        NativeLayoutField<int> field = builder.Add<int>(1);
-        NativeLayout layout = builder.Build();
-        NativeMemoryBudget budget = new(layout.BackingBytes + 4L);
-        using NativeLayoutOwner owner = Create(layout, field, budget);
-        object control = owner.ControlForTest()!;
-        typeof(NativeLayoutControl).GetField("_copiedBytes", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
-        typeof(NativeLayoutControl).GetField("_detachedOwners", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
-        using NativeTransfer<int> copy = owner.DetachField(field, budget);
-        Assert.Equal(long.MaxValue, owner.CaptureSnapshot().CopiedBytes);
-        Assert.Equal(long.MaxValue, owner.CaptureSnapshot().DetachedOwnerCount);
-        Assert.True(owner.CaptureSnapshot().HistoryOverflowed);
-        Assert.Equal(layout.BackingBytes + 4L, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(17, copy.Read(static view => view[0]));
-        Assert.True(owner.CaptureSnapshot().Ownership.BindingIsActive);
     }
 
     private readonly record struct FirstCallerState(NativeLayoutField<int> Field);

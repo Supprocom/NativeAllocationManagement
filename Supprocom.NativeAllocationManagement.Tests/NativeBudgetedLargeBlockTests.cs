@@ -49,18 +49,34 @@ public sealed unsafe class NativeBudgetedLargeBlockTests
     }
 
     [Fact]
-    public void ABudgetedTransferTakesTheBlockTheLastOneReturned()
+    public void ABudgetedLayoutTakesTheBlockTheLastOneReturned()
     {
+        NativeLayoutBuilder shape = new(1);
+        NativeLayoutField<byte> field = shape.Add<byte>(Bytes);
+        NativeLayout layout = shape.Build();
         NativeMemoryBudget budget = new(Capacity);
         Assert.True(ReusedWithinAttempts(() =>
         {
-            Assert.True(budget.TryReserve<byte>(Bytes, out NativeMemoryReservation<byte>? permission, out _));
-            NativeTransfer<byte> transfer = NativeMemoryReservation<byte>.Activate(ref permission, static writer => writer.Fill(1));
-            nint address = transfer.Process<int, nint, AddressOf>(0);
-            transfer.Dispose();
-            return address;
+            Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
+            using NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, field, static (writer, target) => writer.Region(target).Fill(1));
+            return owner.Read(field, static (view, target) => (nint)Unsafe.AsPointer(ref Unsafe.AsRef(in view.Region(target)[0])));
         }));
         AssertSettled(budget);
+    }
+
+    [Fact]
+    public void TwoBudgetedWorkspacesEachReachTheirShareAfterALargerBlockWasKept()
+    {
+        using (NativeArena arena = new(new NativeMemoryBudget(16_000_000), 0, NativeMemoryReturn.Reuse))
+        {
+            nint kept = Address(arena.ScratchUninitialized<byte>((3 * 1024 * 1024) + 4096).AsSpan());
+            GC.KeepAlive(kept);
+        }
+
+        NativeMemoryBudget shared = new(6_000_000);
+        using NativeWorkspace<byte> first = new(shared, 3_000_000);
+        using NativeWorkspace<byte> second = new(shared, 3_000_000);
+        Assert.Equal(6_000_000, shared.CaptureStatistics().CommittedBytes);
     }
 
     // A budget that traces keeps nothing, so tracing never changes when it refuses.
@@ -162,9 +178,4 @@ public sealed unsafe class NativeBudgetedLargeBlockTests
     }
 
     private static nint Address(Span<byte> span) => (nint)Unsafe.AsPointer(ref span[0]);
-
-    private struct AddressOf : INativeSpanProcessor<byte, int, nint>
-    {
-        public static nint Invoke(scoped Span<byte> values, scoped in int state) => Address(values);
-    }
 }

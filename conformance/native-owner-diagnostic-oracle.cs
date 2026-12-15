@@ -7,39 +7,6 @@ namespace Supprocom.NativeAllocationManagement.Conformance;
 // comparison is test-only and never executes inside an allocator operation.
 internal static class NativeOwnerDiagnosticOracle
 {
-    internal static void RunBuilder(int traceCapacity)
-    {
-        long epoch = NativeMemoryDiagnostics.Snapshot().MetricsEpoch;
-        NativeMemoryBudget budget = new(32, traceCapacity);
-        using NativeBuilder<int> builder = new(budget, 2);
-        Statistics expected = Statistics.Active(builder.Id, NativeOwnerModel.SingleWriterBuilder, 8, 8, 1);
-        VerifyBoth(builder.GetStatistics(), builder.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { ActiveRecords = 1 });
-        builder.Append(42);
-        expected = expected with { RequestedBytes = 4, AvailableSegmentCount = 0 };
-        VerifyBoth(builder.GetStatistics(), builder.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { ActiveRecords = 1 });
-        if (!builder.TryEnsureCapacity(4) || builder.TryEnsureCapacity(17)) throw new InvalidOperationException("Builder capacity decision differs.");
-        expected = expected with { RetainedBytes = 16, OutstandingNativeBytes = 16, PeakOutstandingNativeBytes = 16, UsableCapacityBytes = 16 };
-        VerifyBoth(builder.GetStatistics(), builder.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch) with { ActiveRecords = 1 });
-        NativeTransfer<int> unique = builder.Complete();
-        try
-        {
-            expected = expected with
-            {
-                Lifecycle = NativeOwnerLifecycle.Returned,
-                RequestedBytes = 0,
-                RetainedBytes = 0,
-                OutstandingNativeBytes = 0,
-                UsableCapacityBytes = 0,
-                SegmentCount = 0
-            };
-            VerifyBoth(builder.GetStatistics(), builder.CaptureDiagnosticSnapshot(), expected, Structural.From(expected, epoch));
-            if (budget.CaptureStatistics().CommittedBytes != 16 || unique.Read(static view => view[0]) != 42)
-                throw new InvalidOperationException("Completion confused numeric builder observation with transferred authority.");
-        }
-        finally { unique.Dispose(); }
-        if (budget.CaptureStatistics().CommittedBytes != 0) throw new InvalidOperationException("Transferred backing remains charged.");
-    }
-
     internal static void RunWorkspace(int traceCapacity)
     {
         long epoch = NativeMemoryDiagnostics.Snapshot().MetricsEpoch;

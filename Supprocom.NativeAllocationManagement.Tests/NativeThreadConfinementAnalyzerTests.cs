@@ -482,19 +482,26 @@ public sealed class NativeThreadConfinementAnalyzerTests
                 public void Dispose() => _pool.Dispose();
             }
 
-            public sealed class TransferEnvelope : IDisposable
+            public sealed class LayoutEnvelope : IDisposable
             {
-                private NativeTransfer<byte>? _payload;
-                public TransferEnvelope(int size)
+                private NativeLayoutOwner? _payload;
+                public LayoutEnvelope(int size)
                 {
-                    NativeTransfer<byte>? temp = NativeTransfer<byte>.Create(size, (byte)1);
+                    NativeLayoutBuilder shape = new(1);
+                    NativeLayoutField<byte> field = shape.Add<byte>(size);
+                    NativeLayout layout = shape.Build();
+                    NativeMemoryBudget budget = new(layout.BackingBytes);
+                    if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _)) return;
+                    NativeLayoutOwner? temp = null;
                     try
                     {
-                        _payload = NativeTransfer<byte>.Move(ref temp);
+                        temp = NativeLayoutReservation.Activate(ref permission, field, static (w, f) => w.Region(f).Fill(1));
+                        _payload = NativeLayoutOwner.Move(ref temp);
                     }
                     finally
                     {
                         temp?.Dispose();
+                        permission?.Dispose();
                     }
                 }
                 public void Dispose() => _payload?.Dispose();
@@ -517,19 +524,6 @@ public sealed class NativeThreadConfinementAnalyzerTests
 
                 private static int RunHelper(OuterWorker worker) => worker.Execute(5);
 
-                public static NativeTransfer<byte> BuildTransfer()
-                {
-                    NativeTransfer<byte>? page = NativeTransfer<byte>.Create(64, (byte)3);
-                    try
-                    {
-                        return NativeTransfer<byte>.Move(ref page);
-                    }
-                    finally
-                    {
-                        page?.Dispose();
-                    }
-                }
-
                 public static async Task<int> ReReadSharedPoolAfterAwaitAsync()
                 {
                     int before;
@@ -546,7 +540,7 @@ public sealed class NativeThreadConfinementAnalyzerTests
                         after = second.Read(static v => v[0]);
                     }
 
-                    using TransferEnvelope envelope = new(64);
+                    using LayoutEnvelope envelope = new(64);
                     return before + after;
                 }
             }

@@ -23,12 +23,10 @@ public sealed class NativeLayoutFullCostMeasurementTests
         Assert.Equal(1_024, report.ByteCount);
         Assert.Equal(64, report.IntegerCount);
         Assert.Equal(128, report.LongCount);
-        Assert.Equal(64, report.DetachedIntegerCount);
         Assert.Equal(2_304, report.LogicalPayloadBytes);
-        Assert.Equal(256, report.CopiedBytesPerCycle);
-        // (1024*3 + 64*7 + 128*11)*8 + 64*7 = 39872 per cycle.
-        Assert.Equal(39_872L * 3, report.Checksum);
-        Assert.Equal(39_872L * 32, report.WarmupChecksum);
+        // (1024*3 + 64*7 + 128*11)*8 = 39424 per cycle.
+        Assert.Equal(39_424L * 3, report.Checksum);
+        Assert.Equal(39_424L * 32, report.WarmupChecksum);
         Assert.Equal(report.Checksum, report.ExpectedChecksum);
         Assert.Equal(report.WarmupChecksum, report.ExpectedWarmupChecksum);
         Assert.Equal(3, report.CycleTicks.Length);
@@ -45,28 +43,27 @@ public sealed class NativeLayoutFullCostMeasurementTests
     }
 
     [Fact]
-    public void NativeEvidenceIncludesExactOverlapCopiesMovesAndPhysicalCleanup()
+    public void NativeEvidenceIncludesExactMovesAndPhysicalCleanup()
     {
         LayoutFullCostReport report = NativeLayoutFullCostMeasurement.Run(LayoutFullCostImplementation.NativeLayout, 2);
         Assert.Equal(2_311, report.SourceBackingBytes);
-        Assert.Equal(2_567, report.PeakLiveBackingBytes);
+        Assert.Equal(2_311, report.PeakLiveBackingBytes);
         Assert.Equal(1, report.SourceBackingAcquisitionsPerCycle);
-        Assert.Equal(68, report.NativeBackingAcquisitions);
+        Assert.Equal(34, report.NativeBackingAcquisitions);
         Assert.True(report.DescriptorFieldBytes > 0);
         NativeMemoryBudgetStatistics budget = Assert.IsType<NativeMemoryBudgetStatistics>(report.Budget);
         Assert.Equal(0, budget.CommittedBytes);
         Assert.Equal(0, budget.ReservedBytes);
-        Assert.Equal(2_567, budget.PeakAdmittedBytes);
-        Assert.Equal(68, budget.AllocationCount);
-        Assert.Equal(68, budget.FreeCount);
+        Assert.Equal(2_311, budget.PeakAdmittedBytes);
+        Assert.Equal(34, budget.AllocationCount);
+        Assert.Equal(34, budget.FreeCount);
         NativeLayoutStatistics owner = Assert.IsType<NativeLayoutStatistics>(report.TerminalLayout);
-        Assert.Equal(16, owner.Ownership.MoveCount);
-        Assert.Equal(256, owner.CopiedBytes);
-        Assert.Equal(1, owner.DetachedOwnerCount);
+        Assert.Equal(17, owner.Reservation.AuthorityVersion);
+        Assert.Equal(0, owner.CopiedBytes);
+        Assert.Equal(0, owner.DetachedOwnerCount);
         Assert.Equal(0, owner.LogicalInitializedBytes);
         Assert.Equal(0, owner.InitializedRegionCount);
-        Assert.Equal(0, owner.Ownership.OwnedBackingBytes);
-        Assert.Equal(0, Assert.IsType<NativeTransferStatistics>(report.TerminalDetached).OwnedBackingBytes);
+        Assert.Equal(0, owner.Reservation.OwnedBackingBytes);
     }
 
     [Theory]
@@ -77,16 +74,15 @@ public sealed class NativeLayoutFullCostMeasurementTests
         LayoutFullCostImplementation implementation = (LayoutFullCostImplementation)implementationValue;
         LayoutFullCostReport report = NativeLayoutFullCostMeasurement.Run(implementation, 2);
         Assert.Equal(2_304, report.SourceBackingBytes);
-        Assert.Equal(2_560, report.PeakLiveBackingBytes);
+        Assert.Equal(2_304, report.PeakLiveBackingBytes);
         Assert.Equal(acquisitions, report.SourceBackingAcquisitionsPerCycle);
         Assert.Null(report.NativeBackingAcquisitions);
         Assert.Null(report.DescriptorFieldBytes);
         Assert.Null(report.Budget);
         Assert.Null(report.TerminalLayout);
-        Assert.Null(report.TerminalDetached);
         Assert.Contains("not physical freeing", report.MemoryDomain, StringComparison.Ordinal);
         using JsonDocument json = JsonDocument.Parse(JsonSerializer.Serialize(report));
-        foreach (string field in new[] { "NativeBackingAcquisitions", "DescriptorFieldBytes", "Budget", "TerminalLayout", "TerminalDetached" })
+        foreach (string field in new[] { "NativeBackingAcquisitions", "DescriptorFieldBytes", "Budget", "TerminalLayout" })
             Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty(field).ValueKind);
     }
 

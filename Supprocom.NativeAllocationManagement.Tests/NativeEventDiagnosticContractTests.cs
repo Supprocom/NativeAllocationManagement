@@ -54,11 +54,7 @@ public sealed class NativeEventDiagnosticContractTests
     [Theory]
     [InlineData(0)]
     [InlineData(64)]
-    public void LayoutPreparationInitializationAndDetachVerifyEveryEventField(int capacity) => NativeEventDiagnosticOracle.RunLayout(capacity);
-    [Theory]
-    [InlineData(0)]
-    [InlineData(64)]
-    public void SharingUpgradeRefusalAndReturnVerifyEveryEventField(int capacity) => NativeEventDiagnosticOracle.RunSharing(capacity);
+    public void LayoutPreparationInitializationAndMovementVerifyEveryEventField(int capacity) => NativeEventDiagnosticOracle.RunLayout(capacity);
 
     [Theory]
     [InlineData(0)]
@@ -66,28 +62,66 @@ public sealed class NativeEventDiagnosticContractTests
     public void PreparedPageReuseAndWholeIdleTrimVerifyEveryEventField(int capacity) => NativeEventDiagnosticOracle.RunPreparedPages(capacity);
 
     [Fact]
+    public void BackendReallocationVerifiesEveryEventField()
+    {
+        NativeMemoryBudget budget = new(32, 64);
+        long before = Stopwatch.GetTimestamp();
+        const long ownerId = 73;
+        NativeBlock block = NativeBlockAllocator.Allocate(8, "TestOwner", "Allocate", budget, ownerId);
+        try
+        {
+            Assert.True(NativeBlockAllocator.TryResize<byte>(block, 16, 16, "TestOwner", "Reallocate", budget, throwOnBudgetFailure: true, out block, out _, ownerId));
+        }
+        finally
+        {
+            NativeBlockAllocator.Free(block);
+        }
+
+        NativeEventDiagnosticOracle.Verify(budget, before,
+        [
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Admitted, 8, 0, 8, ownerId),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Allocated, 8, 8, 0, ownerId, ordinal: 1),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Admitted, 16, 8, 16, ownerId),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Reallocated, 16, 16, 0, ownerId, ordinal: 1, previous: 8),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Released, 16, 0, 0, ownerId, ordinal: 1)
+        ]);
+    }
+
+    [Fact]
     public void EnteredUniqueMovementRetiresUntilTheActualBorrowEnds()
     {
-        NativeMemoryBudget budget = new(8, 64);
+        NativeLayoutBuilder shape = new(1);
+        NativeLayoutField<int> field = shape.Add<int>(2);
+        NativeLayout layout = shape.Build();
+        NativeMemoryBudget budget = new(16, 64);
         long before = Stopwatch.GetTimestamp();
-        using NativeBuilder<int> builder = new(budget, 2);
-        builder.Append([17, 19]);
-        NativeTransfer<int>? source = builder.Complete();
-        NativeTransfer<int> numericAlias = source.Value;
-        numericAlias.Access(view =>
+        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
+        long ownerId = permission.Value.Id;
+        long backing = layout.BackingBytes;
+        NativeLayoutOwner? source = NativeLayoutReservation.Activate(ref permission, field, static (writer, target) =>
         {
-            Assert.Throws<InvalidOperationException>(() => NativeTransfer<int>.Move(ref source));
+            writer.Region(target).Write([17, 19]);
+        });
+        NativeLayoutOwner numericAlias = source.Value;
+        numericAlias.Read(field, (view, target) =>
+        {
+            Assert.Throws<InvalidOperationException>(() => NativeLayoutOwner.Move(ref source));
             Assert.Null(source);
-            Assert.Equal(36, view[0] + view[1]);
-            Assert.Equal(8, budget.CaptureStatistics().CommittedBytes);
+            Assert.Equal(36, view.Region(target)[0] + view.Region(target)[1]);
+            Assert.Equal(backing, budget.CaptureStatistics().CommittedBytes);
+            return 0;
         });
         NativeEventDiagnosticOracle.Verify(budget, before,
         [
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Admitted, 8, 0, 8, builder.Id),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Allocated, 8, 8, 0, builder.Id, ordinal: 1),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Retired, 8, 8, 0, builder.Id, ordinal: 1, correlation: builder.Id),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Released, 8, 0, 0, builder.Id, ordinal: 1),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.UniqueReturned, 8, 0, 0, builder.Id, ordinal: 1, correlation: builder.Id)
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.ReservationAdmitted, (nuint)backing, 0, backing, ownerId, correlation: ownerId),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Allocated, (nuint)backing, backing, 0, ownerId, ordinal: 1),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.ReservationBackingPrepared, (nuint)backing, backing, 0, ownerId, ordinal: 1, correlation: ownerId),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.LayoutPrepared, 8, backing, 0, ownerId, ordinal: 1, correlation: layout.Id),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.LayoutInitialized, 8, backing, 0, ownerId, ordinal: 1, correlation: layout.Id),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.ReservationActivated, (nuint)backing, backing, 0, ownerId, ordinal: 1, correlation: ownerId),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Retired, (nuint)backing, backing, 0, ownerId, ordinal: 1, correlation: ownerId),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Released, (nuint)backing, 0, 0, ownerId, ordinal: 1),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.UniqueReturned, (nuint)backing, 0, 0, ownerId, ordinal: 1, correlation: ownerId)
         ]);
     }
 
@@ -110,16 +144,39 @@ public sealed class NativeEventDiagnosticContractTests
     }
 
     [Fact]
+    public void LegacyRemovedFeatureTraceKindsRemainValueRepresentable()
+    {
+        NativeMemoryBudget budget = new(128, 64);
+        long before = Stopwatch.GetTimestamp();
+        budget.RecordOwnershipTransition(NativeMemoryTraceKind.Shared, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
+        budget.RecordOwnershipTransition(NativeMemoryTraceKind.WeakCreated, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
+        budget.RecordOwnershipTransition(NativeMemoryTraceKind.WeakUpgraded, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
+        budget.RecordOwnershipTransition(NativeMemoryTraceKind.UpgradeRejected, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
+        budget.RecordOwnershipTransition(NativeMemoryTraceKind.OwnershipReleased, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
+        budget.RecordOwnershipTransition(NativeMemoryTraceKind.PayloadReturned, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
+        budget.RecordOwnershipTransition(NativeMemoryTraceKind.Detached, ownerId: 19, correlationId: 37, bytes: 16, allocationOrdinal: 1);
+        NativeEventDiagnosticOracle.Verify(budget, before,
+        [
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Shared, 64, 0, 0, 19, ordinal: 1, correlation: 31),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.WeakCreated, 64, 0, 0, 19, ordinal: 1, correlation: 31),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.WeakUpgraded, 64, 0, 0, 19, ordinal: 1, correlation: 31),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.UpgradeRejected, 64, 0, 0, 19, ordinal: 1, correlation: 31),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.OwnershipReleased, 64, 0, 0, 19, ordinal: 1, correlation: 31),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.PayloadReturned, 64, 0, 0, 19, ordinal: 1, correlation: 31),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Detached, 16, 0, 0, 19, ordinal: 1, correlation: 37)
+        ]);
+    }
+
+    [Fact]
     public void FailedBackendAcquisitionHasNoInventedAllocatedOrReleaseEvent()
     {
         NativeMemoryBudget budget = new(8, 64);
         long before = Stopwatch.GetTimestamp();
-        using NativeBuilder<int> builder = new(budget, 0);
-        long owner = builder.Id;
+        const long owner = 41;
         try
         {
             NativeMemoryTestHooks.FailNextAllocation();
-            Assert.Throws<NativeAllocationFailedException>(() => builder.TryEnsureCapacity(2));
+            Assert.Throws<NativeAllocationFailedException>(() => NativeBlockAllocator.Allocate(8, "TestOwner", "Allocate", budget, owner));
             NativeEventDiagnosticOracle.Verify(budget, before,
             [
                 NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Admitted, 8, 0, 8, owner),
@@ -174,16 +231,19 @@ public sealed class NativeEventDiagnosticContractTests
     [InlineData(true)]
     public void FailedProducerAndFailedReturnPreserveExactEventTiming(bool failReturn)
     {
+        NativeLayoutBuilder shape = new(1);
+        NativeLayoutField<byte> field = shape.Add<byte>(8);
+        NativeLayout layout = shape.Build();
         NativeMemoryBudget budget = new(8, 64);
         long before = Stopwatch.GetTimestamp();
-        Assert.True(budget.TryReserve<int>(2, out NativeMemoryReservation<int>? permission, out _));
+        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
         long owner = permission.Value.Id;
-        NativeMemoryReservation<int> numericAlias = permission.Value;
+        NativeLayoutReservation numericAlias = permission.Value;
         try
         {
-            Exception? failure = Record.Exception(() => NativeMemoryReservation<int>.Activate(ref permission, _ =>
+            Exception? failure = Record.Exception(() => NativeLayoutReservation.Activate(ref permission, (field, failReturn), static (_, state) =>
             {
-                if (failReturn) NativeMemoryTestHooks.FailAtManagedPublicationBoundary(4);
+                if (state.failReturn) NativeMemoryTestHooks.FailAtManagedPublicationBoundary(4);
                 throw new InvalidOperationException("Injected producer failure.");
             }));
             if (failReturn) Assert.IsType<AggregateException>(failure);
@@ -201,6 +261,7 @@ public sealed class NativeEventDiagnosticContractTests
             NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.ReservationAdmitted, 8, 0, 8, owner, correlation: owner),
             NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Allocated, 8, 8, 0, owner, ordinal: 1),
             NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.ReservationBackingPrepared, 8, 8, 0, owner, ordinal: 1, correlation: owner),
+            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.LayoutPrepared, 8, 8, 0, owner, ordinal: 1, correlation: layout.Id),
             NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.ReservationInitializationFailed, 8, 8, 0, owner, ordinal: 1, correlation: owner)
         ];
         if (failReturn) expected.Add(NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.ReservationReturnFailed, 8, 8, 0, owner, ordinal: 1, correlation: owner));
@@ -217,7 +278,7 @@ public sealed class NativeEventDiagnosticContractTests
         Assert.True(budget.TryReserve<int>(2, out NativeMemoryReservation<int>? permission, out _));
         long owner = permission.Value.Id;
         var control = (NativeMemoryReservationControl<int>)permission.Value.ControlForTest()!;
-        typeof(NativeTransferControl<int>).GetField("_authorityVersion", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
+        typeof(NativeMemoryReservationControl<int>).GetField("_authorityVersion", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
         permission = new NativeMemoryReservation<int>(control, long.MaxValue);
         Assert.Throws<OverflowException>(() => NativeMemoryReservation<int>.Move(ref permission));
         Assert.Null(permission);

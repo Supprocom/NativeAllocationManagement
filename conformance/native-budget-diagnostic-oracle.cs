@@ -8,17 +8,17 @@ internal static class NativeBudgetDiagnosticOracle
 {
     internal static void Run(int traceCapacity)
     {
-        RunBuilder(traceCapacity);
+        RunWorkspace(traceCapacity);
         RunPendingReservation(traceCapacity);
         RunPreparedReservation(traceCapacity);
     }
 
-    private static void RunBuilder(int traceCapacity)
+    private static void RunWorkspace(int traceCapacity)
     {
-        NativeMemoryBudget budget = new(64, traceCapacity);
-        Expected expected = Expected.Empty(budget.Id, 64, traceCapacity);
-        Verify(budget, expected, "builder:initial");
-        using (NativeBuilder<int> builder = new(budget, 2))
+        NativeMemoryBudget budget = new(24, traceCapacity);
+        Expected expected = Expected.Empty(budget.Id, 24, traceCapacity);
+        Verify(budget, expected, "workspace:initial");
+        using (NativeWorkspace<int> first = new(budget, 2))
         {
             expected = expected with
             {
@@ -29,27 +29,40 @@ internal static class NativeBudgetDiagnosticOracle
                 AcquiredBackingBytes = 8,
                 ActiveAllocationCount = 1
             };
-            Verify(budget, expected.WithEvents(2), "builder:allocated");
-            builder.Append(42);
-            if (!builder.TryEnsureCapacity(3) || builder.Capacity != 4 || builder.Count != 1)
-                throw new InvalidOperationException("The declared builder growth did not occur.");
-            expected = expected with
+            Verify(budget, expected.WithEvents(2), "workspace:first-allocated");
+            first.Initialize(1, static writer => writer.Fill(42));
+            using (NativeWorkspace<int> second = new(budget, 4))
             {
-                CommittedBytes = 16,
-                PeakCommittedBytes = 16,
-                PeakAdmittedBytes = 24,
-                ReallocationCount = 1,
-                ReplacementBackingBytes = 16
-            };
-            Verify(budget, expected.WithEvents(4), "builder:reallocated");
-            if (builder.TryEnsureCapacity(17) || builder.Capacity != 4 || builder.Count != 1)
-                throw new InvalidOperationException("Capacity refusal did not preserve the builder prefix.");
-            expected = expected with { RejectedAllocationCount = 1 };
-            Verify(budget, expected.WithEvents(5), "builder:refused");
+                expected = expected with
+                {
+                    CommittedBytes = 24,
+                    PeakCommittedBytes = 24,
+                    PeakAdmittedBytes = 24,
+                    AllocationCount = 2,
+                    AcquiredBackingBytes = 24,
+                    ActiveAllocationCount = 2
+                };
+                Verify(budget, expected.WithEvents(4), "workspace:second-allocated");
+                bool refused = false;
+                try
+                {
+                    using NativeWorkspace<int> unexpected = new(budget, 1);
+                }
+                catch (NativeMemoryBudgetExceededException)
+                {
+                    refused = true;
+                }
+                if (!refused || first.Read(static view => view[0]) != 42)
+                    throw new InvalidOperationException("Capacity refusal did not preserve the existing workspace.");
+                expected = expected with { RejectedAllocationCount = 1 };
+                Verify(budget, expected.WithEvents(5), "workspace:refused");
+            }
+            expected = expected with { CommittedBytes = 8, ActiveAllocationCount = 1, FreeCount = 1 };
+            Verify(budget, expected.WithEvents(6), "workspace:second-released");
         }
-        expected = expected with { CommittedBytes = 0, ActiveAllocationCount = 0, FreeCount = 1 };
-        Verify(budget, expected.WithEvents(6), "builder:released");
-        VerifyTraceCopy(budget, expected.WithEvents(6), eventCount: 6);
+        expected = expected with { CommittedBytes = 0, ActiveAllocationCount = 0, FreeCount = 2 };
+        Verify(budget, expected.WithEvents(7), "workspace:released");
+        VerifyTraceCopy(budget, expected.WithEvents(7), eventCount: 7);
     }
 
     private static void RunPendingReservation(int traceCapacity)

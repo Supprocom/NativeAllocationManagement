@@ -25,18 +25,6 @@ public sealed class NativeGeneratedBoundarySafetyTests(ITestOutputHelper output)
     [InlineData(149, 64)]
     [InlineData(541, 64)]
     [InlineData(887, 64)]
-    public void TighterGrowthAdmitsExactReplacementOverlapAndPreservesOutputOnRefusal(int seed, int traceCapacity) =>
-        Run(seed, traceCapacity, "tight-growth", NativeGeneratedScenarios.RunTighterGrowthAtTheCap);
-
-    [Theory]
-    [InlineData(23, 0)]
-    [InlineData(149, 0)]
-    [InlineData(541, 0)]
-    [InlineData(887, 0)]
-    [InlineData(23, 64)]
-    [InlineData(149, 64)]
-    [InlineData(541, 64)]
-    [InlineData(887, 64)]
     public void MappedProviderAndCompositeFailureKeepEveryRealBackingObligation(int seed, int traceCapacity) =>
         Run(seed, traceCapacity, "mapped-groups", NativeGeneratedScenarios.RunMappedCompositeFailures);
 

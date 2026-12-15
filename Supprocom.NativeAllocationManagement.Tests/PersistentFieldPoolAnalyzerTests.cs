@@ -58,19 +58,6 @@ public sealed class PersistentFieldPoolAnalyzerTests
                     }
                 }
 
-                public NativeTransfer<int> CreateTransfer()
-                {
-                    NativeTransfer<int>? transfer = NativeTransfer<int>.Create(4, 0);
-                    try
-                    {
-                        return NativeTransfer<int>.Move(ref transfer);
-                    }
-                    finally
-                    {
-                        transfer?.Dispose();
-                    }
-                }
-
                 public void Dispose() => _pool.Dispose();
             }
             """);

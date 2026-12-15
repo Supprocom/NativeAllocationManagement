@@ -46,23 +46,6 @@ public sealed partial class NativeUninitializedAcquisitionTests
         }
     }
 
-    [Fact]
-    public void TransferIsWrittenThroughItsOwnBoundedOperations()
-    {
-        NativeTransfer<int> transfer = NativeTransfer<int>.CreateUninitialized(4);
-        try
-        {
-            transfer.Access(static view => view.AsSpan().Fill(9));
-            Assert.Equal(36, transfer.Read(static view => view[0] + view[1] + view[2] + view[3]));
-        }
-        finally
-        {
-            transfer.Dispose();
-        }
-
-        Assert.Throws<ArgumentOutOfRangeException>(static () => NativeTransfer<int>.CreateUninitialized(-1));
-    }
-
     // Each body runs with the filled and the uninitialized acquisition and must
     // report the same diagnostics. Expected: "" none, otherwise that diagnostic.
     [Theory]

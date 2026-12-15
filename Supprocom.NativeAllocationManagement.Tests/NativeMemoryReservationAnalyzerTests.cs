@@ -5,7 +5,7 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 public sealed class NativeMemoryReservationAnalyzerTests
 {
     [Fact]
-    public async Task GuardedNullableActivationAndFinallyCleanupAreAccepted()
+    public async Task GuardedNullablePreparationAndFinallyCleanupAreAccepted()
     {
         const string source = """
             using Supprocom.NativeAllocationManagement;
@@ -18,10 +18,9 @@ public sealed class NativeMemoryReservationAnalyzerTests
                     try
                     {
                         permission.Value.PrepareBacking();
-                        using NativeTransfer<int> owner = NativeMemoryReservation<int>.Activate(ref permission, static writer => writer.Fill(42));
-                        _ = owner.Read(static view => view[0]);
+                        _ = permission.Value.CaptureSnapshot();
                     }
-                    finally { permission?.Dispose(); }
+                    finally { permission.Value.Dispose(); }
                 }
             }
             """;

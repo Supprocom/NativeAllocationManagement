@@ -48,43 +48,20 @@ internal static class NativeProcessDiagnosticOracle
                 WrittenClearBytes = expected.WrittenClearBytes + 8
             };
             Verify(expected, "workspace:bounded-clear-excludes-arbitrary-consumer-clear");
-            expected = RunBuilder(expected);
+            int[] output = new int[2];
+            workspace.Access(view =>
+            {
+                view.CopyFrom([3, 5]);
+                view.CopyTo(output);
+            });
+            if (output[0] != 3 || output[1] != 5)
+                throw new InvalidOperationException("Bounded workspace copy changed the payload.");
+            expected = expected with { CopiedBytes = expected.CopiedBytes + 16 };
+            Verify(expected, "workspace:copied-sixteen-bytes-without-new-backing");
         }
         expected = expected.WithRelease(16);
         Verify(expected, "workspace:physically-released");
         Verify(expected, "repeated-snapshot:does-not-reset");
-    }
-
-    private static Expected RunBuilder(Expected expected)
-    {
-        using (NativeBuilder<int> builder = new(preLease: 2))
-        {
-            expected = expected.WithAcquisition(8);
-            Verify(expected, "builder:acquired");
-            builder.Append([3, 5]);
-            expected = expected with { CopiedBytes = expected.CopiedBytes + 8 };
-            Verify(expected, "builder:copied-eight-bytes");
-            if (!builder.TryEnsureCapacity(3) || builder.Capacity != 4 || builder.Count != 2)
-                throw new InvalidOperationException("Builder did not retain the exact prefix across growth.");
-            expected = expected with
-            {
-                OutstandingNativeBytes = expected.OutstandingNativeBytes + 8,
-                PeakOutstandingNativeBytes = Math.Max(expected.PeakOutstandingNativeBytes, expected.OutstandingNativeBytes + 8),
-                ReallocationCount = expected.ReallocationCount + 1
-            };
-            Verify(expected, "builder:realloc-not-a-copy-or-allocate-free-pair");
-            int[] output = new int[2];
-            using NativeTransfer<int> transfer = builder.Complete();
-            transfer.Access(view => view.CopyTo(output));
-            if (output[0] != 3 || output[1] != 5)
-                throw new InvalidOperationException("Builder growth or bounded export changed the payload.");
-            expected = expected with { CopiedBytes = expected.CopiedBytes + 8 };
-            Verify(expected, "transfer:exported-eight-bytes-without-new-backing");
-        }
-        // The disposed transfer's block is parked for the thread's next
-        // transfer: still held, so still outstanding, and no free recorded.
-        Verify(expected, "transfer:parked-block-still-outstanding");
-        return expected;
     }
 
     internal static void Verify(Expected expected, string stage)
@@ -110,7 +87,6 @@ internal static class NativeProcessDiagnosticOracle
         Check(nameof(actual.StorageClearBytes), actual.StorageClearBytes, expected.StorageClearBytes, stage);
         Check(nameof(actual.WrittenClearBytes), actual.WrittenClearBytes, expected.WrittenClearBytes, stage);
         Check(nameof(actual.CopiedBytes), actual.CopiedBytes, expected.CopiedBytes, stage);
-        Check(nameof(actual.FinalizedTransferCount), actual.FinalizedTransferCount, expected.FinalizedTransferCount, stage);
     }
 
     private static void Check(string field, long actual, long expected, string stage)
@@ -132,8 +108,7 @@ internal static class NativeProcessDiagnosticOracle
         long AllocationCount, long ReallocationCount, long FreeCount,
         long MetricsEpoch, bool HistoryOverflowed, long ZeroedAllocationCount,
         long DetachedGenerationCount, long BumpTraversalVisitCount,
-        long StorageClearCount, long StorageClearBytes, long WrittenClearBytes, long CopiedBytes,
-        long FinalizedTransferCount)
+        long StorageClearCount, long StorageClearBytes, long WrittenClearBytes, long CopiedBytes)
     {
         public long RetainedNativeBytes => OutstandingNativeBytes - DetachedNativeBytes;
 
@@ -144,8 +119,7 @@ internal static class NativeProcessDiagnosticOracle
             before.AllocationCount, before.ReallocationCount, before.FreeCount,
             before.MetricsEpoch, before.HistoryOverflowed, before.ZeroedAllocationCount,
             before.DetachedGenerationCount, before.BumpTraversalVisitCount,
-            before.StorageClearCount, before.StorageClearBytes, before.WrittenClearBytes, before.CopiedBytes,
-            before.FinalizedTransferCount);
+            before.StorageClearCount, before.StorageClearBytes, before.WrittenClearBytes, before.CopiedBytes);
 
         internal Expected WithAcquisition(long bytes) => this with
         {
