@@ -189,6 +189,49 @@ public sealed class NativeChannelTests
     }
 
     [Fact]
+    public void TrimRetainedMemoryFlushesProducerLocalStackAndReleasesSuperSlab()
+    {
+        NativeMemoryBudget budget = new(8 * 1024 * 1024);
+        using NativeChannel<byte> channel = new(budget, 8, singleWriter: true, singleReader: true, NativeMemoryReturn.Free);
+
+        for (int i = 0; i < 4; i++)
+        {
+            NativeChannelLease<byte> lease = channel.Rent(4096, (byte)i);
+            Assert.True(channel.TryWrite(ref lease));
+        }
+
+        for (int i = 0; i < 4; i++)
+        {
+            if (channel.TryRead(out NativeChannelLease<byte> lease))
+            {
+                Assert.Equal((byte)i, lease.AsSpan()[0]);
+                lease.Dispose();
+            }
+        }
+
+        // Drains all 4 returned slots, stashing 3 in the producer-local LIFO stack and returning 1.
+        using (NativeChannelLease<byte> fifth = channel.Rent(4096, 0x7F))
+        {
+            Assert.Equal(0x7F, fifth.AsSpan()[0]);
+        }
+
+        Assert.True(budget.CaptureStatistics().CommittedBytes > 0);
+        nuint trimmed = channel.TrimRetainedMemory();
+        Assert.True(trimmed >= 4 * 4096);
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+
+        NativeChannelLease<byte> fresh = channel.Rent(4096, 0x5A);
+        Assert.True(channel.TryWrite(ref fresh));
+        if (channel.TryRead(out NativeChannelLease<byte> received))
+        {
+            using (received)
+            {
+                Assert.Equal(0x5A, received.AsSpan()[4095]);
+            }
+        }
+    }
+
+    [Fact]
     public async Task AsyncSpscPipelineHandlesBackpressureAndDrainsCleanly()
     {
         NativeMemoryBudget budget = new(8 * 1024 * 1024);

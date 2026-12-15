@@ -113,12 +113,13 @@ internal static unsafe class NativeChannelMemory
         internal readonly int Cookie = cookie;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
+    [StructLayout(LayoutKind.Sequential, Size = 32)]
     internal struct LocalStack
     {
         internal BufferEntry* Entries;
         internal int Count;
         internal int Capacity;
+        internal int Gate;
     }
 
     // Owns the small unmanaged ring & stack-header metadata until GC collects the channel,
@@ -497,13 +498,19 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             if (_singleWriter)
             {
                 LocalStack* stack = _localStacks + classIdx;
-                int count = stack->Count;
-                if (count != 0)
+                if (stack->Count != 0 && Interlocked.Exchange(ref stack->Gate, 1) == 0)
                 {
-                    int top = count - 1;
-                    stack->Count = top;
-                    BufferEntry entry = stack->Entries[top];
-                    return new NativeChannelLease<T>(this, entry.Pointer, length, entry.Cookie);
+                    int count = stack->Count;
+                    if (count != 0)
+                    {
+                        int top = count - 1;
+                        BufferEntry entry = stack->Entries[top];
+                        stack->Count = top;
+                        Volatile.Write(ref stack->Gate, 0);
+                        return new NativeChannelLease<T>(this, entry.Pointer, length, entry.Cookie);
+                    }
+
+                    Volatile.Write(ref stack->Gate, 0);
                 }
             }
 
@@ -713,6 +720,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         lock (_depotGate)
         {
             DrainReturnsUnderLock();
+            FlushLocalStacksToDepotUnderLock();
 
             while (_largeIdleCount > 0 && released < bytesToRelease)
             {
@@ -1611,17 +1619,28 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                     LocalStack* stack = _localStacks + classIdx;
                     int moveCount = Math.Min(depotList.Count, 64);
                     int startIdx = depotList.Count - moveCount;
-
                     int keepInLocal = moveCount - 1;
-                    if (keepInLocal > 0)
+                    if (keepInLocal > 0 && Interlocked.Exchange(ref stack->Gate, 1) == 0)
                     {
-                        EnsureLocalStackCapacity(stack, keepInLocal);
-                        for (int i = 0; i < keepInLocal; i++)
+                        try
                         {
-                            BufferEntry moved = depotList[startIdx + i];
-                            _superSlabs[moved.Cookie >> 4].DepotIdleSlots--;
-                            stack->Entries[stack->Count++] = moved;
+                            EnsureLocalStackCapacity(stack, keepInLocal);
+                            for (int i = 0; i < keepInLocal; i++)
+                            {
+                                BufferEntry moved = depotList[startIdx + i];
+                                _superSlabs[moved.Cookie >> 4].DepotIdleSlots--;
+                                stack->Entries[stack->Count++] = moved;
+                            }
                         }
+                        finally
+                        {
+                            Volatile.Write(ref stack->Gate, 0);
+                        }
+                    }
+                    else
+                    {
+                        moveCount = 1;
+                        startIdx = depotList.Count - 1;
                     }
 
                     BufferEntry newest = depotList[depotList.Count - 1];
@@ -1804,6 +1823,39 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         }
     }
 
+    private void FlushLocalStacksToDepotUnderLock()
+    {
+        if (!_singleWriter)
+        {
+            return;
+        }
+
+        for (int c = 0; c < SmallClassCount; c++)
+        {
+            LocalStack* stack = _localStacks + c;
+            if (Volatile.Read(ref stack->Count) == 0)
+            {
+                continue;
+            }
+
+            SpinWait spin = default;
+            while (Interlocked.Exchange(ref stack->Gate, 1) != 0)
+            {
+                spin.SpinOnce();
+            }
+
+            int count = stack->Count;
+            for (int i = 0; i < count; i++)
+            {
+                BufferEntry entry = stack->Entries[i];
+                AcceptReturnedSlotUnderLock(entry.Pointer, entry.Cookie);
+            }
+
+            stack->Count = 0;
+            Volatile.Write(ref stack->Gate, 0);
+        }
+    }
+
     private void AcceptReturnedSlotUnderLock(nint pointer, int cookie)
     {
         if ((cookie & LargeCookieBit) == 0)
@@ -1972,7 +2024,15 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         {
             for (int c = 0; c < SmallClassCount; c++)
             {
-                Volatile.Write(ref _localStacks[c].Count, 0);
+                LocalStack* stack = _localStacks + c;
+                SpinWait spin = default;
+                while (Interlocked.Exchange(ref stack->Gate, 1) != 0)
+                {
+                    spin.SpinOnce();
+                }
+
+                stack->Count = 0;
+                Volatile.Write(ref stack->Gate, 0);
                 _depotSmallStacks[c]?.Clear();
             }
 
