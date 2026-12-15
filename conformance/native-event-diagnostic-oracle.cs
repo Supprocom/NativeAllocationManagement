@@ -15,8 +15,9 @@ internal static class NativeEventDiagnosticOracle
         {
             owner = workspace.Id;
             workspace.Initialize(1, static writer => writer.Fill(42));
-            if (budget.TryReserve(20, out _))
+            if (budget.TryReserve<int>(5, out NativeMemoryReservation<int>? denied, out _))
             {
+                denied.Value.Dispose();
                 throw new InvalidOperationException("Declared refusal differs.");
             }
         }

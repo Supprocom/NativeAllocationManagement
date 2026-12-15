@@ -602,7 +602,7 @@ public sealed class PackageSmokeTests
                         }
 
                         NativeLayoutBuilder shape = new(1);
-                        NativeLayoutField<int> field = shape.Add<int>(8);
+                        NativeLayoutField<byte> field = shape.Add<byte>(32);
                         NativeLayout layout = shape.Build();
                         if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _))
                         {
@@ -827,7 +827,7 @@ public sealed class PackageSmokeTests
                             if (admissionReason != NativeMemoryAdmissionExhaustionReason.None) return 35;
                             permission.Value.PrepareBacking();
                             NativeMemoryReservationStatistics reservationObserved = permission.Value.CaptureSnapshot();
-                            if (!reservationObserved.BackingPrepared
+                            if (!reservationObserved.BackingIsPrepared
                                 || reservationObserved.OwnedBackingBytes != 8
                                 || admissionBudget.CaptureAdmissionStatistics().OutstandingReservationCount != 1) return 36;
                         }
