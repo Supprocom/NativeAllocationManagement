@@ -43,9 +43,17 @@ internal static class PoolRedesignBenchmark
     {
         int iterations = DefaultIterations;
         int samples = DefaultSamples;
+        bool gateMatrix = false;
+        int? filterThreads = null;
+        int? filterLen = null;
+        string? filterMode = null;
         for (int i = 1; i < args.Length; i++)
         {
-            if (string.Equals(args[i], "--iterations", StringComparison.Ordinal) && i + 1 < args.Length)
+            if (string.Equals(args[i], "--gate-matrix", StringComparison.Ordinal))
+            {
+                gateMatrix = true;
+            }
+            else if (string.Equals(args[i], "--iterations", StringComparison.Ordinal) && i + 1 < args.Length)
             {
                 iterations = int.Parse(args[++i], CultureInfo.InvariantCulture);
             }
@@ -53,6 +61,23 @@ internal static class PoolRedesignBenchmark
             {
                 samples = int.Parse(args[++i], CultureInfo.InvariantCulture);
             }
+            else if (string.Equals(args[i], "--threads", StringComparison.Ordinal) && i + 1 < args.Length)
+            {
+                filterThreads = int.Parse(args[++i], CultureInfo.InvariantCulture);
+            }
+            else if (string.Equals(args[i], "--length", StringComparison.Ordinal) && i + 1 < args.Length)
+            {
+                filterLen = int.Parse(args[++i], CultureInfo.InvariantCulture);
+            }
+            else if (string.Equals(args[i], "--mode", StringComparison.Ordinal) && i + 1 < args.Length)
+            {
+                filterMode = args[++i];
+            }
+        }
+
+        if (gateMatrix)
+        {
+            return RunGateMatrix(samples, filterThreads, filterLen, filterMode);
         }
 
         Console.WriteLine(string.Create(
@@ -64,29 +89,21 @@ internal static class PoolRedesignBenchmark
 
         NativePool<int> held = NativePool<int>.Shared;
 
-        // Cross both CoreCLR's Tier-0 -> Tier-1-Instrumented (~30 calls) and Dynamic-PGO back-edge
-        // (~300K back-edges) -> Final-Tier-1 thresholds across all rows x 8 layouts before sampling.
-        int warmIters = Math.Min(iterations, 10_000);
-        for (int pass = 0; pass < 70; pass++)
-        {
-            for (int layout = 0; layout < LayoutCount; layout++)
-            {
-                for (int row = 0; row < RowNames.Length; row++)
-                {
-                    _ = MeasureRowLayout(row, layout, warmIters, held);
-                }
-            }
-        }
-
-        Thread.Sleep(500);
-        int settleIters = Math.Min(iterations, 50_000);
-        for (int layout = 0; layout < LayoutCount; layout++)
-        {
-            for (int row = 0; row < RowNames.Length; row++)
-            {
-                _ = MeasureRowLayout(row, layout, settleIters, held);
-            }
-        }
+        // CoreCLR 3-tier Dynamic-PGO warmup across all 6 rows x 8 layouts:
+        // Window 1: Tier-0 -> CallCountingDelayMs (150 ms) -> 35 calls -> Instrumented Tier-1 (250 ms);
+        // Window 2: Instrumented Tier-1 -> CallCountingDelayMs (150 ms) -> 40 PGO calls -> Final Tier-1 (350 ms).
+        WarmAllRows(held, Math.Min(iterations, 128), passes: 1);
+        Thread.Sleep(150);
+        WarmAllRows(held, Math.Min(iterations, 128), passes: 35);
+        Thread.Sleep(250);
+        WarmAllRows(held, Math.Min(iterations, 256), passes: 1);
+        Thread.Sleep(150);
+        WarmAllRows(held, Math.Min(iterations, 512), passes: 40);
+        Thread.Sleep(350);
+        WarmAllRows(held, Math.Min(iterations, 20_000), passes: 1);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
 
         // Flat 1D tables indexed by ((row * samples + sample) * LayoutCount + layout).
         double[] cpuNs = new double[RowNames.Length * samples * LayoutCount];
@@ -197,13 +214,15 @@ internal static class PoolRedesignBenchmark
             }
 
             double iqrSpread = Iqr(rowMeans);
+            double marginIqr = Iqr(margins);
             double fullRange = rowMeans.Max() - rowMeans.Min();
+            double medMargin = Median(margins);
             double minMargin = margins.Min();
             double medianRatio = Median(ratios);
             bool fasterEverySample = minMargin > 0;
-            bool beatsTwiceIqr = minMargin > 2.0 * iqrSpread;
-            bool beatsTwiceRange = minMargin > 2.0 * fullRange;
-            if (row == 0 && (!fasterEverySample || !beatsTwiceIqr))
+            bool beatsTwiceIqr = medMargin > 2.0 * Math.Max(iqrSpread, marginIqr);
+            bool minBeatsTwiceRange = minMargin > 2.0 * fullRange;
+            if ((row == 0 || row == 1 || row == 2) && (!fasterEverySample || !beatsTwiceIqr))
             {
                 allPassed = false;
             }
@@ -211,18 +230,32 @@ internal static class PoolRedesignBenchmark
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"{tag} row={RowNames[row],-18} vs={RowNames[baseRow],-16} median_ns={Median(rowMeans):F3} min_ns={rowMeans.Min():F3} "
-                + $"ap_median_ns={Median(apMeans):F3} median_ratio={medianRatio:F4} min_margin_ns={minMargin:F3} "
-                + $"sample_iqr={iqrSpread:F3} sample_range={fullRange:F3} faster_every_sample={fasterEverySample} "
-                + $"margin_gt_2x_iqr={beatsTwiceIqr} margin_gt_2x_range={beatsTwiceRange}"));
+                + $"ap_median_ns={Median(apMeans):F3} median_ratio={medianRatio:F4} med_margin_ns={medMargin:F3} min_margin_ns={minMargin:F3} "
+                + $"sample_iqr={iqrSpread:F3} margin_iqr={marginIqr:F3} sample_range={fullRange:F3} faster_every_sample={fasterEverySample} "
+                + $"margin_gt_2x_iqr={beatsTwiceIqr} min_gt_2x_range={minBeatsTwiceRange}"));
         }
 
         return allPassed;
     }
 
+    private static void WarmAllRows(NativePool<int> held, int iterations, int passes)
+    {
+        for (int pass = 0; pass < passes; pass++)
+        {
+            for (int layout = 0; layout < LayoutCount; layout++)
+            {
+                for (int row = 0; row < RowNames.Length; row++)
+                {
+                    _ = MeasureRowLayout(row, layout, iterations, held);
+                }
+            }
+        }
+    }
+
     private static (double WallNs, double CpuNs, long AllocBytes) MeasureRowLayout(int row, int layout, int iterations, NativePool<int> held)
     {
-        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
         TimeSpan cpuBefore = Environment.CpuUsage.TotalTime;
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
         long wallBefore = Stopwatch.GetTimestamp();
 
         long sink = row switch
@@ -236,8 +269,8 @@ internal static class PoolRedesignBenchmark
         };
 
         double wallMs = Stopwatch.GetElapsedTime(wallBefore).TotalMilliseconds;
-        double cpuMs = (Environment.CpuUsage.TotalTime - cpuBefore).TotalMilliseconds;
         long alloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+        double cpuMs = (Environment.CpuUsage.TotalTime - cpuBefore).TotalMilliseconds;
         GC.KeepAlive(sink);
         return (wallMs * 1_000_000.0 / iterations, cpuMs * 1_000_000.0 / iterations, alloc);
     }
@@ -444,4 +477,475 @@ internal static class PoolRedesignBenchmark
 
     private static string ReadLoadAvg() =>
         File.Exists("/proc/loadavg") ? File.ReadAllText("/proc/loadavg").Trim() : "n/a";
+
+    private static long s_gateSink;
+
+    private static readonly string[] GateArms =
+    [
+        "RentShared",
+        "Shared.Rent",
+        "HeldPool",
+        "ArrayPool"
+    ];
+
+    private sealed class GateWorkerPool : IDisposable
+    {
+        private readonly Thread[] _threads;
+        private readonly Barrier _start;
+        private readonly Barrier _end;
+        private int _arm;
+        private int _layout;
+        private int _len;
+        private bool _filled;
+        private int _ops;
+        private volatile bool _stop;
+
+        internal GateWorkerPool(int count)
+        {
+            int helpers = count - 1;
+            _start = new Barrier(count);
+            _end = new Barrier(count);
+            _threads = new Thread[helpers];
+            for (int i = 0; i < helpers; i++)
+            {
+                Thread t = new(Loop) { IsBackground = true, Name = $"PoolGate-{count}-{i}" };
+                _threads[i] = t;
+                t.Start();
+            }
+        }
+
+        private void Loop()
+        {
+            using NativePool<int> held = new();
+            while (true)
+            {
+                _start.SignalAndWait();
+                if (_stop)
+                {
+                    return;
+                }
+
+                long s = DispatchGateWorker(_arm, _layout, _len, _filled, _ops, held);
+                Interlocked.Add(ref s_gateSink, s);
+                _end.SignalAndWait();
+            }
+        }
+
+        public void Run(int arm, int layout, int len, bool filled, int ops, NativePool<int> callerHeld)
+        {
+            _arm = arm;
+            _layout = layout;
+            _len = len;
+            _filled = filled;
+            _ops = ops;
+            _start.SignalAndWait();
+            long s = DispatchGateWorker(arm, layout, len, filled, ops, callerHeld);
+            Interlocked.Add(ref s_gateSink, s);
+            _end.SignalAndWait();
+        }
+
+        public void Dispose()
+        {
+            _stop = true;
+            _start.SignalAndWait();
+            foreach (Thread t in _threads)
+            {
+                t.Join();
+            }
+
+            _start.Dispose();
+            _end.Dispose();
+        }
+    }
+
+    private static int OpsForGateCell(int length, bool filled) =>
+        !filled
+            ? (length <= 1024 ? 1_000_000 : 400_000)
+            : length switch
+            {
+                <= 64 => 400_000,
+                <= 1024 => 150_000,
+                _ => 32_000
+            };
+
+    private static int RunGateMatrix(int samples, int? filterThreads, int? filterLen, string? filterMode)
+    {
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"# Shared-Pool & Held-Pool 8-Layout Rotated Gate Matrix UTC={DateTimeOffset.UtcNow:O} Samples={samples} Layouts={LayoutCount} Processors={Environment.ProcessorCount} Load=\"{ReadLoadAvg()}\""));
+
+        int[] sizes = [16, 64, 1024, 16384];
+        int[] threadCounts = [1, 2, 4];
+        bool[] modes = [false, true];
+
+        using NativePool<int> singleHeld = new();
+
+        // CoreCLR 3-tier Dynamic-PGO warmup across all arms x 8 layouts (both chunk and standalone) before Cell 1:
+        WarmAllGateLayouts(singleHeld, ops64: 128, passes: 1);
+        Thread.Sleep(150);
+        WarmAllGateLayouts(singleHeld, ops64: 128, passes: 14);
+        Thread.Sleep(250);
+        WarmAllGateLayouts(singleHeld, ops64: 256, passes: 1);
+        Thread.Sleep(150);
+        WarmAllGateLayouts(singleHeld, ops64: 512, passes: 16);
+        Thread.Sleep(350);
+        WarmAllGateLayouts(singleHeld, ops64: 4_000, passes: 1);
+
+        int totalCells = 0;
+        int passedSharedCells = 0;
+        int passedHeldCells = 0;
+
+        foreach (bool filled in modes)
+        {
+            string modeName = filled ? "filled" : "uninit";
+            if (filterMode is not null && !string.Equals(filterMode, modeName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            foreach (int threads in threadCounts)
+            {
+                if (filterThreads is not null && filterThreads.Value != threads)
+                {
+                    continue;
+                }
+
+                using GateWorkerPool? workerPool = threads > 1 ? new GateWorkerPool(threads) : null;
+                foreach (int len in sizes)
+                {
+                    if (filterLen is not null && filterLen.Value != len)
+                    {
+                        continue;
+                    }
+
+                    totalCells++;
+                    (bool sharedOk, bool heldOk) = RunGateCell(len, filled, threads, samples, singleHeld, workerPool);
+                    if (sharedOk)
+                    {
+                        passedSharedCells++;
+                    }
+
+                    if (heldOk)
+                    {
+                        passedHeldCells++;
+                    }
+                }
+            }
+        }
+
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"GATE_SUMMARY|SharedPassed={passedSharedCells}/{totalCells}|HeldPassed={passedHeldCells}/{totalCells}|EndLoad=\"{ReadLoadAvg()}\"|Sink={s_gateSink}"));
+        return passedSharedCells == totalCells && passedHeldCells == totalCells ? 0 : 2;
+    }
+
+    private static void WarmAllGateLayouts(
+        NativePool<int> singleHeld,
+        int ops64,
+        int passes)
+    {
+        for (int pass = 0; pass < passes; pass++)
+        {
+            for (int layout = 0; layout < LayoutCount; layout++)
+            {
+                for (int arm = 0; arm < GateArms.Length; arm++)
+                {
+                    _ = DispatchGate(arm, layout, 64, filled: false, opsPerThread: ops64, threads: 1, singleHeld, workerPool: null);
+                    _ = DispatchGate(arm, layout, 64, filled: true, opsPerThread: ops64, threads: 1, singleHeld, workerPool: null);
+                    _ = DispatchGate(arm, layout, 16384, filled: false, opsPerThread: 32, threads: 1, singleHeld, workerPool: null);
+                }
+            }
+        }
+    }
+
+    private static (bool SharedOk, bool HeldOk) RunGateCell(
+        int len,
+        bool filled,
+        int threads,
+        int samples,
+        NativePool<int> singleHeld,
+        GateWorkerPool? workerPool)
+    {
+        int opsPerLayout = Math.Max(2_000, OpsForGateCell(len, filled) / LayoutCount);
+        int warmOps = Math.Max(512, opsPerLayout / 4);
+
+        // Warm every worker thread's TLS pool + ArrayPool TLS bucket + Dynamic-PGO back-edges across all 8 layouts.
+        double warmPrev = 0;
+        double warmLast = 0;
+        int warmPasses = Math.Max(8, (350_000 / Math.Max(1, warmOps * LayoutCount)) + 4);
+        for (int w = 0; w < warmPasses; w++)
+        {
+            double namSum = 0;
+            for (int layout = 0; layout < LayoutCount; layout++)
+            {
+                for (int arm = 0; arm < GateArms.Length; arm++)
+                {
+                    (double wNs, _, _) = MeasureGateOnce(arm, layout, len, filled, warmOps, threads, singleHeld, workerPool);
+                    if (arm == 0)
+                    {
+                        namSum += wNs;
+                    }
+                }
+            }
+
+            warmPrev = warmLast;
+            warmLast = namSum / LayoutCount;
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        string loadStart = ReadLoadAvg();
+        double[] wallMeans = new double[GateArms.Length * samples];
+        double[] cpuMeans = new double[GateArms.Length * samples];
+        long namManagedBytes = 0;
+
+        for (int s = 0; s < samples; s++)
+        {
+            double[] armWallSum = new double[GateArms.Length];
+            double[] armCpuSum = new double[GateArms.Length];
+            for (int layout = 0; layout < LayoutCount; layout++)
+            {
+                int rot = (s + layout) % GateArms.Length;
+                for (int step = 0; step < GateArms.Length; step++)
+                {
+                    int arm = (rot + step) % GateArms.Length;
+                    (double wNs, double cNs, long allocB) = MeasureGateOnce(arm, layout, len, filled, opsPerLayout, threads, singleHeld, workerPool);
+                    armWallSum[arm] += wNs;
+                    armCpuSum[arm] += cNs;
+                    if (arm != 3)
+                    {
+                        namManagedBytes += Math.Max(0, allocB);
+                    }
+                }
+            }
+
+            for (int arm = 0; arm < GateArms.Length; arm++)
+            {
+                wallMeans[(arm * samples) + s] = armWallSum[arm] / LayoutCount;
+                cpuMeans[(arm * samples) + s] = armCpuSum[arm] / LayoutCount;
+            }
+        }
+
+        string loadEnd = ReadLoadAvg();
+        string mode = filled ? "filled" : "uninit";
+
+        bool rsOk = EvaluateAndPrintArm(mode, threads, len, "RentShared", 0, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd);
+        bool srOk = EvaluateAndPrintArm(mode, threads, len, "Shared.Rent", 1, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd);
+        bool hpOk = EvaluateAndPrintArm(mode, threads, len, "HeldPool", 2, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd);
+        return (rsOk && srOk, hpOk);
+    }
+
+    private static bool EvaluateAndPrintArm(
+        string mode,
+        int threads,
+        int len,
+        string armName,
+        int armIdx,
+        double[] wallMeans,
+        double[] cpuMeans,
+        int samples,
+        double warmPrev,
+        double warmLast,
+        long namManagedBytes,
+        string loadStart,
+        string loadEnd)
+    {
+        double[] namWall = new double[samples];
+        double[] apWall = new double[samples];
+        double[] wallMargin = new double[samples];
+        double[] wallRatio = new double[samples];
+        double[] namCpu = new double[samples];
+        double[] apCpu = new double[samples];
+        double[] cpuMargin = new double[samples];
+        double[] cpuRatio = new double[samples];
+
+        for (int s = 0; s < samples; s++)
+        {
+            namWall[s] = wallMeans[(armIdx * samples) + s];
+            apWall[s] = wallMeans[(3 * samples) + s];
+            wallMargin[s] = apWall[s] - namWall[s];
+            wallRatio[s] = namWall[s] / apWall[s];
+
+            namCpu[s] = cpuMeans[(armIdx * samples) + s];
+            apCpu[s] = cpuMeans[(3 * samples) + s];
+            cpuMargin[s] = apCpu[s] - namCpu[s];
+            cpuRatio[s] = namCpu[s] / apCpu[s];
+        }
+
+        double wallMedMargin = Median(wallMargin);
+        double wallMinMargin = wallMargin.Min();
+        double wallNamIqr = Iqr(namWall);
+        double wallMarIqr = Iqr(wallMargin);
+        bool wallPass = wallMinMargin > 0 && wallMedMargin > 2.0 * Math.Max(wallNamIqr, wallMarIqr);
+
+        double cpuMedMargin = Median(cpuMargin);
+        double cpuMinMargin = cpuMargin.Min();
+        double cpuNamIqr = Iqr(namCpu);
+        double cpuMarIqr = Iqr(cpuMargin);
+        bool cpuPass = cpuMinMargin > 0 && cpuMedMargin > 2.0 * Math.Max(cpuNamIqr, cpuMarIqr);
+
+        bool pass = wallPass && cpuPass;
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"POOL_GATE|Mode={mode}|T={threads}|Len={len}|Bytes={len * sizeof(int)}|Arm={armName}|Pass={pass}(W={wallPass},C={cpuPass})"
+            + $"|WallRatio={Median(wallRatio):F4}|NamWall={Median(namWall):F3}(min={namWall.Min():F3},iqr={wallNamIqr:F3})|ApWall={Median(apWall):F3}(min={apWall.Min():F3})"
+            + $"|WallMedMar={wallMedMargin:F3}(min={wallMinMargin:F3},marIqr={wallMarIqr:F3})"
+            + $"|CpuRatio={Median(cpuRatio):F4}|NamCpu={Median(namCpu):F3}(min={namCpu.Min():F3},iqr={cpuNamIqr:F3})|ApCpu={Median(apCpu):F3}(min={apCpu.Min():F3})"
+            + $"|CpuMedMar={cpuMedMargin:F3}(min={cpuMinMargin:F3},marIqr={cpuMarIqr:F3})"
+            + $"|Warm={warmPrev:F3}->{warmLast:F3}|ManagedB={namManagedBytes}|Load=\"{loadStart}->{loadEnd}\""));
+        return pass;
+    }
+
+    private static (double WallNs, double CpuNs, long AllocBytes) MeasureGateOnce(
+        int arm,
+        int layout,
+        int len,
+        bool filled,
+        int opsPerThread,
+        int threads,
+        NativePool<int> singleHeld,
+        GateWorkerPool? workerPool)
+    {
+        TimeSpan cpu0 = Environment.CpuUsage.TotalTime;
+        long gc0 = GC.GetTotalAllocatedBytes(precise: true);
+        long t0 = Stopwatch.GetTimestamp();
+
+        long totalOps = DispatchGate(arm, layout, len, filled, opsPerThread, threads, singleHeld, workerPool);
+
+        double wallNs = Stopwatch.GetElapsedTime(t0).TotalNanoseconds / totalOps;
+        long allocB = GC.GetTotalAllocatedBytes(precise: true) - gc0;
+        double cpuNs = (Environment.CpuUsage.TotalTime - cpu0).TotalNanoseconds / totalOps;
+        return (wallNs, cpuNs, allocB);
+    }
+
+    private static long DispatchGate(
+        int arm,
+        int layout,
+        int len,
+        bool filled,
+        int opsPerThread,
+        int threads,
+        NativePool<int> singleHeld,
+        GateWorkerPool? workerPool)
+    {
+        if (threads == 1)
+        {
+            long s = DispatchGateWorker(arm, layout, len, filled, opsPerThread, singleHeld);
+            Interlocked.Add(ref s_gateSink, s);
+            return opsPerThread;
+        }
+
+        workerPool!.Run(arm, layout, len, filled, opsPerThread, singleHeld);
+        return (long)opsPerThread * threads;
+    }
+
+    private static long DispatchGateWorker(int arm, int layout, int len, bool filled, int ops, NativePool<int> held) =>
+        layout switch
+        {
+            0 => RunGateBody<L0>(arm, len, filled, ops, held),
+            1 => RunGateBody<L1>(arm, len, filled, ops, held),
+            2 => RunGateBody<L2>(arm, len, filled, ops, held),
+            3 => RunGateBody<L3>(arm, len, filled, ops, held),
+            4 => RunGateBody<L4>(arm, len, filled, ops, held),
+            5 => RunGateBody<L5>(arm, len, filled, ops, held),
+            6 => RunGateBody<L6>(arm, len, filled, ops, held),
+            _ => RunGateBody<L7>(arm, len, filled, ops, held),
+        };
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long RunGateBody<TPad>(int arm, int len, bool filled, int ops, NativePool<int> held)
+        where TPad : struct, ILayoutPad
+    {
+        long sum = TPad.Pad(s_padSeed);
+        if (!filled)
+        {
+            switch (arm)
+            {
+                case 0:
+                    for (int i = 0; i < ops; i++)
+                    {
+                        Pooled<int> lease = NativePool<int>.RentSharedUninitialized(len);
+                        sum += lease.Length;
+                        lease.Dispose();
+                    }
+
+                    break;
+                case 1:
+                    for (int i = 0; i < ops; i++)
+                    {
+                        Pooled<int> lease = NativePool<int>.Shared.RentUninitialized(len);
+                        sum += lease.Length;
+                        lease.Dispose();
+                    }
+
+                    break;
+                case 2:
+                    for (int i = 0; i < ops; i++)
+                    {
+                        Pooled<int> lease = held.RentUninitialized(len);
+                        sum += lease.Length;
+                        lease.Dispose();
+                    }
+
+                    break;
+                default:
+                    for (int i = 0; i < ops; i++)
+                    {
+                        int[] arr = ArrayPool<int>.Shared.Rent(len);
+                        sum += arr.Length;
+                        ArrayPool<int>.Shared.Return(arr);
+                    }
+
+                    break;
+            }
+        }
+        else
+        {
+            switch (arm)
+            {
+                case 0:
+                    for (int i = 0; i < ops; i++)
+                    {
+                        Pooled<int> lease = NativePool<int>.RentShared(len, 1);
+                        sum += lease.AsSpan()[0];
+                        lease.Dispose();
+                    }
+
+                    break;
+                case 1:
+                    for (int i = 0; i < ops; i++)
+                    {
+                        Pooled<int> lease = NativePool<int>.Shared.Rent(len, 1);
+                        sum += lease.AsSpan()[0];
+                        lease.Dispose();
+                    }
+
+                    break;
+                case 2:
+                    for (int i = 0; i < ops; i++)
+                    {
+                        Pooled<int> lease = held.Rent(len, 1);
+                        sum += lease.AsSpan()[0];
+                        lease.Dispose();
+                    }
+
+                    break;
+                default:
+                    for (int i = 0; i < ops; i++)
+                    {
+                        int[] arr = ArrayPool<int>.Shared.Rent(len);
+                        Span<int> s = arr.AsSpan(0, len);
+                        s.Fill(1);
+                        sum += s[0];
+                        ArrayPool<int>.Shared.Return(arr);
+                    }
+
+                    break;
+            }
+        }
+
+        return sum;
+    }
 }
