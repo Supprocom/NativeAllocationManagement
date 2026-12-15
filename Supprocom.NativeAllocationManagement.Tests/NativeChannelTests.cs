@@ -25,31 +25,66 @@ public sealed class NativeChannelTests
     }
 
     [Fact]
-    public void DefaultLeaseAsSpanAndClearThrowWhileDisposeIsNoOp()
+    public void DefaultLeaseAsSpanIsEmptyAndClearAndDisposeAreNoOps()
     {
         NativeChannelLease<int> empty = default;
         Assert.Equal(0, empty.Length);
+        Assert.True(empty.AsSpan().IsEmpty);
+        empty.Clear();
         empty.Dispose();
-        Assert.Throws<InvalidOperationException>(() => _ = empty.AsSpan().Length);
-        Assert.Throws<InvalidOperationException>(() => empty.Clear());
     }
 
     [Fact]
-    public async Task WriteRejectsDefaultAndCrossChannelLeases()
+    public async Task WriteRejectsDefaultLeaseAndForwardsCrossChannelLeasesZeroCopy()
     {
-        using NativeChannel<byte> channelA = new(4, NativeMemoryReturn.Free);
-        using NativeChannel<byte> channelB = new(4, NativeMemoryReturn.Free);
+        NativeMemoryBudget budget = new(8 * 1024 * 1024);
+        using (NativeChannel<byte> channelA = new(budget, 4, singleWriter: true, singleReader: true, NativeMemoryReturn.Free))
+        using (NativeChannel<byte> channelB = new(budget, 4, singleWriter: false, singleReader: false, NativeMemoryReturn.Free))
+        {
+            NativeChannelLease<byte> defaultLease = default;
+            Assert.Throws<InvalidOperationException>(() => channelA.TryWrite(ref defaultLease));
+            Assert.Throws<InvalidOperationException>(() => channelA.Write(ref defaultLease));
+            await Assert.ThrowsAsync<InvalidOperationException>(async () => await channelA.WriteAsync(defaultLease).ConfigureAwait(true));
 
-        NativeChannelLease<byte> defaultLease = default;
-        Assert.Throws<InvalidOperationException>(() => channelA.TryWrite(ref defaultLease));
-        Assert.Throws<InvalidOperationException>(() => channelA.Write(ref defaultLease));
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await channelA.WriteAsync(defaultLease).ConfigureAwait(true));
+            // Subsequent small rent remains valid and non-null (free list not poisoned by default lease).
+            (nint originalPtr, NativeChannelLease<byte> middle) = ForwardSyncThroughChannelB(channelA, channelB);
 
-        using NativeChannelLease<byte> foreign = channelA.Rent(32, 7);
-        NativeChannelLease<byte> foreignCopy = foreign;
-        Assert.Throws<InvalidOperationException>(() => channelB.TryWrite(ref foreignCopy));
-        Assert.Throws<InvalidOperationException>(() => channelB.Write(ref foreignCopy));
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await channelB.WriteAsync(foreign).ConfigureAwait(true));
+            await channelA.WriteAsync(middle).ConfigureAwait(true);
+            Assert.True(channelA.TryRead(out NativeChannelLease<byte> returned));
+            Assert.Equal(originalPtr, returned._pointer);
+            Assert.Equal(99, returned.AsSpan()[0]);
+            returned.Dispose();
+
+            // Disposing a downstream channel with unread foreign leases returns them to the origin depot.
+            DisposeTransientStageWithUnreadForeignLeaseSync(budget, channelA);
+            Assert.True(channelA.TrimRetainedMemory() >= 524_288u);
+        }
+
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+    }
+
+    private static (nint OriginalPtr, NativeChannelLease<byte> Middle) ForwardSyncThroughChannelB(
+        NativeChannel<byte> channelA,
+        NativeChannel<byte> channelB)
+    {
+        NativeChannelLease<byte> hop = channelA.Rent(64, 7);
+        nint originalPtr = hop._pointer;
+        Assert.NotEqual(0, originalPtr);
+
+        channelB.Write(ref hop);
+        Assert.True(channelB.TryRead(out NativeChannelLease<byte> middle));
+        Assert.Equal(originalPtr, middle._pointer);
+        middle.AsSpan()[0] = 99;
+        return (originalPtr, middle);
+    }
+
+    private static void DisposeTransientStageWithUnreadForeignLeaseSync(
+        NativeMemoryBudget budget,
+        NativeChannel<byte> channelA)
+    {
+        using NativeChannel<byte> transientStage = new(budget, 4, singleWriter: true, singleReader: true, NativeMemoryReturn.Free);
+        NativeChannelLease<byte> stranded = channelA.Rent(524_288, 11);
+        transientStage.Write(ref stranded);
     }
 
     [Fact]
@@ -486,10 +521,15 @@ public sealed class NativeChannelTests
         """)]
     [InlineData(
         """
-        using NativeChannel<int> ch = new(8);
-        _ = ch.WriteAsync(ch.Rent(8, 5));
-        NativeChannelLease<int> b = ch.Rent(8, 6);
-        _ = ch.WriteAsync(b);
+        using NativeChannel<int> chA = new(8);
+        using NativeChannel<int> chB = new(8);
+        _ = chA.WriteAsync(chA.Rent(8, 5));
+        NativeChannelLease<int> b = chA.Rent(8, 6);
+        chB.Write(ref b);
+        if (chB.TryRead(out NativeChannelLease<int> mid))
+        {
+            _ = chA.WriteAsync(mid);
+        }
         """)]
     public async Task ValidNativeChannelPipelinesProduceZeroDiagnostics(string body)
     {
@@ -506,7 +546,8 @@ public sealed class NativeChannelTests
     [InlineData("using NativeChannel<byte> ch = new(8); NativeChannelLease<byte> a = ch.Rent(16, 0); if (ch.TryWrite(ref a)) { _ = a.Length; } else { a.Dispose(); }", "NAM1022")]
     [InlineData("using NativeChannel<byte> ch = new(8); NativeChannelLease<byte> a = ch.Rent(16, 0); ch.Write(ref a); ch.Write(ref a);", "NAM1023")]
     [InlineData("using NativeChannel<byte> ch = new(8); using NativeChannelLease<byte> a = ch.Rent(16, 0); _ = ch.WriteAsync(a);", "NAM1023")]
-    [InlineData("using NativeChannel<byte> chA = new(8); using NativeChannel<byte> chB = new(8); NativeChannelLease<byte> a = chA.Rent(16, 0); chB.Write(ref a);", "NAM1023")]
+    [InlineData("using NativeChannel<byte> chA = new(8); using NativeChannel<byte> chB = new(8); NativeChannelLease<byte> a = chA.Rent(16, 0); chB.Write(ref a); chA.Write(ref a);", "NAM1023")]
+    [InlineData("using NativeChannel<byte> chA = new(8); using NativeChannel<byte> chB = new(8); NativeChannelLease<byte> a = chA.Rent(16, 0); chB.Write(ref a); _ = a.AsSpan();", "NAM1022")]
     [InlineData("using NativeChannel<byte> ch = new(8); NativeChannelLease<byte> leaked = ch.Rent(16, 0); _ = leaked.Length;", "NAM1025")]
     [InlineData("using NativeChannel<byte> ch = new(8); if (ch.TryRead(out NativeChannelLease<byte> item)) { _ = item.Length; }", "NAM1025")]
     [InlineData("using NativeChannel<byte> ch = new(8); NativeChannelLease<byte> a = ch.Rent(16, 0); _ = ch.TryWrite(ref a);", "NAM1025")]

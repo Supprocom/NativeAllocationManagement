@@ -40,15 +40,8 @@ public readonly unsafe struct NativeChannelLease<T> : IDisposable
     /// <summary>Returns a writable span over the leased elements.</summary>
     /// <returns>A span covering <see cref="Length"/> elements.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public Span<T> AsSpan()
-    {
-        if (_channel is null)
-        {
-            ThrowDefaultLease();
-        }
-
-        return MemoryMarshal.CreateSpan(ref Unsafe.AsRef<T>((void*)_pointer), _length);
-    }
+    public Span<T> AsSpan() =>
+        MemoryMarshal.CreateSpan(ref Unsafe.AsRef<T>((void*)_pointer), _length);
 
     /// <summary>Clears all elements in this leased buffer to their default value.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -57,11 +50,6 @@ public readonly unsafe struct NativeChannelLease<T> : IDisposable
     /// <summary>Returns this buffer to its owning <see cref="NativeChannel{T}"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Dispose() => _channel?.ReturnBuffer(_pointer, _cookie);
-
-    [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowDefaultLease() =>
-        throw new InvalidOperationException("The native channel lease does not own an active buffer.");
 }
 
 internal static unsafe class NativeChannelMemory
@@ -94,7 +82,7 @@ internal static unsafe class NativeChannelMemory
         internal nint Pointer;
         internal int Length;
         internal int Cookie;
-        internal long Padding;
+        internal long ForeignTag;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -284,6 +272,8 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
     private readonly ForwardSlot* _ring;
     private readonly ReturnSlot* _returnRing;
     private readonly LocalStack* _localStacks;
+    private readonly NativeChannel<T>?[] _foreignOrigins;
+    private int _hasForeignWrites;
 
     private readonly Lock _depotGate = new();
     private readonly object _waitGate = new();
@@ -408,6 +398,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         uint desiredReturnCap = (uint)Math.Max(256, Math.Min(1 << 20, (long)capacity * 4));
         _returnRingCap = (int)BitOperations.RoundUpToPowerOf2(desiredReturnCap);
         _returnRingMask = _returnRingCap - 1;
+        _foreignOrigins = new NativeChannel<T>?[_ringSlotCount];
 
         nuint ctrlBytes = (nuint)sizeof(ControlBlock);
         nuint forwardBytes = checked((nuint)_ringSlotCount * (nuint)sizeof(ForwardSlot));
@@ -527,12 +518,13 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
     public bool TryWrite(scoped ref NativeChannelLease<T> lease)
     {
         EnsureNotDisposed(nameof(TryWrite));
-        if (!ReferenceEquals(lease._channel, this))
+        NativeChannel<T>? origin = lease._channel;
+        if (origin is null)
         {
             ThrowInvalidLeaseOwner();
         }
 
-        if (TryWriteCore(lease._pointer, lease.Length, lease._cookie, out bool closed, out bool disposed))
+        if (TryWriteCore(origin, lease._pointer, lease.Length, lease._cookie, out bool closed, out bool disposed))
         {
             lease = default;
             return true;
@@ -554,7 +546,8 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
     public void Write(scoped ref NativeChannelLease<T> lease, CancellationToken cancellationToken = default)
     {
         EnsureNotDisposed(nameof(Write));
-        if (!ReferenceEquals(lease._channel, this))
+        NativeChannel<T>? origin = lease._channel;
+        if (origin is null)
         {
             ThrowInvalidLeaseOwner();
         }
@@ -564,12 +557,12 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         int cookie = lease._cookie;
         lease = default;
 
-        if (!cancellationToken.IsCancellationRequested && TryWriteCore(ptr, len, cookie, out _, out _))
+        if (!cancellationToken.IsCancellationRequested && TryWriteCore(origin, ptr, len, cookie, out _, out _))
         {
             return;
         }
 
-        WriteSlow(ptr, len, cookie, cancellationToken);
+        WriteSlow(origin, ptr, len, cookie, cancellationToken);
     }
 
     /// <summary>Asynchronously hands off <paramref name="lease"/> into the queue, waiting if the queue is full.</summary>
@@ -580,7 +573,8 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
     public ValueTask WriteAsync(NativeChannelLease<T> lease, CancellationToken cancellationToken = default)
     {
         EnsureNotDisposed(nameof(WriteAsync));
-        if (!ReferenceEquals(lease._channel, this))
+        NativeChannel<T>? origin = lease._channel;
+        if (origin is null)
         {
             ThrowInvalidLeaseOwner();
         }
@@ -591,16 +585,16 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
 
         if (cancellationToken.IsCancellationRequested)
         {
-            ReturnBuffer(ptr, cookie);
+            origin.ReturnBuffer(ptr, cookie);
             return ValueTask.FromCanceled(cancellationToken);
         }
 
-        if (TryWriteCore(ptr, len, cookie, out bool closed, out bool disposed))
+        if (TryWriteCore(origin, ptr, len, cookie, out bool closed, out bool disposed))
         {
             return ValueTask.CompletedTask;
         }
 
-        return WriteSpinAndParkAsync(ptr, len, cookie, closed, disposed, cancellationToken);
+        return WriteSpinAndParkAsync(origin, ptr, len, cookie, closed, disposed, cancellationToken);
     }
 
     /// <summary>Marks this channel as complete so no further items may be written.</summary>
@@ -648,10 +642,19 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                 }
             }
 
-            ForwardSlot* slot = _ring + ((int)t & _ringMask);
+            int idx = (int)t & _ringMask;
+            ForwardSlot* slot = _ring + idx;
             nint ptr = slot->Pointer;
             int len = slot->Length;
             int cookie = slot->Cookie;
+            NativeChannel<T> origin = this;
+            if (slot->ForeignTag != 0)
+            {
+                origin = _foreignOrigins[idx]!;
+                _foreignOrigins[idx] = null;
+                slot->ForeignTag = 0;
+            }
+
             Volatile.Write(ref c->ReadTail, t + 1);
             Thread.MemoryBarrier();
             if (Volatile.Read(ref c->WriterWaiting) != 0)
@@ -659,7 +662,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                 WakeWriters();
             }
 
-            lease = new NativeChannelLease<T>(this, ptr, len, cookie);
+            lease = new NativeChannelLease<T>(origin, ptr, len, cookie);
             return true;
         }
 
@@ -770,6 +773,10 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
 
         Thread.MemoryBarrier();
         WakeAllWaiters();
+        if (Volatile.Read(ref _hasForeignWrites) != 0)
+        {
+            ReturnUnreadForeignSlotsOnDispose();
+        }
 
         bool allowKeep = _returnPolicy == NativeMemoryReturn.Reuse;
         ReleaseAllNativeStorage(allowKeep, fromFinalizer: false);
@@ -787,7 +794,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryWriteCore(nint ptr, int len, int cookie, out bool closed, out bool disposed)
+    private bool TryWriteCore(NativeChannel<T> origin, nint ptr, int len, int cookie, out bool closed, out bool disposed)
     {
         ControlBlock* c = _ctrl;
         if (Volatile.Read(ref c->Disposed) != 0)
@@ -818,10 +825,22 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                 }
             }
 
-            ForwardSlot* slot = _ring + ((int)h & _ringMask);
+            int idx = (int)h & _ringMask;
+            ForwardSlot* slot = _ring + idx;
             slot->Pointer = ptr;
             slot->Length = len;
             slot->Cookie = cookie;
+            if (!ReferenceEquals(origin, this))
+            {
+                Volatile.Write(ref _hasForeignWrites, 1);
+                _foreignOrigins[idx] = origin;
+                slot->ForeignTag = 1;
+            }
+            else
+            {
+                slot->ForeignTag = 0;
+            }
+
             Volatile.Write(ref c->WriteHead, h + 1);
             Thread.MemoryBarrier();
             if (Volatile.Read(ref c->ReaderWaiting) != 0)
@@ -834,11 +853,11 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             return true;
         }
 
-        return TryWriteMpmc(ptr, len, cookie, out closed, out disposed);
+        return TryWriteMpmc(origin, ptr, len, cookie, out closed, out disposed);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool TryWriteMpmc(nint ptr, int len, int cookie, out bool closed, out bool disposed)
+    private bool TryWriteMpmc(NativeChannel<T> origin, nint ptr, int len, int cookie, out bool closed, out bool disposed)
     {
         ControlBlock* c = _ctrl;
         long pos = Volatile.Read(ref c->WriteHead);
@@ -869,6 +888,17 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                     slot->Pointer = ptr;
                     slot->Length = len;
                     slot->Cookie = cookie;
+                    if (!ReferenceEquals(origin, this))
+                    {
+                        Volatile.Write(ref _hasForeignWrites, 1);
+                        _foreignOrigins[idx] = origin;
+                        slot->ForeignTag = 1;
+                    }
+                    else
+                    {
+                        slot->ForeignTag = 0;
+                    }
+
                     Volatile.Write(ref slot->Sequence, (pos << 1) | 1);
                     Thread.MemoryBarrier();
                     if (Volatile.Read(ref c->ReaderWaiting) != 0)
@@ -914,6 +944,14 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                     nint ptr = slot->Pointer;
                     int len = slot->Length;
                     int cookie = slot->Cookie;
+                    NativeChannel<T> origin = this;
+                    if (slot->ForeignTag != 0)
+                    {
+                        origin = _foreignOrigins[idx]!;
+                        _foreignOrigins[idx] = null;
+                        slot->ForeignTag = 0;
+                    }
+
                     Volatile.Write(ref slot->Sequence, (pos + _ringSlotCount) << 1);
                     Thread.MemoryBarrier();
                     if (Volatile.Read(ref c->WriterWaiting) != 0)
@@ -921,7 +959,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                         WakeWriters();
                     }
 
-                    lease = new NativeChannelLease<T>(this, ptr, len, cookie);
+                    lease = new NativeChannelLease<T>(origin, ptr, len, cookie);
                     return true;
                 }
 
@@ -955,7 +993,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void WriteSlow(nint ptr, int len, int cookie, CancellationToken cancellationToken)
+    private void WriteSlow(NativeChannel<T> origin, nint ptr, int len, int cookie, CancellationToken cancellationToken)
     {
         bool committed = false;
         try
@@ -965,7 +1003,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             SpinWait sw = default;
             while (sw.Count < SpinIterations)
             {
-                if (TryWriteCore(ptr, len, cookie, out bool closed, out bool disposed))
+                if (TryWriteCore(origin, ptr, len, cookie, out bool closed, out bool disposed))
                 {
                     committed = true;
                     return;
@@ -995,7 +1033,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                     {
                         cancellationToken.ThrowIfCancellationRequested();
 
-                        if (TryWriteCore(ptr, len, cookie, out bool closed, out bool disposed))
+                        if (TryWriteCore(origin, ptr, len, cookie, out bool closed, out bool disposed))
                         {
                             committed = true;
                             return;
@@ -1031,7 +1069,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                         Thread.MemoryBarrier();
                         try
                         {
-                            if (TryWriteCore(ptr, len, cookie, out closed, out disposed))
+                            if (TryWriteCore(origin, ptr, len, cookie, out closed, out disposed))
                             {
                                 committed = true;
                                 return;
@@ -1070,23 +1108,23 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         {
             if (!committed)
             {
-                ReturnBuffer(ptr, cookie);
+                origin.ReturnBuffer(ptr, cookie);
             }
         }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private ValueTask WriteSpinAndParkAsync(nint ptr, int len, int cookie, bool closed, bool disposed, CancellationToken cancellationToken)
+    private ValueTask WriteSpinAndParkAsync(NativeChannel<T> origin, nint ptr, int len, int cookie, bool closed, bool disposed, CancellationToken cancellationToken)
     {
         if (disposed)
         {
-            ReturnBuffer(ptr, cookie);
+            origin.ReturnBuffer(ptr, cookie);
             return ValueTask.FromException(CreateDisposedException(nameof(WriteAsync)));
         }
 
         if (closed)
         {
-            ReturnBuffer(ptr, cookie);
+            origin.ReturnBuffer(ptr, cookie);
             return ValueTask.FromException(CreateClosedException());
         }
 
@@ -1095,37 +1133,37 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         {
             if (cancellationToken.IsCancellationRequested)
             {
-                ReturnBuffer(ptr, cookie);
+                origin.ReturnBuffer(ptr, cookie);
                 return ValueTask.FromCanceled(cancellationToken);
             }
 
             sw.SpinOnce(sleep1Threshold: -1);
-            if (TryWriteCore(ptr, len, cookie, out closed, out disposed))
+            if (TryWriteCore(origin, ptr, len, cookie, out closed, out disposed))
             {
                 return ValueTask.CompletedTask;
             }
 
             if (disposed)
             {
-                ReturnBuffer(ptr, cookie);
+                origin.ReturnBuffer(ptr, cookie);
                 return ValueTask.FromException(CreateDisposedException(nameof(WriteAsync)));
             }
 
             if (closed)
             {
-                ReturnBuffer(ptr, cookie);
+                origin.ReturnBuffer(ptr, cookie);
                 return ValueTask.FromException(CreateClosedException());
             }
         }
 
-        return NativeChannelAsyncPark.WriteParkCoreAsync(this, ptr, len, cookie, cancellationToken);
+        return NativeChannelAsyncPark.WriteParkCoreAsync(this, origin, ptr, len, cookie, cancellationToken);
     }
 
-    internal bool TryPrepareWriteWait(nint ptr, int len, int cookie, CancellationToken cancellationToken, out ValueTask<bool> waitTask)
+    internal bool TryPrepareWriteWait(NativeChannel<T> origin, nint ptr, int len, int cookie, CancellationToken cancellationToken, out ValueTask<bool> waitTask)
     {
         lock (_waitGate)
         {
-            if (TryWriteCore(ptr, len, cookie, out bool closed, out bool disposed))
+            if (TryWriteCore(origin, ptr, len, cookie, out bool closed, out bool disposed))
             {
                 waitTask = default;
                 return true;
@@ -2018,6 +2056,70 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         NativeMemoryAccounting.RecordFree(backingBytes, detached: false, metricsEpoch);
     }
 
+    private void ReturnUnreadForeignSlotsOnDispose()
+    {
+        ControlBlock* c = _ctrl;
+        if (_spsc)
+        {
+            long t = Volatile.Read(ref c->ReadTail);
+            long h = Volatile.Read(ref c->WriteHead);
+            while (t < h)
+            {
+                int idx = (int)t & _ringMask;
+                ForwardSlot* slot = _ring + idx;
+                if (slot->ForeignTag != 0)
+                {
+                    NativeChannel<T>? origin = _foreignOrigins[idx];
+                    _foreignOrigins[idx] = null;
+                    slot->ForeignTag = 0;
+                    if (origin is not null && !ReferenceEquals(origin, this))
+                    {
+                        origin.ReturnBuffer(slot->Pointer, slot->Cookie);
+                    }
+                }
+
+                t++;
+            }
+
+            Volatile.Write(ref c->ReadTail, h);
+            return;
+        }
+
+        while (true)
+        {
+            long pos = Volatile.Read(ref c->ReadTail);
+            int idx = _mpmcPow2 ? ((int)pos & _ringMask) : (int)((ulong)pos % (uint)_ringSlotCount);
+            ForwardSlot* slot = _ring + idx;
+            long seq = Volatile.Read(ref slot->Sequence);
+            long diff = seq - ((pos << 1) | 1);
+            if (diff == 0)
+            {
+                if (Interlocked.CompareExchange(ref c->ReadTail, pos + 1, pos) == pos)
+                {
+                    nint ptr = slot->Pointer;
+                    int cookie = slot->Cookie;
+                    NativeChannel<T>? origin = null;
+                    if (slot->ForeignTag != 0)
+                    {
+                        origin = _foreignOrigins[idx];
+                        _foreignOrigins[idx] = null;
+                        slot->ForeignTag = 0;
+                    }
+
+                    Volatile.Write(ref slot->Sequence, (pos + _ringSlotCount) << 1);
+                    if (origin is not null && !ReferenceEquals(origin, this))
+                    {
+                        origin.ReturnBuffer(ptr, cookie);
+                    }
+                }
+            }
+            else if (diff < 0)
+            {
+                return;
+            }
+        }
+    }
+
     private void ReleaseAllNativeStorage(bool allowKeep, bool fromFinalizer)
     {
         lock (_depotGate)
@@ -2118,13 +2220,14 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowInvalidLeaseOwner() =>
-        throw new InvalidOperationException("The lease does not belong to this native channel or is inactive.");
+        throw new InvalidOperationException("The native channel lease does not own an active buffer.");
 }
 
 internal static class NativeChannelAsyncPark
 {
     internal static async ValueTask WriteParkCoreAsync<T>(
         NativeChannel<T> channel,
+        NativeChannel<T> origin,
         nint ptr,
         int len,
         int cookie,
@@ -2137,7 +2240,7 @@ internal static class NativeChannelAsyncPark
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (channel.TryPrepareWriteWait(ptr, len, cookie, cancellationToken, out ValueTask<bool> waitTask))
+                if (channel.TryPrepareWriteWait(origin, ptr, len, cookie, cancellationToken, out ValueTask<bool> waitTask))
                 {
                     committed = true;
                     return;
@@ -2150,7 +2253,7 @@ internal static class NativeChannelAsyncPark
         {
             if (!committed)
             {
-                channel.ReturnBuffer(ptr, cookie);
+                origin.ReturnBuffer(ptr, cookie);
             }
         }
     }

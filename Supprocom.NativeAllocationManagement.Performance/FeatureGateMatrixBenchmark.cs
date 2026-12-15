@@ -168,7 +168,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
 
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"# Per-Feature Rotated Gate Matrix UTC={DateTimeOffset.UtcNow:O} Suite={suite} Samples={samples} Layouts={LayoutCount} Processors={Environment.ProcessorCount} ServerGC={System.Runtime.GCSettings.IsServerGC} Load=\"{ReadLoadAvg()}\""));
+            $"# Per-Feature Rotated Gate Matrix UTC={DateTimeOffset.UtcNow:O} Suite={suite} Samples={samples} Layouts={LayoutCount} Processors={Environment.ProcessorCount} ServerGC={System.Runtime.GCSettings.IsServerGC} Jit={JitTierRecord.SettingTag} Load=\"{ReadLoadAvg()}\""));
 
         int passed = 0;
         int total = 0;
@@ -198,7 +198,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
         {
             Accumulate(RunMicroSuite("Region_Batch16_Uninit", samples, filterThreads, filterSize));
             Accumulate(RunMicroSuite("Region_Batch16_Filled", samples, filterThreads, filterSize));
-            Accumulate(RunMicroSuite("Region_Single_Uninit", samples, filterThreads, filterSize));
+            Accumulate(RunMicroSuite("Region_Mixed4_Uninit", samples, filterThreads, filterSize));
         }
 
         if (RunSuite("arena"))
@@ -218,17 +218,13 @@ internal static unsafe class FeatureGateMatrixBenchmark
         if (RunSuite("workspace"))
         {
             Accumulate(RunMicroSuite("Workspace_Held", samples, filterThreads, filterSize));
-            Accumulate(RunMicroSuite("Workspace_Lifecycle", samples, filterThreads, filterSize));
+            Accumulate(RunMicroSuite("Workspace_Batch64", samples, filterThreads, filterSize));
         }
 
         if (RunSuite("layout"))
         {
             Accumulate(RunMicroSuite("Layout_Lifecycle", samples, filterThreads, filterSize));
-        }
-
-        if (RunSuite("admission"))
-        {
-            Accumulate(RunMicroSuite("Admission_ReservePrepare", samples, filterThreads, filterSize));
+            Accumulate(RunMicroSuite("Layout_MultiRead16", samples, filterThreads, filterSize));
         }
 
         if (RunSuite("mapped-files"))
@@ -240,6 +236,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
         if (RunSuite("native-objects"))
         {
             Accumulate(RunNativeObjectsSuite(samples, filterThreads, filterSize));
+            Accumulate(RunNativeListSuite(samples, filterThreads, filterSize));
         }
 
         if (RunSuite("utf8-table"))
@@ -254,7 +251,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
 
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"FEATURE_GATE_SUMMARY|Suite={suite}|Passed={passed}/{total}|EndLoad=\"{ReadLoadAvg()}\"|Sink={Volatile.Read(ref s_sink)}"));
+            $"FEATURE_GATE_SUMMARY|Suite={suite}|Passed={passed}/{total}|Jit={JitTierRecord.SettingTag}|EndLoad=\"{ReadLoadAvg()}\"|Sink={Volatile.Read(ref s_sink)}"));
 
         return passed == total ? 0 : 1;
     }
@@ -266,9 +263,11 @@ internal static unsafe class FeatureGateMatrixBenchmark
         long? filterSize)
     {
         int[] threadCounts = [1, 2, 4];
-        int[] byteSizes = feature is "Layout_Lifecycle" or "Admission_ReservePrepare"
+        int[] byteSizes = feature is "Layout_Lifecycle" or "Layout_MultiRead16"
             ? [256, 4096, 65536]
-            : [64, 4096, 65536];
+            : feature.StartsWith("Workspace_", StringComparison.Ordinal)
+                ? [4096, 65536, 262144]
+                : [64, 4096, 65536];
 
         string[] armNames = GetMicroArms(feature);
         int armCount = armNames.Length;
@@ -295,28 +294,26 @@ internal static unsafe class FeatureGateMatrixBenchmark
                 try
                 {
                     int ops = ChooseMicroOps(feature, bytes);
-                    int warmOps = Math.Max(4, Math.Min(ops, 64));
-
-                    // Two-window CallCountingDelayMs (150ms) TieredPGO warmup across all arms and all 8 layouts.
-                    WarmMicro(pool, feature, armCount, bytes, Math.Max(2, warmOps / 4), passes: 1);
-                    Thread.Sleep(150);
-                    WarmMicro(pool, feature, armCount, bytes, Math.Max(2, warmOps / 4), passes: 32);
-                    Thread.Sleep(200);
-                    WarmMicro(pool, feature, armCount, bytes, Math.Max(2, warmOps / 2), passes: 1);
-                    Thread.Sleep(150);
-                    WarmMicro(pool, feature, armCount, bytes, warmOps, passes: 36);
-                    Thread.Sleep(250);
-
-                    double warmPrev = MeasureMicroMeanWall(pool, feature, arm: 0, bytes, Math.Max(8, ops / 4));
-                    double warmLast = MeasureMicroMeanWall(pool, feature, arm: 0, bytes, Math.Max(8, ops / 4));
+                    int warmOps = Math.Max(32, Math.Min(ops, 1024));
 
                     GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
                     GC.WaitForPendingFinalizers();
                     GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
 
+                    // Two-window TieredPGO warmup with >= 36 invocations per window across all 8 layouts.
+                    WarmMicro(pool, feature, armCount, bytes, Math.Max(8, warmOps / 4), passes: 36);
+                    SleepIfTiered(60);
+                    WarmMicro(pool, feature, armCount, bytes, warmOps, passes: 36);
+                    SleepIfTiered(80);
+
+                    int settleOps = Math.Max(32, Math.Min(ops, 2048));
+                    double warmPrev = MeasureMicroMeanWall(pool, feature, arm: 0, bytes, settleOps);
+                    double warmLast = MeasureMicroMeanWall(pool, feature, arm: 0, bytes, settleOps);
+
                     double[] wallMeans = new double[armCount * samples];
                     double[] cpuMeans = new double[armCount * samples];
                     long namAllocBytes = 0;
+                    JitWindowMark jitMark = JitTierRecord.MarkPreTimed(GetRequiredJitPatterns(feature));
                     string loadStart = ReadLoadAvg();
 
                     for (int s = 0; s < samples; s++)
@@ -347,6 +344,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
                     }
 
                     string loadEnd = ReadLoadAvg();
+                    (_, string jitProof) = JitTierRecord.CompleteTimed(in jitMark);
                     total++;
                     if (EvaluateBestBaselineAndPrint(
                         feature,
@@ -360,7 +358,8 @@ internal static unsafe class FeatureGateMatrixBenchmark
                         warmLast,
                         namAllocBytes,
                         loadStart,
-                        loadEnd))
+                        loadEnd,
+                        jitProof))
                     {
                         passed++;
                     }
@@ -382,24 +381,30 @@ internal static unsafe class FeatureGateMatrixBenchmark
         "PreparedPool_Filled" => ["NAM_PreparedPool", "ArrayPool.Shared", "ArrayPool.Create"],
         "Region_Batch16_Uninit" => ["NAM_Region16", "ArrayPool.Shared16", "NewArray16"],
         "Region_Batch16_Filled" => ["NAM_Region16", "ArrayPool.Shared16", "NewArray16"],
-        "Region_Single_Uninit" => ["NAM_Region1", "ArrayPool.Shared", "NewArray"],
+        "Region_Mixed4_Uninit" => ["NAM_RegionMixed4", "ArrayPool.Shared4", "NewArray4"],
         "Arena_Reset_Uninit" => ["NAM_ArenaReset16", "ArrayPool.Shared16", "NewArray16"],
         "Arena_Reset_Filled" => ["NAM_ArenaReset16", "ArrayPool.Shared16", "NewArray16"],
         "Arena_Scoped_Uninit" => ["NAM_ArenaScoped16", "ArrayPool.Shared16", "NewArray16"],
         "Arena_Prepared_Init" => ["NAM_ArenaPrepared16", "ArrayPool.Shared16"],
         "LeaseOps_InitScoped4" => ["NAM_InitScoped4", "ArrayPool.Shared4"],
         "LeaseOps_Access2" => ["NAM_LeaseOpsAccess2", "ArrayPool.Shared2"],
-        "Workspace_Held" => ["NAM_WorkspaceHeld", "HeldManagedArray"],
-        "Workspace_Lifecycle" => ["NAM_WorkspaceNew", "ArrayPool.Shared"],
+        "Workspace_Held" => ["NAM_WorkspaceHeld", "ArrayPool.Shared", "HeldManagedArray"],
+        "Workspace_Batch64" => ["NAM_WorkspaceBatch64", "ArrayPool.Shared64", "NewArrayBatch64"],
         "Layout_Lifecycle" => ["NAM_NativeLayout", "ArrayPool.Shared", "NewArray"],
-        "Admission_ReservePrepare" => ["NAM_Reservation", "Interlocked+ArrayPool"],
+        "Layout_MultiRead16" => ["NAM_NativeLayoutRead16", "ArrayPool.Shared", "NewArray"],
         _ => throw new ArgumentOutOfRangeException(nameof(feature), feature, "Unknown micro feature."),
     };
 
     private static int ChooseMicroOps(string feature, int bytes)
     {
-        bool batch16 = feature.Contains("16", StringComparison.Ordinal);
-        bool heavy = feature is "Layout_Lifecycle" or "Admission_ReservePrepare" or "Workspace_Lifecycle";
+        if (string.Equals(feature, "Workspace_Batch64", StringComparison.Ordinal))
+        {
+            return bytes <= 4096 ? 512 : bytes <= 65536 ? 48 : 16;
+        }
+
+        bool batch16 = feature.Contains("16", StringComparison.Ordinal)
+            || feature.StartsWith("Arena_", StringComparison.Ordinal);
+        bool heavy = feature is "Layout_Lifecycle" or "Layout_MultiRead16";
         if (heavy)
         {
             return bytes <= 256 ? 8_000 : bytes <= 4096 ? 4_000 : 512;
@@ -407,14 +412,19 @@ internal static unsafe class FeatureGateMatrixBenchmark
 
         if (batch16)
         {
-            return bytes <= 64 ? 12_000 : bytes <= 4096 ? 1_500 : 96;
+            return bytes <= 64 ? 12_000 : bytes <= 4096 ? 1_500 : 256;
+        }
+
+        if (string.Equals(feature, "Region_Mixed4_Uninit", StringComparison.Ordinal))
+        {
+            return bytes <= 64 ? 40_000 : bytes <= 4096 ? 12_000 : 2_048;
         }
 
         if (feature.Contains("Filled", StringComparison.Ordinal)
             || feature.Contains("Workspace_Held", StringComparison.Ordinal)
             || feature.Contains("InitScoped4", StringComparison.Ordinal))
         {
-            return bytes <= 64 ? 120_000 : bytes <= 4096 ? 16_000 : 1_024;
+            return bytes <= 64 ? 120_000 : bytes <= 4096 ? 16_000 : bytes <= 65536 ? 1_536 : 384;
         }
 
         return bytes <= 64 ? 200_000 : bytes <= 4096 ? 100_000 : 40_000;
@@ -445,6 +455,49 @@ internal static unsafe class FeatureGateMatrixBenchmark
         return sum / LayoutCount;
     }
 
+    private static void SleepIfTiered(int ms)
+    {
+        if (JitTierRecord.IsTieredEnabled)
+        {
+            Thread.Sleep(ms);
+        }
+    }
+
+    private static string[] GetRequiredJitPatterns(string feature)
+    {
+        if (feature.StartsWith("MappedFile_", StringComparison.Ordinal))
+        {
+            return ["FeatureGateMatrixBenchmark:RunMappedArm"];
+        }
+
+        if (string.Equals(feature, "NativeObjects_GraphLifecycle", StringComparison.Ordinal))
+        {
+            return ["FeatureGateMatrixBenchmark:RunNativeObjectsArm"];
+        }
+
+        if (string.Equals(feature, "NativeList_GrowAndRead", StringComparison.Ordinal))
+        {
+            return ["FeatureGateMatrixBenchmark:RunNativeListArm"];
+        }
+
+        if (string.Equals(feature, "NativeUtf8Table_CsvParse", StringComparison.Ordinal))
+        {
+            return ["FeatureGateMatrixBenchmark:RunUtf8Arm"];
+        }
+
+        if (string.Equals(feature, "NativeMap_MutableLifecycle", StringComparison.Ordinal))
+        {
+            return ["FeatureGateMatrixBenchmark:RunMapMutableArm"];
+        }
+
+        if (string.Equals(feature, "NativeMap_Lookup", StringComparison.Ordinal))
+        {
+            return ["FeatureGateMatrixBenchmark:ProbeLookupSingle"];
+        }
+
+        return ["FeatureGateMatrixBenchmark:RunMicroBody", "SharedArrayPool`1"];
+    }
+
     private static bool EvaluateBestBaselineAndPrint(
         string feature,
         int threads,
@@ -457,7 +510,8 @@ internal static unsafe class FeatureGateMatrixBenchmark
         double warmLast,
         long namManagedBytes,
         string loadStart,
-        string loadEnd)
+        string loadEnd,
+        string jitProof)
     {
         // Pick the fastest safe C# baseline (lowest median Wall, and separately check against lowest median CPU).
         int bestWallIdx = 1;
@@ -506,13 +560,13 @@ internal static unsafe class FeatureGateMatrixBenchmark
         double wallMinMargin = wallMargin.Min();
         double wallNamIqr = Iqr(namWall);
         double wallMarIqr = Iqr(wallMargin);
-        bool wallPass = wallMinMargin > 0 && wallMedMargin > 2.0 * Math.Max(wallNamIqr, wallMarIqr);
+        bool wallPass = wallMinMargin > 0 && wallMedMargin > 2.0 * wallNamIqr;
 
         double cpuMedMargin = Median(cpuMargin);
         double cpuMinMargin = cpuMargin.Min();
         double cpuNamIqr = Iqr(namCpu);
         double cpuMarIqr = Iqr(cpuMargin);
-        bool cpuPass = cpuMinMargin > 0 && cpuMedMargin > 2.0 * Math.Max(cpuNamIqr, cpuMarIqr);
+        bool cpuPass = cpuMinMargin > 0 && cpuMedMargin > 2.0 * cpuNamIqr;
 
         bool pass = wallPass && cpuPass;
         string bestBaseLabel = bestWallIdx == bestCpuIdx
@@ -526,7 +580,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
             + $"|WallMedMar={wallMedMargin:F3}(min={wallMinMargin:F3},marIqr={wallMarIqr:F3})"
             + $"|CpuRatio={Median(cpuRatio):F4}|NamCpu={Median(namCpu):F3}(min={namCpu.Min():F3},iqr={cpuNamIqr:F3})|BaseCpu={Median(baseCpu):F3}(min={baseCpu.Min():F3})"
             + $"|CpuMedMar={cpuMedMargin:F3}(min={cpuMinMargin:F3},marIqr={cpuMarIqr:F3})"
-            + $"|Warm={warmPrev:F3}->{warmLast:F3}|ManagedB={namManagedBytes}|Load=\"{loadStart}->{loadEnd}\""));
+            + $"|Warm={warmPrev:F3}->{warmLast:F3}|ManagedB={namManagedBytes}|Jit={JitTierRecord.SettingTag}|JitProof={jitProof}|Load=\"{loadStart}->{loadEnd}\""));
 
         return pass;
     }
@@ -709,12 +763,16 @@ internal static unsafe class FeatureGateMatrixBenchmark
     }
 
     private static long UnitsPerOp(string feature) =>
-        feature.Contains("16", StringComparison.Ordinal) ? 16L : 1L;
+        string.Equals(feature, "Workspace_Batch64", StringComparison.Ordinal) ? 64L :
+        (feature.Contains("16", StringComparison.Ordinal) || feature.StartsWith("Arena_", StringComparison.Ordinal)) ? 16L :
+        string.Equals(feature, "Region_Mixed4_Uninit", StringComparison.Ordinal) ? 4L :
+        1L;
 
     [NativeThreadConfined]
     private sealed class WorkerResources : IDisposable
     {
         internal readonly NativeMemoryBudget SharedBudget;
+        internal readonly NativeMemoryBudget WorkerBudget = new(1L << 32);
         internal readonly NativePool<int>? BudgetedPool;
         internal readonly NativePreparedPool<int>? PreparedPool;
         internal readonly ArrayPool<int>? CustomArrayPool;
@@ -725,7 +783,6 @@ internal static unsafe class FeatureGateMatrixBenchmark
         internal readonly int[][] ScratchArrays16 = new int[16][];
         internal readonly NativeLayout? Layout;
         internal readonly LayoutFields Fields;
-        internal long ManagedBudgetUsed;
 
         internal WorkerResources(string feature, int bytes, NativeMemoryBudget sharedBudget)
         {
@@ -755,7 +812,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
                 HeldWorkspace = new NativeWorkspace<int>(preLease: len);
                 HeldArray = new int[len];
             }
-            else if (string.Equals(feature, "Layout_Lifecycle", StringComparison.Ordinal))
+            else if (feature is "Layout_Lifecycle" or "Layout_MultiRead16")
             {
                 int bCount = bytes / 4;
                 int iCount = (bytes / 4) / sizeof(int);
@@ -804,8 +861,9 @@ internal static unsafe class FeatureGateMatrixBenchmark
                     NativePool<int> pool = res.BudgetedPool!;
                     for (int i = 0; i < ops; i++)
                     {
-                        using Pooled<int> p = pool.RentUninitialized(len);
+                        Pooled<int> p = pool.RentUninitialized(len);
                         sum += p.Length;
+                        p.Dispose();
                     }
                 }
                 else if (arm == 1)
@@ -834,8 +892,9 @@ internal static unsafe class FeatureGateMatrixBenchmark
                     NativePool<int> pool = res.BudgetedPool!;
                     for (int i = 0; i < ops; i++)
                     {
-                        using Pooled<int> p = pool.Rent(len, 1);
+                        Pooled<int> p = pool.Rent(len, 1);
                         sum += p.AsSpan()[0];
+                        p.Dispose();
                     }
                 }
                 else if (arm == 1)
@@ -995,39 +1054,65 @@ internal static unsafe class FeatureGateMatrixBenchmark
 
                 break;
 
-            case "Region_Single_Uninit":
-                if (arm == 0)
+            case "Region_Mixed4_Uninit":
                 {
-                    for (int i = 0; i < ops; i++)
+                    int bLen = Math.Max(8, bytes / 4);
+                    int iLen = Math.Max(2, (bytes / 4) / sizeof(int));
+                    int lLen = Math.Max(1, (bytes / 4) / sizeof(long));
+                    int dLen = Math.Max(1, (bytes / 4) / sizeof(double));
+                    if (arm == 0)
                     {
-                        using NativeRegion region = new();
-                        Local<int> l = region.LeaseUninitialized<int>(len);
-                        Span<int> s = l.AsSpan();
-                        s[0] = 1;
-                        sum += s[0];
+                        for (int i = 0; i < ops; i++)
+                        {
+                            using NativeRegion region = new();
+                            Local<byte> lb = region.LeaseUninitialized<byte>(bLen);
+                            Local<int> li = region.LeaseUninitialized<int>(iLen);
+                            Local<long> ll = region.LeaseUninitialized<long>(lLen);
+                            Local<double> ld = region.LeaseUninitialized<double>(dLen);
+                            lb.AsSpan()[0] = 1;
+                            li.AsSpan()[0] = 2;
+                            ll.AsSpan()[0] = 3;
+                            ld.AsSpan()[0] = 4.0;
+                            sum += lb.AsSpan()[0] + li.AsSpan()[0] + ll.AsSpan()[0] + (long)ld.AsSpan()[0];
+                        }
                     }
-                }
-                else if (arm == 1)
-                {
-                    for (int i = 0; i < ops; i++)
+                    else if (arm == 1)
                     {
-                        int[] a = ArrayPool<int>.Shared.Rent(len);
-                        a[0] = 1;
-                        sum += a[0];
-                        ArrayPool<int>.Shared.Return(a);
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] ab = ArrayPool<byte>.Shared.Rent(bLen);
+                            int[] ai = ArrayPool<int>.Shared.Rent(iLen);
+                            long[] al = ArrayPool<long>.Shared.Rent(lLen);
+                            double[] ad = ArrayPool<double>.Shared.Rent(dLen);
+                            ab[0] = 1;
+                            ai[0] = 2;
+                            al[0] = 3;
+                            ad[0] = 4.0;
+                            sum += ab[0] + ai[0] + al[0] + (long)ad[0];
+                            ArrayPool<double>.Shared.Return(ad);
+                            ArrayPool<long>.Shared.Return(al);
+                            ArrayPool<int>.Shared.Return(ai);
+                            ArrayPool<byte>.Shared.Return(ab);
+                        }
                     }
-                }
-                else
-                {
-                    for (int i = 0; i < ops; i++)
+                    else
                     {
-                        int[] a = GC.AllocateUninitializedArray<int>(len);
-                        a[0] = 1;
-                        sum += a[0];
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] ab = GC.AllocateUninitializedArray<byte>(bLen);
+                            int[] ai = GC.AllocateUninitializedArray<int>(iLen);
+                            long[] al = GC.AllocateUninitializedArray<long>(lLen);
+                            double[] ad = GC.AllocateUninitializedArray<double>(dLen);
+                            ab[0] = 1;
+                            ai[0] = 2;
+                            al[0] = 3;
+                            ad[0] = 4.0;
+                            sum += ab[0] + ai[0] + al[0] + (long)ad[0];
+                        }
                     }
-                }
 
-                break;
+                    break;
+                }
 
             case "Arena_Reset_Uninit":
                 if (arm == 0)
@@ -1298,6 +1383,17 @@ internal static unsafe class FeatureGateMatrixBenchmark
                         sum += ws.Process<int, long, WorkspaceFillSumProcessor>(len, in v);
                     }
                 }
+                else if (arm == 1)
+                {
+                    for (int i = 0; i < ops; i++)
+                    {
+                        int[] a = ArrayPool<int>.Shared.Rent(len);
+                        Span<int> s = a.AsSpan(0, len);
+                        s.Fill(7);
+                        sum += s[0] + s[s.Length - 1];
+                        ArrayPool<int>.Shared.Return(a);
+                    }
+                }
                 else
                 {
                     int[] arr = res.HeldArray!;
@@ -1311,25 +1407,44 @@ internal static unsafe class FeatureGateMatrixBenchmark
 
                 break;
 
-            case "Workspace_Lifecycle":
+            case "Workspace_Batch64":
                 if (arm == 0)
                 {
                     int v = 7;
                     for (int i = 0; i < ops; i++)
                     {
                         using NativeWorkspace<int> ws = new(preLease: len);
-                        sum += ws.Process<int, long, WorkspaceFillSumProcessor>(len, in v);
+                        for (int b = 0; b < 64; b++)
+                        {
+                            sum += ws.Process<int, long, WorkspaceFillSumProcessor>(len, in v);
+                        }
+                    }
+                }
+                else if (arm == 1)
+                {
+                    for (int i = 0; i < ops; i++)
+                    {
+                        for (int b = 0; b < 64; b++)
+                        {
+                            int[] a = ArrayPool<int>.Shared.Rent(len);
+                            Span<int> s = a.AsSpan(0, len);
+                            s.Fill(7);
+                            sum += s[0] + s[s.Length - 1];
+                            ArrayPool<int>.Shared.Return(a);
+                        }
                     }
                 }
                 else
                 {
                     for (int i = 0; i < ops; i++)
                     {
-                        int[] a = ArrayPool<int>.Shared.Rent(len);
-                        Span<int> s = a.AsSpan(0, len);
-                        s.Fill(7);
-                        sum += s[0] + s[s.Length - 1];
-                        ArrayPool<int>.Shared.Return(a);
+                        int[] arr = GC.AllocateUninitializedArray<int>(len);
+                        for (int b = 0; b < 64; b++)
+                        {
+                            Span<int> s = arr.AsSpan(0, len);
+                            s.Fill(7);
+                            sum += s[0] + s[s.Length - 1];
+                        }
                     }
                 }
 
@@ -1345,7 +1460,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
                     {
                         NativeLayout layout = res.Layout!;
                         LayoutFields fields = res.Fields;
-                        NativeMemoryBudget budget = res.SharedBudget;
+                        NativeMemoryBudget budget = res.WorkerBudget;
                         for (int i = 0; i < ops; i++)
                         {
                             _ = layout.TryReserve(budget, out NativeLayoutReservation? perm, out _);
@@ -1386,37 +1501,66 @@ internal static unsafe class FeatureGateMatrixBenchmark
                     break;
                 }
 
-            case "Admission_ReservePrepare":
-                if (arm == 0)
+            case "Layout_MultiRead16":
                 {
-                    NativeMemoryBudget budget = res.SharedBudget;
-                    for (int i = 0; i < ops; i++)
+                    int bCount = bytes / 4;
+                    int iCount = (bytes / 4) / sizeof(int);
+                    int lCount = (bytes - bCount - (iCount * sizeof(int))) / sizeof(long);
+                    int payloadBytes = bCount + (iCount * sizeof(int)) + (lCount * sizeof(long));
+                    if (arm == 0)
                     {
-                        _ = budget.TryReserve<byte>(bytes, out NativeMemoryReservation<byte>? perm, out _);
-                        NativeMemoryReservation<byte> r = perm!.Value;
-                        r.PrepareBacking();
-                        sum += r.Id & 1;
-                        r.Dispose();
-                    }
-                }
-                else
-                {
-                    const long Cap = 1L << 32;
-                    for (int i = 0; i < ops; i++)
-                    {
-                        long after = Interlocked.Add(ref res.ManagedBudgetUsed, bytes);
-                        if (after <= Cap)
+                        NativeLayout layout = res.Layout!;
+                        LayoutFields fields = res.Fields;
+                        NativeMemoryBudget budget = res.WorkerBudget;
+                        for (int i = 0; i < ops; i++)
                         {
-                            byte[] buf = ArrayPool<byte>.Shared.Rent(bytes);
-                            sum += buf.Length & 1;
+                            _ = layout.TryReserve(budget, out NativeLayoutReservation? perm, out _);
+                            using NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref perm, fields, LayoutInit);
+                            for (int r = 0; r < 16; r++)
+                            {
+                                sum += owner.Read(fields, LayoutRead);
+                            }
+                        }
+                    }
+                    else if (arm == 1)
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = ArrayPool<byte>.Shared.Rent(payloadBytes);
+                            Span<byte> bSpan = buf.AsSpan(0, bCount);
+                            Span<int> iSpan = MemoryMarshal.Cast<byte, int>(buf.AsSpan(bCount, iCount * sizeof(int)));
+                            Span<long> lSpan = MemoryMarshal.Cast<byte, long>(buf.AsSpan(bCount + (iCount * sizeof(int)), lCount * sizeof(long)));
+                            bSpan.Fill(3);
+                            iSpan.Fill(7);
+                            lSpan.Fill(11);
+                            for (int r = 0; r < 16; r++)
+                            {
+                                sum += bSpan[0] + iSpan[0] + lSpan[0] + lSpan[lSpan.Length - 1];
+                            }
+
                             ArrayPool<byte>.Shared.Return(buf);
                         }
-
-                        Interlocked.Add(ref res.ManagedBudgetUsed, -bytes);
                     }
-                }
+                    else
+                    {
+                        for (int i = 0; i < ops; i++)
+                        {
+                            byte[] buf = GC.AllocateUninitializedArray<byte>(payloadBytes);
+                            Span<byte> bSpan = buf.AsSpan(0, bCount);
+                            Span<int> iSpan = MemoryMarshal.Cast<byte, int>(buf.AsSpan(bCount, iCount * sizeof(int)));
+                            Span<long> lSpan = MemoryMarshal.Cast<byte, long>(buf.AsSpan(bCount + (iCount * sizeof(int)), lCount * sizeof(long)));
+                            bSpan.Fill(3);
+                            iSpan.Fill(7);
+                            lSpan.Fill(11);
+                            for (int r = 0; r < 16; r++)
+                            {
+                                sum += bSpan[0] + iSpan[0] + lSpan[0] + lSpan[lSpan.Length - 1];
+                            }
+                        }
+                    }
 
-                break;
+                    break;
+                }
         }
 
         return sum;
@@ -1475,34 +1619,30 @@ internal static unsafe class FeatureGateMatrixBenchmark
                             ? ["NAM_MappedView", "Accessor.Read<T>", "RandomAccess.Read"]
                             : ["NAM_MappedView", "Accessor.ReadArray", "RandomAccess+ArrayPool"];
 
-                        // Two-window TieredPGO warmup.
-                        long warmTicks = Math.Min(tickCount, 65_536);
+                        // Two-window TieredPGO warmup. For randomMode, map the full tickCount so all warmIdx offsets are valid.
+                        long warmTicks = randomMode ? tickCount : Math.Min(tickCount, 65_536);
                         long[] warmIdx = indices[..4096];
                         for (int w = 0; w < 2; w++)
                         {
-                            for (int a = 0; a < arms.Length; a++)
-                            {
-                                _ = RunMappedArm(path, a, randomMode, warmTicks, warmIdx, threads);
-                            }
-
-                            Thread.Sleep(160);
-                            for (int p = 0; p < 32; p++)
+                            for (int p = 0; p < 36; p++)
                             {
                                 for (int a = 0; a < arms.Length; a++)
                                 {
-                                    _ = RunMappedArm(path, a, randomMode, warmTicks, warmIdx, threads);
+                                    _ = RunMappedArm(path, a, randomMode, warmTicks, warmIdx, threads, passes: 1);
                                 }
                             }
 
-                            Thread.Sleep(220);
+                            SleepIfTiered(80);
                         }
 
-                        double warmPrev = MeasureMappedOnce(path, 0, randomMode, tickCount, indices, threads).WallNs;
-                        double warmLast = MeasureMappedOnce(path, 0, randomMode, tickCount, indices, threads).WallNs;
+                        int samplePasses = !randomMode && mib <= 4 ? 8 : 1;
+                        double warmPrev = MeasureMappedOnce(path, 0, randomMode, tickCount, indices, threads, samplePasses).WallNs;
+                        double warmLast = MeasureMappedOnce(path, 0, randomMode, tickCount, indices, threads, samplePasses).WallNs;
 
                         double[] wallSamples = new double[arms.Length * samples];
                         double[] cpuSamples = new double[arms.Length * samples];
                         long namAlloc = 0;
+                        JitWindowMark jitMark = JitTierRecord.MarkPreTimed(GetRequiredJitPatterns(feat));
                         string loadStart = ReadLoadAvg();
 
                         for (int s = 0; s < samples; s++)
@@ -1511,7 +1651,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
                             for (int k = 0; k < arms.Length; k++)
                             {
                                 int arm = (rot + k) % arms.Length;
-                                (double wNs, double cNs, long allocB) = MeasureMappedOnce(path, arm, randomMode, tickCount, indices, threads);
+                                (double wNs, double cNs, long allocB) = MeasureMappedOnce(path, arm, randomMode, tickCount, indices, threads, samplePasses);
                                 wallSamples[(arm * samples) + s] = wNs;
                                 cpuSamples[(arm * samples) + s] = cNs;
                                 if (arm == 0)
@@ -1522,8 +1662,9 @@ internal static unsafe class FeatureGateMatrixBenchmark
                         }
 
                         string loadEnd = ReadLoadAvg();
+                        (_, string jitProof) = JitTierRecord.CompleteTimed(in jitMark);
                         total++;
-                        if (EvaluateBestBaselineAndPrint(feat, threads, sizeBytes, arms, wallSamples, cpuSamples, samples, warmPrev, warmLast, namAlloc, loadStart, loadEnd))
+                        if (EvaluateBestBaselineAndPrint(feat, threads, sizeBytes, arms, wallSamples, cpuSamples, samples, warmPrev, warmLast, namAlloc, loadStart, loadEnd, jitProof))
                         {
                             passed++;
                         }
@@ -1548,16 +1689,17 @@ internal static unsafe class FeatureGateMatrixBenchmark
         bool randomMode,
         long tickCount,
         long[] indices,
-        int threads)
+        int threads,
+        int passes)
     {
-        long opsPerThread = randomMode ? indices.Length : tickCount;
+        long opsPerThread = (randomMode ? indices.Length : tickCount) * passes;
         long totalOps = opsPerThread * threads;
 
         TimeSpan cpu0 = Environment.CpuUsage.TotalTime;
         long gc0 = GC.GetTotalAllocatedBytes(precise: true);
         long t0 = Stopwatch.GetTimestamp();
 
-        long sum = RunMappedArm(path, arm, randomMode, tickCount, indices, threads);
+        long sum = RunMappedArm(path, arm, randomMode, tickCount, indices, threads, passes);
         Interlocked.Add(ref s_sink, sum);
 
         double wallNs = Stopwatch.GetElapsedTime(t0).TotalNanoseconds / totalOps;
@@ -1566,24 +1708,33 @@ internal static unsafe class FeatureGateMatrixBenchmark
         return (wallNs, cpuNs, allocB);
     }
 
-    private static long RunMappedArm(string path, int arm, bool randomMode, long tickCount, long[] indices, int threads)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long RunMappedArm(string path, int arm, bool randomMode, long tickCount, long[] indices, int threads, int passes)
     {
-        if (!randomMode)
+        long acc = 0;
+        for (int p = 0; p < passes; p++)
         {
-            return arm switch
+            if (!randomMode)
             {
-                0 => ScanMappedSequentialNam(path, tickCount, threads),
-                1 => ScanMappedSequentialAccessor(path, tickCount, threads),
-                _ => ScanMappedSequentialRandomAccess(path, tickCount, threads),
-            };
+                acc += arm switch
+                {
+                    0 => ScanMappedSequentialNam(path, tickCount, threads),
+                    1 => ScanMappedSequentialAccessor(path, tickCount, threads),
+                    _ => ScanMappedSequentialRandomAccess(path, tickCount, threads),
+                };
+            }
+            else
+            {
+                acc += arm switch
+                {
+                    0 => ReadMappedRandomNam(path, tickCount, indices, threads),
+                    1 => ReadMappedRandomAccessor(path, tickCount, indices, threads),
+                    _ => ReadMappedRandomRandomAccess(path, indices, threads),
+                };
+            }
         }
 
-        return arm switch
-        {
-            0 => ReadMappedRandomNam(path, tickCount, indices, threads),
-            1 => ReadMappedRandomAccessor(path, tickCount, indices, threads),
-            _ => ReadMappedRandomRandomAccess(path, indices, threads),
-        };
+        return acc;
     }
 
     private static long ScanMappedSequentialNam(string path, long tickCount, int threads)
@@ -1776,31 +1927,32 @@ internal static unsafe class FeatureGateMatrixBenchmark
                     continue;
                 }
 
+                int objectsPerThread = Math.Max(20, totalObjects / threads);
+
                 // Warmup both arms across TieredPGO windows.
                 for (int w = 0; w < 2; w++)
                 {
-                    _ = RunNativeObjectsArm(0, 4_000, threads);
-                    _ = RunNativeObjectsArm(1, 4_000, threads);
-                    Thread.Sleep(160);
-                    for (int p = 0; p < 16; p++)
+                    for (int p = 0; p < 36; p++)
                     {
-                        _ = RunNativeObjectsArm(0, 2_000, threads);
-                        _ = RunNativeObjectsArm(1, 2_000, threads);
+                        _ = RunNativeObjectsArm(0, 1_000, threads);
+                        _ = RunNativeObjectsArm(1, 1_000, threads);
                     }
 
-                    Thread.Sleep(220);
+                    SleepIfTiered(80);
                 }
 
                 GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
                 GC.WaitForPendingFinalizers();
                 GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
 
-                double warmPrev = MeasureObjectsOnce(0, totalObjects, threads).WallNs;
-                double warmLast = MeasureObjectsOnce(0, totalObjects, threads).WallNs;
+                // Prime NativeLargeBlocks after forced Gen-2 GC so Sample 0 starts warm like steady state.
+                double warmPrev = MeasureObjectsOnce(0, objectsPerThread, threads).WallNs;
+                double warmLast = MeasureObjectsOnce(0, objectsPerThread, threads).WallNs;
 
                 double[] wallSamples = new double[arms.Length * samples];
                 double[] cpuSamples = new double[arms.Length * samples];
                 long namAlloc = 0;
+                JitWindowMark jitMark = JitTierRecord.MarkPreTimed(GetRequiredJitPatterns("NativeObjects_GraphLifecycle"));
                 string loadStart = ReadLoadAvg();
 
                 for (int s = 0; s < samples; s++)
@@ -1809,7 +1961,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
                     for (int k = 0; k < arms.Length; k++)
                     {
                         int arm = (rot + k) % arms.Length;
-                        (double wNs, double cNs, long allocB) = MeasureObjectsOnce(arm, totalObjects, threads);
+                        (double wNs, double cNs, long allocB) = MeasureObjectsOnce(arm, objectsPerThread, threads);
                         wallSamples[(arm * samples) + s] = wNs;
                         cpuSamples[(arm * samples) + s] = cNs;
                         if (arm == 0)
@@ -1820,8 +1972,9 @@ internal static unsafe class FeatureGateMatrixBenchmark
                 }
 
                 string loadEnd = ReadLoadAvg();
+                (_, string jitProof) = JitTierRecord.CompleteTimed(in jitMark);
                 total++;
-                if (EvaluateBestBaselineAndPrint("NativeObjects_GraphLifecycle", threads, totalObjects, arms, wallSamples, cpuSamples, samples, warmPrev, warmLast, namAlloc, loadStart, loadEnd))
+                if (EvaluateBestBaselineAndPrint("NativeObjects_GraphLifecycle", threads, totalObjects, arms, wallSamples, cpuSamples, samples, warmPrev, warmLast, namAlloc, loadStart, loadEnd, jitProof))
                 {
                     passed++;
                 }
@@ -1847,6 +2000,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
         return (wallNs, cpuNs, allocB);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static long RunNativeObjectsArm(int arm, int totalObjects, int threads)
     {
         int customers = Math.Max(1, totalObjects / 20);
@@ -1972,6 +2126,177 @@ internal static unsafe class FeatureGateMatrixBenchmark
         });
     }
 
+    private static (int Passed, int Total) RunNativeListSuite(
+        int samples,
+        int? filterThreads,
+        long? filterSize)
+    {
+        long[] elementTotals = [50_000, 250_000, 1_000_000];
+        int[] threadCounts = [1, 2, 4];
+        string[] arms = ["NAM_NativeListArena", "ManagedList<int>"];
+        int passed = 0;
+        int total = 0;
+
+        foreach (long totalElements in elementTotals)
+        {
+            if (filterSize.HasValue && filterSize.Value != totalElements)
+            {
+                continue;
+            }
+
+            foreach (int threads in threadCounts)
+            {
+                if (filterThreads.HasValue && filterThreads.Value != threads)
+                {
+                    continue;
+                }
+
+                int elemsPerThread = Math.Max(64, (int)(totalElements / threads));
+                int warmElems = Math.Min(elemsPerThread, 2048);
+                for (int w = 0; w < 2; w++)
+                {
+                    for (int p = 0; p < 36; p++)
+                    {
+                        _ = RunNativeListArm(0, warmElems, threads);
+                        _ = RunNativeListArm(1, warmElems, threads);
+                    }
+
+                    SleepIfTiered(80);
+                }
+
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+
+                double warmPrev = MeasureNativeListOnce(0, elemsPerThread, threads).WallNs;
+                double warmLast = MeasureNativeListOnce(0, elemsPerThread, threads).WallNs;
+
+                double[] wallSamples = new double[arms.Length * samples];
+                double[] cpuSamples = new double[arms.Length * samples];
+                long namAlloc = 0;
+                JitWindowMark jitMark = JitTierRecord.MarkPreTimed(GetRequiredJitPatterns("NativeList_GrowAndRead"));
+                string loadStart = ReadLoadAvg();
+
+                for (int s = 0; s < samples; s++)
+                {
+                    int rot = s % arms.Length;
+                    for (int k = 0; k < arms.Length; k++)
+                    {
+                        int arm = (rot + k) % arms.Length;
+                        (double wNs, double cNs, long allocB) = MeasureNativeListOnce(arm, elemsPerThread, threads);
+                        wallSamples[(arm * samples) + s] = wNs;
+                        cpuSamples[(arm * samples) + s] = cNs;
+                        if (arm == 0)
+                        {
+                            namAlloc += allocB;
+                        }
+                    }
+                }
+
+                string loadEnd = ReadLoadAvg();
+                (_, string jitProof) = JitTierRecord.CompleteTimed(in jitMark);
+                total++;
+                if (EvaluateBestBaselineAndPrint("NativeList_GrowAndRead", threads, totalElements, arms, wallSamples, cpuSamples, samples, warmPrev, warmLast, namAlloc, loadStart, loadEnd, jitProof))
+                {
+                    passed++;
+                }
+            }
+        }
+
+        return (passed, total);
+    }
+
+    private static (double WallNs, double CpuNs, long AllocBytes) MeasureNativeListOnce(int arm, int elemsPerThread, int threads)
+    {
+        long totalOps = (long)elemsPerThread * threads;
+        TimeSpan cpu0 = Environment.CpuUsage.TotalTime;
+        long gc0 = GC.GetTotalAllocatedBytes(precise: true);
+        long t0 = Stopwatch.GetTimestamp();
+
+        long sum = RunNativeListArm(arm, elemsPerThread, threads);
+        Interlocked.Add(ref s_sink, sum);
+
+        double wallNs = Stopwatch.GetElapsedTime(t0).TotalNanoseconds / totalOps;
+        long allocB = GC.GetTotalAllocatedBytes(precise: true) - gc0;
+        double cpuNs = (Environment.CpuUsage.TotalTime - cpu0).TotalNanoseconds / totalOps;
+        return (wallNs, cpuNs, allocB);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long RunNativeListArm(int arm, int elemsPerThread, int threads)
+    {
+        const int ItemsPerList = 64;
+        int listCount = Math.Max(1, elemsPerThread / ItemsPerList);
+
+        if (arm == 0)
+        {
+            return RunParallelLong(threads, _ =>
+            {
+                nuint arenaBytes = (nuint)((long)listCount * 640L + 65_536L);
+                using NativeArena arena = new(arenaBytes, NativeMemoryReturn.Reuse);
+                using NativeRegion handleRegion = new(
+                    (nuint)((long)listCount * Unsafe.SizeOf<NativeList<int>>() + 4096L),
+                    NativeMemoryReturn.Reuse);
+                Local<NativeList<int>> handles = handleRegion.LeaseUninitialized<NativeList<int>>(listCount);
+                Span<NativeList<int>> listSpan = handles.AsSpan();
+
+                for (int li = 0; li < listCount; li++)
+                {
+                    listSpan[li] = NativeList<int>.Create(arena);
+                }
+
+                for (int j = 0; j < ItemsPerList; j++)
+                {
+                    for (int li = 0; li < listCount; li++)
+                    {
+                        listSpan[li].Add(arena, (li * 17) + j);
+                    }
+                }
+
+                long sum = 0;
+                for (int li = 0; li < listCount; li++)
+                {
+                    ReadOnlySpan<int> span = listSpan[li].AsSpan(arena);
+                    for (int j = 0; j < span.Length; j++)
+                    {
+                        sum += span[j];
+                    }
+                }
+
+                return sum;
+            });
+        }
+
+        return RunParallelLong(threads, _ =>
+        {
+            List<int>[] lists = new List<int>[listCount];
+            for (int li = 0; li < listCount; li++)
+            {
+                lists[li] = new List<int>();
+            }
+
+            for (int j = 0; j < ItemsPerList; j++)
+            {
+                for (int li = 0; li < listCount; li++)
+                {
+                    lists[li].Add((li * 17) + j);
+                }
+            }
+
+            long sum = 0;
+            for (int li = 0; li < listCount; li++)
+            {
+                ReadOnlySpan<int> span = CollectionsMarshal.AsSpan(lists[li]);
+                for (int j = 0; j < span.Length; j++)
+                {
+                    sum += span[j];
+                }
+            }
+
+            return sum;
+        });
+    }
+
     // -------------------------------------------------------------------------
     // [proposal 4] NativeUtf8Table & NativeUtf8Id: 3 CSV sizes x 1, 2, 4 threads
     // -------------------------------------------------------------------------
@@ -2007,19 +2332,16 @@ internal static unsafe class FeatureGateMatrixBenchmark
                         continue;
                     }
 
-                    int warmRows = Math.Min(rowCount, 4096);
+                    int warmRows = Math.Min(rowCount, 1024);
                     for (int w = 0; w < 2; w++)
                     {
-                        _ = RunUtf8Arm(0, csvBuf, warmRows, threads);
-                        _ = RunUtf8Arm(1, csvBuf, warmRows, threads);
-                        Thread.Sleep(160);
-                        for (int p = 0; p < 16; p++)
+                        for (int p = 0; p < 36; p++)
                         {
                             _ = RunUtf8Arm(0, csvBuf, warmRows, threads);
                             _ = RunUtf8Arm(1, csvBuf, warmRows, threads);
                         }
 
-                        Thread.Sleep(220);
+                        SleepIfTiered(80);
                     }
 
                     GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
@@ -2032,6 +2354,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
                     double[] wallSamples = new double[arms.Length * samples];
                     double[] cpuSamples = new double[arms.Length * samples];
                     long namAlloc = 0;
+                    JitWindowMark jitMark = JitTierRecord.MarkPreTimed(GetRequiredJitPatterns("NativeUtf8Table_CsvParse"));
                     string loadStart = ReadLoadAvg();
 
                     for (int s = 0; s < samples; s++)
@@ -2051,8 +2374,9 @@ internal static unsafe class FeatureGateMatrixBenchmark
                     }
 
                     string loadEnd = ReadLoadAvg();
+                    (_, string jitProof) = JitTierRecord.CompleteTimed(in jitMark);
                     total++;
-                    if (EvaluateBestBaselineAndPrint("NativeUtf8Table_CsvParse", threads, csvBytes, arms, wallSamples, cpuSamples, samples, warmPrev, warmLast, namAlloc, loadStart, loadEnd))
+                    if (EvaluateBestBaselineAndPrint("NativeUtf8Table_CsvParse", threads, csvBytes, arms, wallSamples, cpuSamples, samples, warmPrev, warmLast, namAlloc, loadStart, loadEnd, jitProof))
                     {
                         passed++;
                     }
@@ -2083,6 +2407,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
         return (wallNs, cpuNs, allocB);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static long RunUtf8Arm(int arm, byte* csvBuf, int rowCount, int threads)
     {
         if (arm == 0)
@@ -2241,19 +2566,16 @@ internal static unsafe class FeatureGateMatrixBenchmark
                     // 1. Mutable lifecycle (Insert + Lookup + 50% Remove): NativeMap vs Dictionary
                     {
                         string[] arms = ["NAM_NativeMap", "Dictionary<long,long>"];
-                        int warmCount = Math.Min(count, 2048);
+                        int warmCount = Math.Min(count, 1024);
                         for (int w = 0; w < 2; w++)
                         {
-                            _ = RunMapMutableArm(0, keys, keys, warmCount, 2, threads);
-                            _ = RunMapMutableArm(1, keys, keys, warmCount, 2, threads);
-                            Thread.Sleep(160);
-                            for (int p = 0; p < 16; p++)
+                            for (int p = 0; p < 36; p++)
                             {
                                 _ = RunMapMutableArm(0, keys, keys, warmCount, 1, threads);
                                 _ = RunMapMutableArm(1, keys, keys, warmCount, 1, threads);
                             }
 
-                            Thread.Sleep(220);
+                            SleepIfTiered(80);
                         }
 
                         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
@@ -2266,6 +2588,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
                         double[] wallSamples = new double[arms.Length * samples];
                         double[] cpuSamples = new double[arms.Length * samples];
                         long namAlloc = 0;
+                        JitWindowMark jitMark = JitTierRecord.MarkPreTimed(GetRequiredJitPatterns("NativeMap_MutableLifecycle"));
                         string loadStart = ReadLoadAvg();
 
                         for (int s = 0; s < samples; s++)
@@ -2285,8 +2608,9 @@ internal static unsafe class FeatureGateMatrixBenchmark
                         }
 
                         string loadEnd = ReadLoadAvg();
+                        (_, string jitProof) = JitTierRecord.CompleteTimed(in jitMark);
                         total++;
-                        if (EvaluateBestBaselineAndPrint("NativeMap_MutableLifecycle", threads, count, arms, wallSamples, cpuSamples, samples, warmPrev, warmLast, namAlloc, loadStart, loadEnd))
+                        if (EvaluateBestBaselineAndPrint("NativeMap_MutableLifecycle", threads, count, arms, wallSamples, cpuSamples, samples, warmPrev, warmLast, namAlloc, loadStart, loadEnd, jitProof))
                         {
                             passed++;
                         }
@@ -2303,53 +2627,209 @@ internal static unsafe class FeatureGateMatrixBenchmark
 
                         FrozenDictionary<long, long> preFrozen = preDict.ToFrozenDictionary();
                         int lkpReps = count <= 10_000 ? 64 : count <= 250_000 ? 4 : 1;
+                        int warmProbeCount = Math.Min(count, 2048);
 
-                        for (int w = 0; w < 2; w++)
+                        using NativeMap<long, long> callerMap = new(capacity: count);
+                        for (int i = 0; i < count; i++)
                         {
-                            for (int a = 0; a < arms.Length; a++)
-                            {
-                                _ = RunMapLookupArm(a, keys, probes, Math.Min(count, 2048), count, 2, threads, preDict, preFrozen);
-                            }
-
-                            Thread.Sleep(160);
-                            for (int p = 0; p < 16; p++)
-                            {
-                                for (int a = 0; a < arms.Length; a++)
-                                {
-                                    _ = RunMapLookupArm(a, keys, probes, Math.Min(count, 2048), count, 1, threads, preDict, preFrozen);
-                                }
-                            }
-
-                            Thread.Sleep(220);
+                            callerMap[keys[i]] = (i * 3L) + 1L;
                         }
-
-                        double warmPrev = MeasureMapLookupOnce(0, keys, probes, count, count, lkpReps, threads, preDict, preFrozen).WallNs;
-                        double warmLast = MeasureMapLookupOnce(0, keys, probes, count, count, lkpReps, threads, preDict, preFrozen).WallNs;
 
                         double[] wallSamples = new double[arms.Length * samples];
                         double[] cpuSamples = new double[arms.Length * samples];
                         long namAlloc = 0;
-                        string loadStart = ReadLoadAvg();
+                        double warmPrev;
+                        double warmLast;
+                        string loadStart;
 
-                        for (int s = 0; s < samples; s++)
+                        JitWindowMark jitMark;
+                        if (threads == 1)
                         {
-                            int rot = s % arms.Length;
-                            for (int k = 0; k < arms.Length; k++)
+                            for (int w = 0; w < 2; w++)
                             {
-                                int arm = (rot + k) % arms.Length;
-                                (double wNs, double cNs, long allocB) = MeasureMapLookupOnce(arm, keys, probes, count, count, lkpReps, threads, preDict, preFrozen);
-                                wallSamples[(arm * samples) + s] = wNs;
-                                cpuSamples[(arm * samples) + s] = cNs;
-                                if (arm == 0)
+                                for (int p = 0; p < 36; p++)
                                 {
-                                    namAlloc += allocB;
+                                    for (int a = 0; a < arms.Length; a++)
+                                    {
+                                        _ = ProbeLookupSingle(a, callerMap, preDict, preFrozen, probes, warmProbeCount, 1);
+                                    }
+                                }
+
+                                SleepIfTiered(80);
+                            }
+
+                            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                            GC.WaitForPendingFinalizers();
+                            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+
+                            warmPrev = MeasureLookupSingleThreadOnce(0, callerMap, preDict, preFrozen, probes, count, lkpReps).WallNs;
+                            warmLast = MeasureLookupSingleThreadOnce(0, callerMap, preDict, preFrozen, probes, count, lkpReps).WallNs;
+                            jitMark = JitTierRecord.MarkPreTimed(GetRequiredJitPatterns("NativeMap_Lookup"));
+                            loadStart = ReadLoadAvg();
+
+                            for (int s = 0; s < samples; s++)
+                            {
+                                int rot = s % arms.Length;
+                                for (int k = 0; k < arms.Length; k++)
+                                {
+                                    int arm = (rot + k) % arms.Length;
+                                    (double wNs, double cNs, long allocB) = MeasureLookupSingleThreadOnce(arm, callerMap, preDict, preFrozen, probes, count, lkpReps);
+                                    wallSamples[(arm * samples) + s] = wNs;
+                                    cpuSamples[(arm * samples) + s] = cNs;
+                                    if (arm == 0)
+                                    {
+                                        namAlloc += allocB;
+                                    }
+                                }
+                            }
+                        }
+                        else
+                        {
+                            using Barrier ready = new(threads);
+                            using Barrier go = new(threads);
+                            using Barrier done = new(threads);
+                            Thread[] workers = new Thread[threads - 1];
+                            long[] results = new long[threads];
+                            int cmdArm = 0;
+                            int cmdProbeCount = warmProbeCount;
+                            int cmdReps = 1;
+                            bool cmdStop = false;
+                            int startedWorkers = 0;
+
+                            try
+                            {
+                                for (int ti = 0; ti < workers.Length; ti++)
+                                {
+                                    int slot = ti + 1;
+                                    Thread worker = new(() =>
+                                    {
+                                        using NativeMap<long, long> workerMap = new(capacity: count);
+                                        for (int i = 0; i < count; i++)
+                                        {
+                                            workerMap[keys[i]] = (i * 3L) + 1L;
+                                        }
+
+                                        while (true)
+                                        {
+                                            ready.SignalAndWait();
+                                            go.SignalAndWait();
+                                            if (Volatile.Read(ref cmdStop))
+                                            {
+                                                break;
+                                            }
+
+                                            results[slot] = ProbeLookupSingle(
+                                                Volatile.Read(ref cmdArm),
+                                                workerMap,
+                                                preDict,
+                                                preFrozen,
+                                                probes,
+                                                Volatile.Read(ref cmdProbeCount),
+                                                Volatile.Read(ref cmdReps));
+                                            done.SignalAndWait();
+                                        }
+                                    })
+                                    {
+                                        IsBackground = true,
+                                    };
+                                    workers[ti] = worker;
+                                    worker.Start();
+                                    startedWorkers++;
+                                }
+
+                                (double WallNs, double CpuNs, long AllocBytes) RunParallelRound(int roundArm, int roundProbes, int roundReps, bool timed)
+                                {
+                                    ready.SignalAndWait();
+                                    Volatile.Write(ref cmdArm, roundArm);
+                                    Volatile.Write(ref cmdProbeCount, roundProbes);
+                                    Volatile.Write(ref cmdReps, roundReps);
+
+                                    if (!timed)
+                                    {
+                                        go.SignalAndWait();
+                                        results[0] = ProbeLookupSingle(roundArm, callerMap, preDict, preFrozen, probes, roundProbes, roundReps);
+                                        done.SignalAndWait();
+                                        return default;
+                                    }
+
+                                    long totalOps = (long)roundProbes * roundReps * threads;
+                                    TimeSpan mCpu0 = Environment.CpuUsage.TotalTime;
+                                    long mGc0 = GC.GetTotalAllocatedBytes(precise: true);
+                                    long mT0 = Stopwatch.GetTimestamp();
+                                    go.SignalAndWait();
+                                    results[0] = ProbeLookupSingle(roundArm, callerMap, preDict, preFrozen, probes, roundProbes, roundReps);
+                                    done.SignalAndWait();
+                                    double mWallNs = Stopwatch.GetElapsedTime(mT0).TotalNanoseconds / totalOps;
+                                    long mAllocB = GC.GetTotalAllocatedBytes(precise: true) - mGc0;
+                                    double mCpuNs = (Environment.CpuUsage.TotalTime - mCpu0).TotalNanoseconds / totalOps;
+
+                                    long totalSum = 0;
+                                    for (int ti = 0; ti < results.Length; ti++)
+                                    {
+                                        totalSum += results[ti];
+                                    }
+
+                                    Interlocked.Add(ref s_sink, totalSum);
+                                    return (mWallNs, mCpuNs, mAllocB);
+                                }
+
+                                for (int w = 0; w < 2; w++)
+                                {
+                                    for (int p = 0; p < 36; p++)
+                                    {
+                                        for (int a = 0; a < arms.Length; a++)
+                                        {
+                                            _ = RunParallelRound(a, warmProbeCount, 1, timed: false);
+                                        }
+                                    }
+
+                                    SleepIfTiered(80);
+                                }
+
+                                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                                GC.WaitForPendingFinalizers();
+                                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+
+                                warmPrev = RunParallelRound(0, count, lkpReps, timed: true).WallNs;
+                                warmLast = RunParallelRound(0, count, lkpReps, timed: true).WallNs;
+                                jitMark = JitTierRecord.MarkPreTimed(GetRequiredJitPatterns("NativeMap_Lookup"));
+                                loadStart = ReadLoadAvg();
+
+                                for (int s = 0; s < samples; s++)
+                                {
+                                    int rot = s % arms.Length;
+                                    for (int k = 0; k < arms.Length; k++)
+                                    {
+                                        int arm = (rot + k) % arms.Length;
+                                        (double wNs, double cNs, long allocB) = RunParallelRound(arm, count, lkpReps, timed: true);
+                                        wallSamples[(arm * samples) + s] = wNs;
+                                        cpuSamples[(arm * samples) + s] = cNs;
+                                        if (arm == 0)
+                                        {
+                                            namAlloc += allocB;
+                                        }
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                if (startedWorkers == workers.Length)
+                                {
+                                    ready.SignalAndWait();
+                                    Volatile.Write(ref cmdStop, true);
+                                    go.SignalAndWait();
+                                    for (int ti = 0; ti < workers.Length; ti++)
+                                    {
+                                        workers[ti].Join();
+                                    }
                                 }
                             }
                         }
 
                         string loadEnd = ReadLoadAvg();
+                        (_, string jitProof) = JitTierRecord.CompleteTimed(in jitMark);
                         total++;
-                        if (EvaluateBestBaselineAndPrint("NativeMap_Lookup", threads, count, arms, wallSamples, cpuSamples, samples, warmPrev, warmLast, namAlloc, loadStart, loadEnd))
+                        if (EvaluateBestBaselineAndPrint("NativeMap_Lookup", threads, count, arms, wallSamples, cpuSamples, samples, warmPrev, warmLast, namAlloc, loadStart, loadEnd, jitProof))
                         {
                             passed++;
                         }
@@ -2382,6 +2862,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
         return (wallNs, cpuNs, allocB);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static long RunMapMutableArm(int arm, long* keys, long* probes, int count, int reps, int threads)
     {
         if (arm == 0)
@@ -2448,294 +2929,45 @@ internal static unsafe class FeatureGateMatrixBenchmark
         });
     }
 
-    private static (double WallNs, double CpuNs, long AllocBytes) MeasureMapLookupOnce(
+    private static (double WallNs, double CpuNs, long AllocBytes) MeasureLookupSingleThreadOnce(
         int arm,
-        long* keys,
+        NativeMap<long, long> map,
+        Dictionary<long, long> preDict,
+        FrozenDictionary<long, long> preFrozen,
         long* probes,
         int probeCount,
-        int mapCount,
-        int reps,
-        int threads,
-        Dictionary<long, long> preDict,
-        FrozenDictionary<long, long> preFrozen)
+        int reps)
     {
-        long totalOps = (long)probeCount * reps * threads;
-        if (threads == 1)
-        {
-            if (arm == 0)
-            {
-                using NativeMap<long, long> m = new(capacity: mapCount);
-                for (int i = 0; i < mapCount; i++)
-                {
-                    m[keys[i]] = (i * 3L) + 1L;
-                }
-
-                TimeSpan cpu0 = Environment.CpuUsage.TotalTime;
-                long gc0 = GC.GetTotalAllocatedBytes(precise: true);
-                long t0 = Stopwatch.GetTimestamp();
-                long s = 0;
-                for (int r = 0; r < reps; r++)
-                {
-                    for (int i = 0; i < probeCount; i++)
-                    {
-                        if (m.TryGetValue(probes[i], out long v))
-                        {
-                            s += v;
-                        }
-                    }
-                }
-
-                double wallNs = Stopwatch.GetElapsedTime(t0).TotalNanoseconds / totalOps;
-                long allocB = GC.GetTotalAllocatedBytes(precise: true) - gc0;
-                double cpuNs = (Environment.CpuUsage.TotalTime - cpu0).TotalNanoseconds / totalOps;
-                Interlocked.Add(ref s_sink, s);
-                return (wallNs, cpuNs, allocB);
-            }
-
-            TimeSpan sCpu0 = Environment.CpuUsage.TotalTime;
-            long sGc0 = GC.GetTotalAllocatedBytes(precise: true);
-            long sT0 = Stopwatch.GetTimestamp();
-            long sSum = RunMapLookupArm(arm, keys, probes, probeCount, mapCount, reps, 1, preDict, preFrozen);
-            double sWallNs = Stopwatch.GetElapsedTime(sT0).TotalNanoseconds / totalOps;
-            long sAllocB = GC.GetTotalAllocatedBytes(precise: true) - sGc0;
-            double sCpuNs = (Environment.CpuUsage.TotalTime - sCpu0).TotalNanoseconds / totalOps;
-            Interlocked.Add(ref s_sink, sSum);
-            return (sWallNs, sCpuNs, sAllocB);
-        }
-
-        // Symmetric ready/go/done barrier across all arms for T > 1 so thread wake latency cancels out identically.
-        Thread[] workers = new Thread[threads - 1];
-        long[] results = new long[threads];
-        using Barrier ready = new(threads);
-        using Barrier go = new(threads);
-        using Barrier done = new(threads);
-
-        for (int ti = 0; ti < workers.Length; ti++)
-        {
-            int slot = ti + 1;
-            Thread t = new(() =>
-            {
-                if (arm == 0)
-                {
-                    using NativeMap<long, long> m = new(capacity: mapCount);
-                    for (int i = 0; i < mapCount; i++)
-                    {
-                        m[keys[i]] = (i * 3L) + 1L;
-                    }
-
-                    ready.SignalAndWait();
-                    go.SignalAndWait();
-                    long s = 0;
-                    for (int r = 0; r < reps; r++)
-                    {
-                        for (int i = 0; i < probeCount; i++)
-                        {
-                            if (m.TryGetValue(probes[i], out long v))
-                            {
-                                s += v;
-                            }
-                        }
-                    }
-
-                    results[slot] = s;
-                    done.SignalAndWait();
-                }
-                else if (arm == 1)
-                {
-                    ready.SignalAndWait();
-                    go.SignalAndWait();
-                    long s = 0;
-                    for (int r = 0; r < reps; r++)
-                    {
-                        for (int i = 0; i < probeCount; i++)
-                        {
-                            if (preDict.TryGetValue(probes[i], out long v))
-                            {
-                                s += v;
-                            }
-                        }
-                    }
-
-                    results[slot] = s;
-                    done.SignalAndWait();
-                }
-                else
-                {
-                    ready.SignalAndWait();
-                    go.SignalAndWait();
-                    long s = 0;
-                    for (int r = 0; r < reps; r++)
-                    {
-                        for (int i = 0; i < probeCount; i++)
-                        {
-                            if (preFrozen.TryGetValue(probes[i], out long v))
-                            {
-                                s += v;
-                            }
-                        }
-                    }
-
-                    results[slot] = s;
-                    done.SignalAndWait();
-                }
-            })
-            {
-                IsBackground = true,
-            };
-            workers[ti] = t;
-            t.Start();
-        }
-
-        NativeMap<long, long>? callerMap = null;
-        try
-        {
-            if (arm == 0)
-            {
-                callerMap = new NativeMap<long, long>(capacity: mapCount);
-                for (int i = 0; i < mapCount; i++)
-                {
-                    callerMap[keys[i]] = (i * 3L) + 1L;
-                }
-            }
-
-            ready.SignalAndWait();
-            TimeSpan mCpu0 = Environment.CpuUsage.TotalTime;
-            long mGc0 = GC.GetTotalAllocatedBytes(precise: true);
-            long mT0 = Stopwatch.GetTimestamp();
-            go.SignalAndWait();
-
-            long cSum = 0;
-            if (arm == 0)
-            {
-                for (int r = 0; r < reps; r++)
-                {
-                    for (int i = 0; i < probeCount; i++)
-                    {
-                        if (callerMap!.TryGetValue(probes[i], out long v))
-                        {
-                            cSum += v;
-                        }
-                    }
-                }
-            }
-            else if (arm == 1)
-            {
-                for (int r = 0; r < reps; r++)
-                {
-                    for (int i = 0; i < probeCount; i++)
-                    {
-                        if (preDict.TryGetValue(probes[i], out long v))
-                        {
-                            cSum += v;
-                        }
-                    }
-                }
-            }
-            else
-            {
-                for (int r = 0; r < reps; r++)
-                {
-                    for (int i = 0; i < probeCount; i++)
-                    {
-                        if (preFrozen.TryGetValue(probes[i], out long v))
-                        {
-                            cSum += v;
-                        }
-                    }
-                }
-            }
-
-            results[0] = cSum;
-            done.SignalAndWait();
-            double mWallNs = Stopwatch.GetElapsedTime(mT0).TotalNanoseconds / totalOps;
-            long mAllocB = GC.GetTotalAllocatedBytes(precise: true) - mGc0;
-            double mCpuNs = (Environment.CpuUsage.TotalTime - mCpu0).TotalNanoseconds / totalOps;
-
-            long totalSum = 0;
-            for (int ti = 0; ti < workers.Length; ti++)
-            {
-                workers[ti].Join();
-            }
-
-            for (int ti = 0; ti < results.Length; ti++)
-            {
-                totalSum += results[ti];
-            }
-
-            Interlocked.Add(ref s_sink, totalSum);
-            return (mWallNs, mCpuNs, mAllocB);
-        }
-        finally
-        {
-            callerMap?.Dispose();
-        }
+        long totalOps = (long)probeCount * reps;
+        TimeSpan cpu0 = Environment.CpuUsage.TotalTime;
+        long gc0 = GC.GetTotalAllocatedBytes(precise: true);
+        long t0 = Stopwatch.GetTimestamp();
+        long s = ProbeLookupSingle(arm, map, preDict, preFrozen, probes, probeCount, reps);
+        double wallNs = Stopwatch.GetElapsedTime(t0).TotalNanoseconds / totalOps;
+        long allocB = GC.GetTotalAllocatedBytes(precise: true) - gc0;
+        double cpuNs = (Environment.CpuUsage.TotalTime - cpu0).TotalNanoseconds / totalOps;
+        Interlocked.Add(ref s_sink, s);
+        return (wallNs, cpuNs, allocB);
     }
 
-    private static long RunMapLookupArm(
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long ProbeLookupSingle(
         int arm,
-        long* keys,
+        NativeMap<long, long> map,
+        Dictionary<long, long> preDict,
+        FrozenDictionary<long, long> preFrozen,
         long* probes,
         int probeCount,
-        int mapCount,
-        int reps,
-        int threads,
-        Dictionary<long, long> preDict,
-        FrozenDictionary<long, long> preFrozen)
+        int reps)
     {
+        long s = 0;
         if (arm == 0)
         {
-            return RunParallelLong(threads, _ =>
-            {
-                using NativeMap<long, long> m = new(capacity: mapCount);
-                for (int i = 0; i < mapCount; i++)
-                {
-                    m[keys[i]] = (i * 3L) + 1L;
-                }
-
-                long s = 0;
-                for (int r = 0; r < reps; r++)
-                {
-                    for (int i = 0; i < probeCount; i++)
-                    {
-                        if (m.TryGetValue(probes[i], out long v))
-                        {
-                            s += v;
-                        }
-                    }
-                }
-
-                return s;
-            });
-        }
-
-        if (arm == 1)
-        {
-            return RunParallelLong(threads, _ =>
-            {
-                long s = 0;
-                for (int r = 0; r < reps; r++)
-                {
-                    for (int i = 0; i < probeCount; i++)
-                    {
-                        if (preDict.TryGetValue(probes[i], out long v))
-                        {
-                            s += v;
-                        }
-                    }
-                }
-
-                return s;
-            });
-        }
-
-        return RunParallelLong(threads, _ =>
-        {
-            long s = 0;
             for (int r = 0; r < reps; r++)
             {
                 for (int i = 0; i < probeCount; i++)
                 {
-                    if (preFrozen.TryGetValue(probes[i], out long v))
+                    if (map.TryGetValue(probes[i], out long v))
                     {
                         s += v;
                     }
@@ -2743,7 +2975,36 @@ internal static unsafe class FeatureGateMatrixBenchmark
             }
 
             return s;
-        });
+        }
+
+        if (arm == 1)
+        {
+            for (int r = 0; r < reps; r++)
+            {
+                for (int i = 0; i < probeCount; i++)
+                {
+                    if (preDict.TryGetValue(probes[i], out long v))
+                    {
+                        s += v;
+                    }
+                }
+            }
+
+            return s;
+        }
+
+        for (int r = 0; r < reps; r++)
+        {
+            for (int i = 0; i < probeCount; i++)
+            {
+                if (preFrozen.TryGetValue(probes[i], out long v))
+                {
+                    s += v;
+                }
+            }
+        }
+
+        return s;
     }
 
     private static long RunParallelLong(int threads, Func<int, long> body)

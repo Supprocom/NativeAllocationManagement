@@ -63,9 +63,11 @@ public readonly struct NativeLayoutOwner : IDisposable
         return new(control, control.Move(observed._authorityVersion));
     }
     /// <summary>Processes typed fields in one bounded synchronous borrow, using explicit caller state.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public TResult Read<TState, TResult>(TState state, NativeLayoutFunc<TState, TResult> action) where TState : allows ref struct =>
         Control(nameof(Read)).ReadLayout(_authorityVersion, state, action);
     /// <summary>Mutates typed fields in one bounded synchronous borrow, using explicit caller state.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public void Access<TState>(TState state, NativeLayoutAction<TState> action) where TState : allows ref struct =>
         Control(nameof(Access)).AccessLayout(_authorityVersion, state, action);
     /// <summary>[wording: NativeLayoutOwner.DetachField was removed with NativeTransfer&lt;T&gt;.]</summary>

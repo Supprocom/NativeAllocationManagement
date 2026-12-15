@@ -216,11 +216,9 @@ public sealed class NativeWorkspace<T> : IDisposable
     {
         ArgumentNullException.ThrowIfNull(initializer);
         ArgumentNullException.ThrowIfNull(reader);
-        EnterProcessUse(length);
+        EnterAndPrepareProcessUse(length, cancellationToken);
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            EnsureInitializedPrefix(length);
             Span<T> values = CreateSpan(length);
             initializer(values);
             cancellationToken.ThrowIfCancellationRequested();
@@ -241,11 +239,9 @@ public sealed class NativeWorkspace<T> : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(processor);
-        EnterProcessUse(length);
+        EnterAndPrepareProcessUse(length, cancellationToken);
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            EnsureInitializedPrefix(length);
             TResult result = processor(CreateSpan(length), state);
             cancellationToken.ThrowIfCancellationRequested();
             return result;
@@ -267,10 +263,17 @@ public sealed class NativeWorkspace<T> : IDisposable
         where TState : allows ref struct
         where TProcessor : struct, INativeSpanProcessor<T, TState, TResult>
     {
-        EnterProcessUse(length);
+        if ((_state | _activeUse | _published) != 0 || (uint)length > (uint)_peakInitializedLength)
+        {
+            EnterAndPrepareProcessSlow(length);
+        }
+        else
+        {
+            _activeUse = ~length;
+        }
+
         try
         {
-            EnsureInitializedPrefix(length);
             return TProcessor.Invoke(CreateSpan(length), in state);
         }
         finally
@@ -290,11 +293,9 @@ public sealed class NativeWorkspace<T> : IDisposable
         where TState : allows ref struct
         where TProcessor : struct, INativeSpanProcessor<T, TState, TResult>
     {
-        EnterProcessUse(length);
+        EnterAndPrepareProcessUse(length, cancellationToken);
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            EnsureInitializedPrefix(length);
             TResult result = TProcessor.Invoke(CreateSpan(length), in state);
             cancellationToken.ThrowIfCancellationRequested();
             return result;
@@ -347,11 +348,14 @@ public sealed class NativeWorkspace<T> : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void EnterProcessUse(int length)
+    private void EnterAndPrepareProcessUse(int length, CancellationToken cancellationToken)
     {
-        if ((_state | _activeUse | _published) != 0 || (uint)length > (uint)_capacity)
+        if ((_state | _activeUse | _published) != 0
+            || (uint)length > (uint)_peakInitializedLength
+            || cancellationToken.IsCancellationRequested)
         {
-            ValidateProcessEntrySlow(length);
+            EnterAndPrepareProcessWithTokenSlow(length, cancellationToken);
+            return;
         }
 
         _activeUse = ~length;
@@ -361,10 +365,28 @@ public sealed class NativeWorkspace<T> : IDisposable
     private void ValidateAvailableSlow(string operation) => ValidateAvailable(operation);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void ValidateProcessEntrySlow(int length)
+    private void EnterAndPrepareProcessSlow(int length)
     {
         ValidateAvailable(nameof(Process));
         ValidateProcessLength(length);
+        _activeUse = ~length;
+        if (length > _peakInitializedLength)
+        {
+            ClearUninitializedSuffix(length);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void EnterAndPrepareProcessWithTokenSlow(int length, CancellationToken cancellationToken)
+    {
+        ValidateAvailable(nameof(Process));
+        ValidateProcessLength(length);
+        cancellationToken.ThrowIfCancellationRequested();
+        _activeUse = ~length;
+        if (length > _peakInitializedLength)
+        {
+            ClearUninitializedSuffix(length);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

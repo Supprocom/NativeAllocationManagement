@@ -280,7 +280,7 @@ internal static unsafe class SharedRingBenchmark
         }
 
         string dllPath = typeof(SharedRingBenchmark).Assembly.Location;
-        Console.WriteLine($"# Two-Process Shared Memory (NativeSharedRing) IPC Benchmark Gate (Rounds={rounds})");
+        Console.WriteLine($"# Two-Process Shared Memory (NativeSharedRing) IPC Benchmark Gate (Rounds={rounds}, Jit={JitTierRecord.SettingTag})");
         Console.WriteLine($"# TimestampUtc={DateTimeOffset.UtcNow:O}");
         Console.WriteLine($"# InitialLoadAvg={ReadLoadAvg()}");
         Console.WriteLine();
@@ -324,7 +324,7 @@ internal static unsafe class SharedRingBenchmark
                         $"  [Round {r + 1}/{rounds}] {transport,-18}"
                         + $" | 1-Way p50={res.OneWayP50Us,7:F3}us p99={res.OneWayP99Us,8:F3}us p999={res.OneWayP999Us,9:F3}us"
                         + $" | Throughput={res.ThroughputMiBPerSec,8:F1} MiB/s ({res.ThroughputMsgsPerSec / 1_000.0,8:F1} Kmsg/s)"
-                        + $" | Wall={res.ThroughputWallMs,7:F2}ms CPU={res.ParentCpuMs,7:F2}ms | load={res.LoadAfter}");
+                        + $" | Wall={res.ThroughputWallMs,7:F2}ms CPU={res.ParentCpuMs,7:F2}ms | Jit={JitTierRecord.SettingTag} | load={res.LoadAfter}");
                 }
             }
 
@@ -730,6 +730,7 @@ internal static unsafe class SharedRingBenchmark
             psi.ArgumentList.Add(epB);
         }
 
+        JitTierRecord.PropagateToChild(psi, $"ring-{transport}-{msgBytes}");
         return Process.Start(psi) ?? throw new InvalidOperationException("Failed to start child process.");
     }
 

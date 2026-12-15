@@ -123,14 +123,22 @@ internal static unsafe partial class ContainerCacheBenchmark
             NativeMemoryBudget budget = new(16 * 1024 * 1024);
             using NativePool<CachePage8KData> pool = new(budget, 0, 0, NativeMemoryReturn.Free);
             using NativeMap<int, NativeRef<CachePage8K>> map = new(budget, capacity: 64);
-            NativeRef<CachePage8K> p = pool.New();
-            CachePage8KView v = pool.Get(p);
-            v.Key = 1;
-            v.RecordCount = 1;
-            map[1] = p;
-            if (map.Remove(1, out NativeRef<CachePage8K> removed))
+            for (int w = 0; w < 48; w++)
             {
-                pool.Free(removed);
+                NativeRef<CachePage8K> p = pool.New();
+                CachePage8KView v = pool.Get(p);
+                v.Key = 1;
+                v.RecordCount = 1;
+                map[1] = p;
+                if (map.TryGetValue(1, out NativeRef<CachePage8K> hit))
+                {
+                    _ = pool.Get(hit).Key;
+                }
+
+                if (map.Remove(1, out NativeRef<CachePage8K> removed))
+                {
+                    pool.Free(removed);
+                }
             }
 
             _ = pool.TrimRetainedMemory();
@@ -138,14 +146,27 @@ internal static unsafe partial class ContainerCacheBenchmark
         else if (string.Equals(mode, "ManagedPagedHardLimit75", StringComparison.Ordinal))
         {
             Dictionary<int, ManagedPagedNode> d = new(16);
-            d[1] = new ManagedPagedNode { Key = 1, RecordCount = 1 };
-            _ = d.Remove(1);
+            for (int w = 0; w < 48; w++)
+            {
+                d[1] = new ManagedPagedNode { Key = 1, RecordCount = 1 };
+                _ = d.TryGetValue(1, out _);
+                _ = d.Remove(1);
+            }
         }
         else
         {
             Dictionary<int, CacheRecord64[]> d = new(16);
-            d[1] = new CacheRecord64[128];
-            _ = d.Remove(1);
+            for (int w = 0; w < 48; w++)
+            {
+                d[1] = new CacheRecord64[128];
+                _ = d.TryGetValue(1, out _);
+                _ = d.Remove(1);
+            }
+        }
+
+        if (JitTierRecord.IsTieredEnabled)
+        {
+            Thread.Sleep(60);
         }
     }
 
@@ -942,7 +963,7 @@ internal static unsafe partial class ContainerCacheBenchmark
         }
 
         string dllPath = typeof(ContainerCacheBenchmark).Assembly.Location;
-        Console.WriteLine($"# Container Working-Set Benchmark Gate (MemoryMax={memoryMaxMib}MiB, MemorySwapMax=0, Rounds={rounds})");
+        Console.WriteLine($"# Container Working-Set Benchmark Gate (MemoryMax={memoryMaxMib}MiB, MemorySwapMax=0, Rounds={rounds}, Jit={JitTierRecord.SettingTag})");
         Console.WriteLine($"# TimestampUtc={DateTimeOffset.UtcNow:O}");
         Console.WriteLine($"# InitialLoadAvg={ReadLoadAvg()}");
         Console.WriteLine();
@@ -990,7 +1011,7 @@ internal static unsafe partial class ContainerCacheBenchmark
                         + $" | PeakRSS={ToMiB(rep.ChurnPeakRssBytes),6:F1}M (cg={ToMiB(rep.ChurnPeakCgroupBytes),6:F1}M)"
                         + $" | ShrinkRSS={ToMiB(rep.PostShrinkImmediateRssBytes),5:F1}M->{ToMiB(rep.PostShrinkSteadyRssBytes),5:F1}M"
                         + $" | p50={rep.P50Us,6:F1}us p99={rep.P99Us,8:F1}us max={rep.MaxUs,9:F1}us"
-                        + $" | Pause={rep.GcPauseMs,7:F2}ms (G2={rep.Gen2,2}) | CPU={rep.TotalCpuMs,7:F1}ms | load={rep.LoadAfter}");
+                        + $" | Pause={rep.GcPauseMs,7:F2}ms (G2={rep.Gen2,2}) | CPU={rep.TotalCpuMs,7:F1}ms | Jit={JitTierRecord.SettingTag} | load={rep.LoadAfter}");
                 }
             }
 
@@ -1050,7 +1071,7 @@ internal static unsafe partial class ContainerCacheBenchmark
         psi.ArgumentList.Add(memoryMaxMib.ToString(CultureInfo.InvariantCulture));
 
         psi.Environment["DOTNET_gcServer"] = "1";
-        psi.Environment["DOTNET_TieredPGO"] = "1";
+        JitTierRecord.PropagateToChild(psi, $"{scenario}-{mode}-{memoryMaxMib}M");
 
         if (mode.EndsWith("HardLimit75", StringComparison.Ordinal))
         {

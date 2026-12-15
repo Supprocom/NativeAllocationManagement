@@ -696,6 +696,10 @@ internal static class PoolRedesignBenchmark
         GC.WaitForPendingFinalizers();
         GC.Collect();
 
+        JitWindowMark jitMark = JitTierRecord.MarkPreTimed(
+            "PoolRedesignBenchmark:RunGateBody",
+            "SharedArrayPool`1[int]:Rent(",
+            "SharedArrayPool`1[int]:Return(");
         string loadStart = ReadLoadAvg();
         double[] wallMeans = new double[GateArms.Length * samples];
         double[] cpuMeans = new double[GateArms.Length * samples];
@@ -729,11 +733,12 @@ internal static class PoolRedesignBenchmark
         }
 
         string loadEnd = ReadLoadAvg();
+        (_, string jitProof) = JitTierRecord.CompleteTimed(in jitMark);
         string mode = filled ? "filled" : "uninit";
 
-        bool rsOk = EvaluateAndPrintArm(mode, threads, len, "RentShared", 0, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd);
-        bool srOk = EvaluateAndPrintArm(mode, threads, len, "Shared.Rent", 1, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd);
-        bool hpOk = EvaluateAndPrintArm(mode, threads, len, "HeldPool", 2, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd);
+        bool rsOk = EvaluateAndPrintArm(mode, threads, len, "RentShared", 0, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd, jitProof);
+        bool srOk = EvaluateAndPrintArm(mode, threads, len, "Shared.Rent", 1, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd, jitProof);
+        bool hpOk = EvaluateAndPrintArm(mode, threads, len, "HeldPool", 2, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd, jitProof);
         return (rsOk && srOk, hpOk);
     }
 
@@ -750,7 +755,8 @@ internal static class PoolRedesignBenchmark
         double warmLast,
         long namManagedBytes,
         string loadStart,
-        string loadEnd)
+        string loadEnd,
+        string jitProof)
     {
         double[] namWall = new double[samples];
         double[] apWall = new double[samples];
@@ -794,7 +800,7 @@ internal static class PoolRedesignBenchmark
             + $"|WallMedMar={wallMedMargin:F3}(min={wallMinMargin:F3},marIqr={wallMarIqr:F3})"
             + $"|CpuRatio={Median(cpuRatio):F4}|NamCpu={Median(namCpu):F3}(min={namCpu.Min():F3},iqr={cpuNamIqr:F3})|ApCpu={Median(apCpu):F3}(min={apCpu.Min():F3})"
             + $"|CpuMedMar={cpuMedMargin:F3}(min={cpuMinMargin:F3},marIqr={cpuMarIqr:F3})"
-            + $"|Warm={warmPrev:F3}->{warmLast:F3}|ManagedB={namManagedBytes}|Load=\"{loadStart}->{loadEnd}\""));
+            + $"|Warm={warmPrev:F3}->{warmLast:F3}|ManagedB={namManagedBytes}|Jit={JitTierRecord.SettingTag}|JitProof={jitProof}|Load=\"{loadStart}->{loadEnd}\""));
         return pass;
     }
 

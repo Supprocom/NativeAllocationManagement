@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Supprocom.NativeAllocationManagement;
 
@@ -18,13 +19,14 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     private const byte BackingStandalone = 0;
     private const byte BackingArena = 1;
     private const byte BackingPool = 2;
+    private const byte CtrlEmpty = 0x80;
+    private const byte CtrlDeleted = 0xFE;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Slot
     {
         internal TKey Key;
         internal TValue Value;
-        internal uint Hash;
     }
 
     private readonly NativeMemoryBudget? _budget;
@@ -37,14 +39,17 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     private NativeFinalizationGuard? _guard;
     private NativeOwnerLifecycle _lifecycle;
     private byte _fastActive;
+    private byte _fastStandalone;
     private ulong _arenaStamp;
     private uint _version;
     private int _activeBorrowCount;
     private long _nextOrdinal;
 
     private Slot* _slots;
+    private byte* _ctrl;
     private int _capacity;
     private int _growThreshold;
+    private int _growthLeft;
     private int _count;
 
     // Backing metadata for standalone or pool-backed slot buffers.
@@ -228,6 +233,7 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
         {
             _backingKind = BackingStandalone;
             _fastActive = 1;
+            _fastStandalone = 1;
             _guard = NativeFinalizationGuard.Rent(thread, this);
         }
 
@@ -370,44 +376,7 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     {
         ValidateMutate(nameof(GetValueRefOrAddDefault));
         ValidateKeyIfUtf8Id(key, nameof(GetValueRefOrAddDefault));
-        uint hash = HashKey(key);
-        int cap = _capacity;
-        if (cap != 0)
-        {
-            uint mask = (uint)cap - 1;
-            uint idx = hash & mask;
-            Slot* slots = _slots;
-            while (true)
-            {
-                Slot* s = slots + idx;
-                uint sh = s->Hash;
-                if (sh == 0)
-                {
-                    if (_count < _growThreshold)
-                    {
-                        s->Key = key;
-                        s->Value = default;
-                        s->Hash = hash;
-                        _count++;
-                        _version++;
-                        exists = false;
-                        return ref s->Value;
-                    }
-
-                    break;
-                }
-
-                if (sh == hash && KeysEqual(s->Key, key))
-                {
-                    exists = true;
-                    return ref s->Value;
-                }
-
-                idx = (idx + 1) & mask;
-            }
-        }
-
-        return ref InsertDefaultWithGrowth(key, hash, out exists);
+        return ref GetValueRefOrAddDefaultPrevalidated(key, out exists);
     }
 
     /// <summary>[wording: AccessValue]</summary>
@@ -423,13 +392,17 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
         }
 
         _activeBorrowCount++;
+        _fastStandalone = 0;
         try
         {
             action(ref slot->Value, state);
         }
         finally
         {
-            _activeBorrowCount--;
+            if (--_activeBorrowCount == 0 && _backingKind == BackingStandalone && _lifecycle == NativeOwnerLifecycle.Active)
+            {
+                _fastStandalone = 1;
+            }
         }
     }
 
@@ -438,6 +411,7 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     public bool Remove(TKey key) => Remove(key, out _);
 
     /// <summary>[wording: Remove out value]</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Remove(TKey key, out TValue value)
     {
         ValidateMutate(nameof(Remove));
@@ -449,54 +423,69 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
             return false;
         }
 
-        uint hash = HashKey(key);
-        uint mask = (uint)cap - 1;
-        uint i = hash & mask;
+        ulong hash = HashKey(key);
+        uint mask = (uint)cap - 1u;
+        uint idx = (uint)(hash >> 25) & mask;
+        Vector128<byte> target = Vector128.Create((byte)(hash >> 57));
+        Vector128<byte> empty = Vector128.Create(CtrlEmpty);
+        byte* ctrl = _ctrl;
         Slot* slots = _slots;
+        uint stride = 0;
         while (true)
         {
-            uint sh = slots[i].Hash;
-            if (sh == 0)
+            Vector128<byte> group = Vector128.Load(ctrl + idx);
+            uint match = Vector128.Equals(group, target).ExtractMostSignificantBits();
+            while (match != 0)
+            {
+                uint bit = (uint)BitOperations.TrailingZeroCount(match);
+                uint pos = (idx + bit) & mask;
+                if (KeysEqual(slots[pos].Key, key))
+                {
+                    value = slots[pos].Value;
+                    EraseCtrlAt(ctrl, mask, pos);
+                    _count--;
+                    _version++;
+                    return true;
+                }
+
+                match &= match - 1u;
+            }
+
+            if (Vector128.Equals(group, empty) != Vector128<byte>.Zero)
             {
                 value = default;
                 return false;
             }
 
-            if (sh == hash && KeysEqual(slots[i].Key, key))
-            {
-                value = slots[i].Value;
-                BackwardShiftDelete(slots, mask, i);
-                _count--;
-                _version++;
-                return true;
-            }
-
-            i = (i + 1) & mask;
+            stride += 16u;
+            idx = (idx + stride) & mask;
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void BackwardShiftDelete(Slot* slots, uint mask, uint hole)
+    private void EraseCtrlAt(byte* ctrl, uint mask, uint pos)
     {
-        uint i = hole;
-        uint j = i;
-        while (true)
+        Vector128<byte> empty = Vector128.Create(CtrlEmpty);
+        uint maskBefore = Vector128.Equals(Vector128.Load(ctrl + ((pos - 16u) & mask)), empty).ExtractMostSignificantBits();
+        uint maskAfter = Vector128.Equals(Vector128.Load(ctrl + pos), empty).ExtractMostSignificantBits();
+        int nonEmptyBefore = BitOperations.LeadingZeroCount(maskBefore << 16);
+        int distAfter = BitOperations.TrailingZeroCount(maskAfter);
+        if (nonEmptyBefore + distAfter < 16)
         {
-            j = (j + 1) & mask;
-            uint jh = slots[j].Hash;
-            if (jh == 0)
-            {
-                slots[i] = default;
-                return;
-            }
-
-            uint k = jh & mask;
-            if (((j - k) & mask) >= ((j - i) & mask))
-            {
-                slots[i] = slots[j];
-                i = j;
-            }
+            SetCtrl(ctrl, mask, pos, CtrlEmpty);
+            _growthLeft++;
         }
+        else
+        {
+            SetCtrl(ctrl, mask, pos, CtrlDeleted);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SetCtrl(byte* ctrl, uint mask, uint pos, byte tag)
+    {
+        ctrl[pos] = tag;
+        ctrl[((pos - 16u) & mask) + 16u] = tag;
     }
 
     /// <summary>[wording: Clear]</summary>
@@ -504,10 +493,11 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     {
         ValidateMutate(nameof(Clear));
         _version++;
-        if (_count > 0)
+        if (_capacity > 0 && (_count > 0 || _growthLeft < _growThreshold))
         {
-            NativeMemory.Clear(_slots, (nuint)_capacity * (nuint)sizeof(Slot));
+            NativeMemory.Fill(_ctrl, (nuint)_capacity + 16u, CtrlEmpty);
             _count = 0;
+            _growthLeft = _growThreshold;
         }
     }
 
@@ -553,6 +543,7 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
 
         _lifecycle = NativeOwnerLifecycle.Disposed;
         _fastActive = 0;
+        _fastStandalone = 0;
         _version++;
         ReleaseActiveSlots();
         _guard?.Release(thread);
@@ -563,6 +554,7 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     {
         _lifecycle = NativeOwnerLifecycle.Disposed;
         _fastActive = 0;
+        _fastStandalone = 0;
         if (_backingKind == BackingStandalone && _slots != null)
         {
             void* ptr = _slots;
@@ -570,8 +562,9 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
             long epoch = _standaloneMetricsEpoch;
             long ordinal = _standaloneOrdinal;
             _slots = null;
+            _ctrl = null;
             _standaloneBytes = 0;
-            NativeMemory.Free(ptr);
+            NativeMemory.AlignedFree(ptr);
             NativeMemoryAccounting.RecordFree(bytes, detached: false, epoch);
             _budget?.Release(bytes, Id, allocationOrdinal: ordinal);
         }
@@ -583,9 +576,10 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
 
     internal int CurrentSlotCapacity => _capacity;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryGetSlotAt(int index, out KeyValuePair<TKey, TValue> entry)
     {
-        if (_slots[index].Hash != 0)
+        if ((_ctrl[index] & 0x80) == 0)
         {
             entry = new KeyValuePair<TKey, TValue>(_slots[index].Key, _slots[index].Value);
             return true;
@@ -647,40 +641,69 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref TValue GetValueRefOrAddDefaultPrevalidated(TKey key, out bool exists)
     {
-        uint hash = HashKey(key);
+        ulong hash = HashKey(key);
         int cap = _capacity;
         if (cap != 0)
         {
-            uint mask = (uint)cap - 1;
-            uint idx = hash & mask;
+            uint mask = (uint)cap - 1u;
+            uint idx = (uint)(hash >> 25) & mask;
+            byte h2 = (byte)(hash >> 57);
+            Vector128<byte> target = Vector128.Create(h2);
+            Vector128<byte> empty = Vector128.Create(CtrlEmpty);
+            byte* ctrl = _ctrl;
             Slot* slots = _slots;
+            uint firstAvail = uint.MaxValue;
+            uint stride = 0;
             while (true)
             {
-                Slot* s = slots + idx;
-                uint sh = s->Hash;
-                if (sh == 0)
+                Vector128<byte> group = Vector128.Load(ctrl + idx);
+                uint match = Vector128.Equals(group, target).ExtractMostSignificantBits();
+                while (match != 0)
                 {
-                    if (_count < _growThreshold)
+                    uint bit = (uint)BitOperations.TrailingZeroCount(match);
+                    uint pos = (idx + bit) & mask;
+                    if (KeysEqual(slots[pos].Key, key))
                     {
-                        s->Key = key;
-                        s->Value = default;
-                        s->Hash = hash;
-                        _count++;
-                        _version++;
-                        exists = false;
-                        return ref s->Value;
+                        exists = true;
+                        return ref slots[pos].Value;
                     }
 
-                    break;
+                    match &= match - 1u;
                 }
 
-                if (sh == hash && KeysEqual(s->Key, key))
+                if (firstAvail == uint.MaxValue)
                 {
-                    exists = true;
+                    uint avail = group.ExtractMostSignificantBits();
+                    if (avail != 0)
+                    {
+                        firstAvail = (idx + (uint)BitOperations.TrailingZeroCount(avail)) & mask;
+                    }
+                }
+
+                if (Vector128.Equals(group, empty) != Vector128<byte>.Zero)
+                {
+                    if (ctrl[firstAvail] == CtrlEmpty)
+                    {
+                        if (_growthLeft == 0)
+                        {
+                            break;
+                        }
+
+                        _growthLeft--;
+                    }
+
+                    Slot* s = slots + firstAvail;
+                    s->Key = key;
+                    s->Value = default;
+                    SetCtrl(ctrl, mask, firstAvail, h2);
+                    _count++;
+                    _version++;
+                    exists = false;
                     return ref s->Value;
                 }
 
-                idx = (idx + 1) & mask;
+                stride += 16u;
+                idx = (idx + stride) & mask;
             }
         }
 
@@ -696,55 +719,80 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
             return false;
         }
 
-        uint hash = HashKey(key);
-        uint mask = (uint)cap - 1;
-        uint i = hash & mask;
+        ulong hash = HashKey(key);
+        uint mask = (uint)cap - 1u;
+        uint idx = (uint)(hash >> 25) & mask;
+        Vector128<byte> target = Vector128.Create((byte)(hash >> 57));
+        Vector128<byte> empty = Vector128.Create(CtrlEmpty);
+        byte* ctrl = _ctrl;
         Slot* slots = _slots;
+        uint stride = 0;
         while (true)
         {
-            uint sh = slots[i].Hash;
-            if (sh == 0)
+            Vector128<byte> group = Vector128.Load(ctrl + idx);
+            uint match = Vector128.Equals(group, target).ExtractMostSignificantBits();
+            while (match != 0)
+            {
+                uint bit = (uint)BitOperations.TrailingZeroCount(match);
+                uint pos = (idx + bit) & mask;
+                if (KeysEqual(slots[pos].Key, key))
+                {
+                    EraseCtrlAt(ctrl, mask, pos);
+                    _count--;
+                    _version++;
+                    return true;
+                }
+
+                match &= match - 1u;
+            }
+
+            if (Vector128.Equals(group, empty) != Vector128<byte>.Zero)
             {
                 return false;
             }
 
-            if (sh == hash && KeysEqual(slots[i].Key, key))
-            {
-                BackwardShiftDelete(slots, mask, i);
-                _count--;
-                _version++;
-                return true;
-            }
-
-            i = (i + 1) & mask;
+            stride += 16u;
+            idx = (idx + stride) & mask;
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryFindSlot(TKey key, uint hash, out Slot* found)
+    private bool TryFindSlot(TKey key, ulong hash, out Slot* found)
     {
         int cap = _capacity;
         if (cap != 0)
         {
-            uint mask = (uint)cap - 1;
-            uint idx = hash & mask;
+            uint mask = (uint)cap - 1u;
+            uint idx = (uint)(hash >> 25) & mask;
+            Vector128<byte> target = Vector128.Create((byte)(hash >> 57));
+            Vector128<byte> empty = Vector128.Create(CtrlEmpty);
+            byte* ctrl = _ctrl;
             Slot* slots = _slots;
+            uint stride = 0;
             while (true)
             {
-                Slot* s = slots + idx;
-                uint sh = s->Hash;
-                if (sh == 0)
+                Vector128<byte> group = Vector128.Load(ctrl + idx);
+                uint match = Vector128.Equals(group, target).ExtractMostSignificantBits();
+                while (match != 0)
+                {
+                    uint bit = (uint)BitOperations.TrailingZeroCount(match);
+                    uint pos = (idx + bit) & mask;
+                    if (KeysEqual(slots[pos].Key, key))
+                    {
+                        found = slots + pos;
+                        return true;
+                    }
+
+                    match &= match - 1u;
+                }
+
+                if (Vector128.Equals(group, empty) != Vector128<byte>.Zero)
                 {
                     break;
                 }
 
-                if (sh == hash && KeysEqual(s->Key, key))
-                {
-                    found = s;
-                    return true;
-                }
-
-                idx = (idx + 1) & mask;
+                stride += 16u;
+                idx = (idx + stride) & mask;
             }
         }
 
@@ -755,45 +803,74 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool SetCore(TKey key, TValue value, bool overwrite, string operation)
     {
-        uint hash = HashKey(key);
+        ulong hash = HashKey(key);
         int cap = _capacity;
         if (cap != 0)
         {
-            uint mask = (uint)cap - 1;
-            uint idx = hash & mask;
+            uint mask = (uint)cap - 1u;
+            uint idx = (uint)(hash >> 25) & mask;
+            byte h2 = (byte)(hash >> 57);
+            Vector128<byte> target = Vector128.Create(h2);
+            Vector128<byte> empty = Vector128.Create(CtrlEmpty);
+            byte* ctrl = _ctrl;
             Slot* slots = _slots;
+            uint firstAvail = uint.MaxValue;
+            uint stride = 0;
             while (true)
             {
-                Slot* s = slots + idx;
-                uint sh = s->Hash;
-                if (sh == 0)
+                Vector128<byte> group = Vector128.Load(ctrl + idx);
+                uint match = Vector128.Equals(group, target).ExtractMostSignificantBits();
+                while (match != 0)
                 {
-                    if (_count < _growThreshold)
+                    uint bit = (uint)BitOperations.TrailingZeroCount(match);
+                    uint pos = (idx + bit) & mask;
+                    if (KeysEqual(slots[pos].Key, key))
                     {
-                        s->Key = key;
-                        s->Value = value;
-                        s->Hash = hash;
-                        _count++;
+                        if (!overwrite)
+                        {
+                            return false;
+                        }
+
+                        slots[pos].Value = value;
                         _version++;
                         return true;
                     }
 
-                    break;
+                    match &= match - 1u;
                 }
 
-                if (sh == hash && KeysEqual(s->Key, key))
+                if (firstAvail == uint.MaxValue)
                 {
-                    if (!overwrite)
+                    uint avail = group.ExtractMostSignificantBits();
+                    if (avail != 0)
                     {
-                        return false;
+                        firstAvail = (idx + (uint)BitOperations.TrailingZeroCount(avail)) & mask;
+                    }
+                }
+
+                if (Vector128.Equals(group, empty) != Vector128<byte>.Zero)
+                {
+                    if (ctrl[firstAvail] == CtrlEmpty)
+                    {
+                        if (_growthLeft == 0)
+                        {
+                            break;
+                        }
+
+                        _growthLeft--;
                     }
 
+                    Slot* s = slots + firstAvail;
+                    s->Key = key;
                     s->Value = value;
+                    SetCtrl(ctrl, mask, firstAvail, h2);
+                    _count++;
                     _version++;
                     return true;
                 }
 
-                idx = (idx + 1) & mask;
+                stride += 16u;
+                idx = (idx + stride) & mask;
             }
         }
 
@@ -802,60 +879,93 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void InsertWithGrowth(TKey key, TValue value, uint hash, string operation)
+    private void InsertWithGrowth(TKey key, TValue value, ulong hash, string operation)
     {
-        int nextCap = _capacity == 0 ? MinSlotCapacity : checked(_capacity * 2);
-        if (nextCap > MaxSlotCapacity)
+        int nextCap;
+        if (_capacity == 0)
         {
-            throw new InvalidOperationException("NativeMap reached the maximum slot capacity.");
+            nextCap = MinSlotCapacity;
+        }
+        else if (_count <= (_growThreshold >> 1))
+        {
+            nextCap = _capacity;
+        }
+        else
+        {
+            nextCap = checked(_capacity * 2);
+            if (nextCap > MaxSlotCapacity)
+            {
+                throw new InvalidOperationException("NativeMap reached the maximum slot capacity.");
+            }
         }
 
         Resize(nextCap, operation);
-        uint mask = (uint)_capacity - 1;
-        uint idx = hash & mask;
-        while (_slots[idx].Hash != 0)
-        {
-            idx = (idx + 1) & mask;
-        }
-
-        _slots[idx].Key = key;
-        _slots[idx].Value = value;
-        _slots[idx].Hash = hash;
+        uint pos = FindEmptySlot(_ctrl, (uint)_capacity - 1u, hash);
+        _slots[pos].Key = key;
+        _slots[pos].Value = value;
+        SetCtrl(_ctrl, (uint)_capacity - 1u, pos, (byte)(hash >> 57));
+        _growthLeft--;
         _count++;
         _version++;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private ref TValue InsertDefaultWithGrowth(TKey key, uint hash, out bool exists)
+    private ref TValue InsertDefaultWithGrowth(TKey key, ulong hash, out bool exists)
     {
-        int nextCap = _capacity == 0 ? MinSlotCapacity : checked(_capacity * 2);
-        if (nextCap > MaxSlotCapacity)
+        int nextCap;
+        if (_capacity == 0)
         {
-            throw new InvalidOperationException("NativeMap reached the maximum slot capacity.");
+            nextCap = MinSlotCapacity;
+        }
+        else if (_count <= (_growThreshold >> 1))
+        {
+            nextCap = _capacity;
+        }
+        else
+        {
+            nextCap = checked(_capacity * 2);
+            if (nextCap > MaxSlotCapacity)
+            {
+                throw new InvalidOperationException("NativeMap reached the maximum slot capacity.");
+            }
         }
 
         Resize(nextCap, nameof(GetValueRefOrAddDefault));
-        uint mask = (uint)_capacity - 1;
-        uint idx = hash & mask;
-        while (_slots[idx].Hash != 0)
-        {
-            idx = (idx + 1) & mask;
-        }
-
-        Slot* s = _slots + idx;
+        uint pos = FindEmptySlot(_ctrl, (uint)_capacity - 1u, hash);
+        Slot* s = _slots + pos;
         s->Key = key;
         s->Value = default;
-        s->Hash = hash;
+        SetCtrl(_ctrl, (uint)_capacity - 1u, pos, (byte)(hash >> 57));
+        _growthLeft--;
         _count++;
         _version++;
         exists = false;
         return ref s->Value;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint FindEmptySlot(byte* ctrl, uint mask, ulong hash)
+    {
+        uint idx = (uint)(hash >> 25) & mask;
+        Vector128<byte> empty = Vector128.Create(CtrlEmpty);
+        uint stride = 0;
+        while (true)
+        {
+            uint m = Vector128.Equals(Vector128.Load(ctrl + idx), empty).ExtractMostSignificantBits();
+            if (m != 0)
+            {
+                return (idx + (uint)BitOperations.TrailingZeroCount(m)) & mask;
+            }
+
+            stride += 16u;
+            idx = (idx + stride) & mask;
+        }
+    }
+
     private static int ComputeSlotCapacity(int requestedEntries)
     {
-        // Load factor <= 62.5% (5/8): slots >= ceil(requestedEntries * 8 / 5).
-        long minSlots = ((long)requestedEntries * 8 + 4) / 5;
+        // Load factor <= 87.5% (7/8): slots >= ceil(requestedEntries * 8 / 7).
+        long minSlots = ((long)requestedEntries * 8 + 6) / 7;
         if (minSlots < MinSlotCapacity)
         {
             minSlots = MinSlotCapacity;
@@ -872,8 +982,11 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
 
     private void Resize(int newSlotCapacity, string operation)
     {
-        nuint newBytes = checked((nuint)newSlotCapacity * (nuint)sizeof(Slot));
+        nuint slotsBytes = checked((nuint)newSlotCapacity * (nuint)sizeof(Slot));
+        nuint ctrlBytes = (nuint)newSlotCapacity + 16u;
+        nuint newBytes = checked(slotsBytes + ctrlBytes);
         Slot* oldSlots = _slots;
+        byte* oldCtrl = _ctrl;
         int oldCapacity = _capacity;
 
         if (_backingKind == BackingStandalone)
@@ -881,7 +994,9 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
             long ordinal = checked(_nextOrdinal + 1);
             _budget?.Reserve(newBytes, Id);
             void* mem = null;
+            nuint allocBytes = newBytes;
             long metricsEpoch = 0;
+            bool tookKept = false;
             bool recorded = false;
             bool committed = false;
             try
@@ -891,28 +1006,44 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
                     throw new NativeAllocationFailedException(newBytes, OwnerKind, generation: 0, operation, _lifecycle);
                 }
 
-                mem = NativeMemory.AllocZeroed(newBytes);
-                if (mem == null)
+                mem = NativeLargeBlocks.TryTake(newBytes, extraBytes: 0, _budget, out nuint keptBytes, out metricsEpoch);
+                if (mem != null)
                 {
-                    throw new NativeAllocationFailedException(newBytes, OwnerKind, generation: 0, operation, _lifecycle);
+                    allocBytes = keptBytes;
+                    tookKept = true;
+                }
+                else
+                {
+                    mem = NativeMemory.AlignedAlloc(newBytes, NativeSegment.Alignment);
+                    if (mem == null)
+                    {
+                        throw new NativeAllocationFailedException(newBytes, OwnerKind, generation: 0, operation, _lifecycle);
+                    }
+
+                    metricsEpoch = NativeMemoryAccounting.RecordAllocation(newBytes, zeroed: false);
                 }
 
                 _nextOrdinal = ordinal;
-                metricsEpoch = NativeMemoryAccounting.RecordAllocation(newBytes, zeroed: true);
                 recorded = true;
-                _budget?.Commit(newBytes, Id, allocationOrdinal: ordinal);
+                _budget?.Commit(allocBytes, Id, allocationOrdinal: ordinal);
                 committed = true;
 
-                RehashInto(oldSlots, oldCapacity, (Slot*)mem, newSlotCapacity);
+                byte* newCtrl = (byte*)mem + slotsBytes;
+                NativeMemory.Fill(newCtrl, ctrlBytes, CtrlEmpty);
+                RehashInto(oldSlots, oldCtrl, oldCapacity, (Slot*)mem, newCtrl, newSlotCapacity);
                 if (oldSlots != null)
                 {
-                    NativeMemory.Free(oldSlots);
-                    NativeMemoryAccounting.RecordFree(_standaloneBytes, detached: false, _standaloneMetricsEpoch);
-                    _budget?.Release(_standaloneBytes, Id, allocationOrdinal: _standaloneOrdinal);
+                    if (!NativeLargeBlocks.TryKeep(oldSlots, _standaloneBytes, _standaloneMetricsEpoch, _budget, Id, _standaloneOrdinal))
+                    {
+                        NativeMemory.AlignedFree(oldSlots);
+                        NativeMemoryAccounting.RecordFree(_standaloneBytes, detached: false, _standaloneMetricsEpoch);
+                        _budget?.Release(_standaloneBytes, Id, allocationOrdinal: _standaloneOrdinal);
+                    }
                 }
 
                 _slots = (Slot*)mem;
-                _standaloneBytes = newBytes;
+                _ctrl = newCtrl;
+                _standaloneBytes = allocBytes;
                 _standaloneMetricsEpoch = metricsEpoch;
                 _standaloneOrdinal = ordinal;
             }
@@ -926,10 +1057,13 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
                 {
                     if (mem != null)
                     {
-                        NativeMemory.Free(mem);
-                        if (recorded)
+                        if (!tookKept || !NativeLargeBlocks.TryKeep(mem, allocBytes, metricsEpoch))
                         {
-                            NativeMemoryAccounting.RecordFree(newBytes, detached: false, metricsEpoch);
+                            NativeMemory.AlignedFree(mem);
+                            if (recorded || tookKept)
+                            {
+                                NativeMemoryAccounting.RecordFree(allocBytes, detached: false, metricsEpoch);
+                            }
                         }
                     }
 
@@ -940,9 +1074,11 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
         else if (_backingKind == BackingArena)
         {
             byte* mem = _arenaKernel!.AllocateRawBytes(newBytes, 8u, out _, out _);
-            NativeMemory.Clear(mem, newBytes);
-            RehashInto(oldSlots, oldCapacity, (Slot*)mem, newSlotCapacity);
+            byte* newCtrl = mem + slotsBytes;
+            NativeMemory.Fill(newCtrl, ctrlBytes, CtrlEmpty);
+            RehashInto(oldSlots, oldCtrl, oldCapacity, (Slot*)mem, newCtrl, newSlotCapacity);
             _slots = (Slot*)mem;
+            _ctrl = newCtrl;
         }
         else
         {
@@ -953,43 +1089,42 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
 
             int intBytes = (int)newBytes;
             byte* mem = _pool!.AllocateRawBytes(intBytes, out ulong newA, out ulong newB);
-            NativeMemory.Clear(mem, newBytes);
-            RehashInto(oldSlots, oldCapacity, (Slot*)mem, newSlotCapacity);
+            byte* newCtrl = mem + slotsBytes;
+            NativeMemory.Fill(newCtrl, ctrlBytes, CtrlEmpty);
+            RehashInto(oldSlots, oldCtrl, oldCapacity, (Slot*)mem, newCtrl, newSlotCapacity);
             if (oldSlots != null)
             {
                 _pool.FreeRawBytes(_poolHandleA, _poolHandleB, _poolByteLength, operation);
             }
 
             _slots = (Slot*)mem;
+            _ctrl = newCtrl;
             _poolHandleA = newA;
             _poolHandleB = newB;
             _poolByteLength = intBytes;
         }
 
         _capacity = newSlotCapacity;
-        _growThreshold = (int)(((long)newSlotCapacity * 5) >> 3);
+        _growThreshold = (int)(((long)newSlotCapacity * 7) >> 3);
+        _growthLeft = _growThreshold - _count;
     }
 
-    private static void RehashInto(Slot* oldSlots, int oldCapacity, Slot* newSlots, int newCapacity)
+    private static void RehashInto(Slot* oldSlots, byte* oldCtrl, int oldCapacity, Slot* newSlots, byte* newCtrl, int newCapacity)
     {
         if (oldSlots == null)
         {
             return;
         }
 
-        uint mask = (uint)newCapacity - 1;
+        uint mask = (uint)newCapacity - 1u;
         for (int i = 0; i < oldCapacity; i++)
         {
-            uint h = oldSlots[i].Hash;
-            if (h != 0)
+            if ((oldCtrl[i] & 0x80) == 0)
             {
-                uint idx = h & mask;
-                while (newSlots[idx].Hash != 0)
-                {
-                    idx = (idx + 1) & mask;
-                }
-
-                newSlots[idx] = oldSlots[i];
+                ulong h = HashKey(oldSlots[i].Key);
+                uint pos = FindEmptySlot(newCtrl, mask, h);
+                newSlots[pos] = oldSlots[i];
+                SetCtrl(newCtrl, mask, pos, (byte)(h >> 57));
             }
         }
     }
@@ -1008,13 +1143,19 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
             long epoch = _standaloneMetricsEpoch;
             long ordinal = _standaloneOrdinal;
             _slots = null;
+            _ctrl = null;
             _capacity = 0;
             _growThreshold = 0;
+            _growthLeft = 0;
             _count = 0;
             _standaloneBytes = 0;
-            NativeMemory.Free(ptr);
-            NativeMemoryAccounting.RecordFree(bytes, detached: false, epoch);
-            _budget?.Release(bytes, Id, allocationOrdinal: ordinal);
+            if (!NativeLargeBlocks.TryKeep(ptr, bytes, epoch, _budget, Id, ordinal))
+            {
+                NativeMemory.AlignedFree(ptr);
+                NativeMemoryAccounting.RecordFree(bytes, detached: false, epoch);
+                _budget?.Release(bytes, Id, allocationOrdinal: ordinal);
+            }
+
             return;
         }
 
@@ -1024,8 +1165,10 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
             ulong b = _poolHandleB;
             int len = _poolByteLength;
             _slots = null;
+            _ctrl = null;
             _capacity = 0;
             _growThreshold = 0;
+            _growthLeft = 0;
             _count = 0;
             _poolByteLength = 0;
             if (_pool is { CurrentLifecycle: NativeOwnerLifecycle.Active })
@@ -1038,8 +1181,10 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
 
         // Arena-backed maps own no standalone block; arena.Reset() or arena.Dispose() reclaims segment memory.
         _slots = null;
+        _ctrl = null;
         _capacity = 0;
         _growThreshold = 0;
+        _growthLeft = 0;
         _count = 0;
     }
 
@@ -1047,6 +1192,7 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     {
         _lifecycle = NativeOwnerLifecycle.Disposed;
         _fastActive = 0;
+        _fastStandalone = 0;
         ReleaseActiveSlots();
         _guard?.Release(thread);
         _guard = null;
@@ -1054,6 +1200,28 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ValidateActive(string operation)
+    {
+        if (_fastStandalone != 0)
+        {
+            return;
+        }
+
+        ValidateActiveNonStandalone(operation);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ValidateMutate(string operation)
+    {
+        if (_fastStandalone != 0)
+        {
+            return;
+        }
+
+        ValidateMutateNonStandalone(operation);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ValidateActiveNonStandalone(string operation)
     {
         if (_fastActive != 0
             && (_arenaKernel is null || _arenaKernel._viewStamp == _arenaStamp)
@@ -1066,7 +1234,7 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ValidateMutate(string operation)
+    private void ValidateMutateNonStandalone(string operation)
     {
         if (_fastActive != 0
             && _activeBorrowCount == 0
@@ -1129,53 +1297,51 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint HashKey(TKey key)
+    private static ulong HashKey(TKey key)
     {
         if (typeof(TKey) == typeof(float) || typeof(TKey) == typeof(double) || typeof(TKey) == typeof(decimal))
         {
-            uint hc = (uint)EqualityComparer<TKey>.Default.GetHashCode(key);
+            ulong hc = (uint)EqualityComparer<TKey>.Default.GetHashCode(key);
             ulong m = hc * 0x9E37_79B9_7F4A_7C15UL;
-            return (uint)(m >> 32) | 0x8000_0000u;
+            return (m ^ (m >> 30)) * 0xBF58_476D_1CE4_E5B9UL;
         }
 
         if (sizeof(TKey) == 8)
         {
             ulong k = Unsafe.BitCast<TKey, ulong>(key);
-            ulong x = (k ^ (k >> 32)) * 0x9E37_79B9_7F4A_7C15UL;
-            return (uint)(x >> 32) | 0x8000_0000u;
+            k = (k ^ (k >> 30)) * 0xBF58_476D_1CE4_E5B9UL;
+            return (k ^ (k >> 27)) * 0x94D0_49BB_1331_11EBUL;
         }
 
         if (sizeof(TKey) == 4)
         {
-            uint k = Unsafe.BitCast<TKey, uint>(key);
-            ulong x = k * 0x9E37_79B9_7F4A_7C15UL;
-            return (uint)(x >> 32) | 0x8000_0000u;
+            ulong k = Unsafe.BitCast<TKey, uint>(key);
+            k = (k ^ (k >> 16)) * 0x9E37_79B9_7F4A_7C15UL;
+            return (k ^ (k >> 29)) * 0xBF58_476D_1CE4_E5B9UL;
         }
 
         if (sizeof(TKey) == 2)
         {
-            uint k = Unsafe.BitCast<TKey, ushort>(key);
-            ulong x = k * 0x9E37_79B9_7F4A_7C15UL;
-            return (uint)(x >> 32) | 0x8000_0000u;
+            ulong k = Unsafe.BitCast<TKey, ushort>(key);
+            return k * 0x9E37_79B9_7F4A_7C15UL;
         }
 
         if (sizeof(TKey) == 1)
         {
-            uint k = Unsafe.BitCast<TKey, byte>(key);
-            ulong x = k * 0x9E37_79B9_7F4A_7C15UL;
-            return (uint)(x >> 32) | 0x8000_0000u;
+            ulong k = Unsafe.BitCast<TKey, byte>(key);
+            return k * 0x9E37_79B9_7F4A_7C15UL;
         }
 
         if (sizeof(TKey) == 16)
         {
             ReadOnlySpan<ulong> words = MemoryMarshal.Cast<TKey, ulong>(MemoryMarshal.CreateReadOnlySpan(ref key, 1));
             ulong mix = (words[0] * 0xBF58_476D_1CE4_E5B9UL) ^ (words[1] * 0x94D0_49BB_1331_11EBUL);
-            mix ^= mix >> 32;
-            return (uint)(mix * 0x9E37_79B9_7F4A_7C15UL >> 32) | 0x8000_0000u;
+            return (mix ^ (mix >> 30)) * 0x9E37_79B9_7F4A_7C15UL;
         }
 
         ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref key, 1));
-        return NativeUtf8Table.HashAndPrefix(bytes, out _) | 0x8000_0000u;
+        ulong h32 = NativeUtf8Table.HashAndPrefix(bytes, out _);
+        return (h32 ^ (h32 >> 16)) * 0x9E37_79B9_7F4A_7C15UL;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

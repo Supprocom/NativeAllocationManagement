@@ -1798,11 +1798,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     merged.LastTryWriteSpan = null;
                 }
 
-                if (present.Any(transfer => !SymbolEqualityComparer.Default.Equals(transfer.OriginChannel, first.OriginChannel)))
-                {
-                    merged.OriginChannel = null;
-                }
-
                 if (present.Length == paths.Count && present.All(static transfer => transfer.Status is TransferStatus.Unowned or TransferStatus.Disposed or TransferStatus.Moved))
                 {
                     merged.Status = TransferStatus.Unowned;
@@ -2016,8 +2011,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     || pair.Value.ConditionalPending != other.ConditionalPending
                     || pair.Value.MayBePresentWithoutAuthority != other.MayBePresentWithoutAuthority
                     || pair.Value.HasConstructedControl != other.HasConstructedControl
-                    || pair.Value.LastTryWriteSpan != other.LastTryWriteSpan
-                    || !SymbolEqualityComparer.Default.Equals(pair.Value.OriginChannel, other.OriginChannel))
+                    || pair.Value.LastTryWriteSpan != other.LastTryWriteSpan)
                 {
                     return false;
                 }
@@ -3562,10 +3556,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 Target target = new(symbol, argument.Syntax);
                 RegisterTransferDestination(target, operation.Syntax, mustEnd: symbol is ILocalSymbol, isUsing: false);
                 _transfers[symbol].ConditionalPending = true;
-                if (NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.Channel))
-                {
-                    _transfers[symbol].OriginChannel = GetSymbol(Unwrap(operation.Instance));
-                }
             }
         }
 
@@ -4016,10 +4006,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     value.Syntax,
                     mustEnd: target.Symbol is ILocalSymbol,
                     isUsing: IsUsingSyntax(value.Syntax, target.Symbol));
-                if (value is IInvocationOperation channelAcq && IsChannelLeaseAcquisition(channelAcq))
-                {
-                    _transfers[target.Symbol].OriginChannel = GetSymbol(Unwrap(channelAcq.Instance));
-                }
             }
         }
 
@@ -4074,23 +4060,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             IOperation? sourceOperation = ResolveFlowCapturedOperation(operation.Arguments[0].Value);
-            IOperation? receiverOperation = ResolveFlowCapturedOperation(operation.Instance);
             if (!isTryWrite
                 && string.Equals(operation.TargetMethod.Name, "WriteAsync", StringComparison.Ordinal)
                 && sourceOperation is IInvocationOperation inlineAcq
                 && IsChannelLeaseAcquisition(inlineAcq))
             {
-                ISymbol? rentChannel = GetSymbol(ResolveFlowCapturedOperation(inlineAcq.Instance));
-                ISymbol? sendChannel = GetSymbol(receiverOperation);
-                if (rentChannel is null || !SymbolEqualityComparer.Default.Equals(rentChannel, sendChannel))
-                {
-                    Report(
-                        NativeAllocationDiagnosticDescriptors.InvalidTransferMove,
-                        operation.Syntax,
-                        inlineAcq.TargetMethod.Name,
-                        "bound to another channel");
-                }
-
                 return;
             }
 
@@ -4132,19 +4106,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     operation.Syntax,
                     source.DisplayName,
                     DescribeTransferStatus(source.Status));
-                return;
-            }
-
-            ISymbol? targetChannel = GetSymbol(receiverOperation);
-            if (source.OriginChannel is not null
-                && targetChannel is not null
-                && !SymbolEqualityComparer.Default.Equals(source.OriginChannel, targetChannel))
-            {
-                Report(
-                    NativeAllocationDiagnosticDescriptors.InvalidTransferMove,
-                    operation.Syntax,
-                    source.DisplayName,
-                    "bound to another channel");
                 return;
             }
 
@@ -7981,7 +7942,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             internal bool HasConstructedControl { get; set; }
             internal bool MustEnd { get; set; }
             internal TextSpan? LastTryWriteSpan { get; set; }
-            internal ISymbol? OriginChannel { get; set; }
             internal bool IsUsing { get; private set; }
             internal SyntaxNode Syntax { get; private set; }
             internal string DisplayName => Symbol.Name;

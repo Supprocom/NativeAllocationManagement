@@ -114,15 +114,27 @@ public sealed class NativeLayout
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal NativeLayoutRegion Region<T>(NativeLayoutField<T> field) where T : unmanaged
     {
-        if (field.LayoutId != Id || (uint)field.Index >= (uint)_regions.Length)
-            throw new ArgumentException("The field does not belong to this layout.", nameof(field));
-        NativeLayoutRegion region = _regions[field.Index];
-        if (!region.Type.Equals(typeof(T).TypeHandle))
-            throw new ArgumentException("The field element type does not match its layout region.", nameof(field));
+        NativeLayoutRegion[] regions = _regions;
+        if (field.LayoutId != Id || (uint)field.Index >= (uint)regions.Length)
+            ThrowForeignField(nameof(field));
+        NativeLayoutRegion region = regions[field.Index];
+        if (region.Type.Value != typeof(T).TypeHandle.Value)
+            ThrowTypeMismatch(nameof(field));
         return region;
     }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowForeignField(string paramName) =>
+        throw new ArgumentException("The field does not belong to this layout.", paramName);
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowTypeMismatch(string paramName) =>
+        throw new ArgumentException("The field element type does not match its layout region.", paramName);
 
     internal NativeLayoutRegion Region(int index) => _regions[index];
 }
@@ -165,6 +177,7 @@ public readonly ref struct NativeLayoutView
     private readonly Span<byte> _payload;
     internal NativeLayoutView(NativeLayout layout, Span<byte> payload) { _layout = layout; _payload = payload; }
     /// <summary>Gets one checked typed region; its span cannot outlive this callback.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Span<T> Region<T>(NativeLayoutField<T> field) where T : unmanaged
     {
         NativeLayoutRegion region = (_layout ?? throw new NativeAllocationUninitializedException(nameof(NativeLayoutView), nameof(Region))).Region(field);

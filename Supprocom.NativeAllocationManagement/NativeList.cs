@@ -305,6 +305,7 @@ public readonly unsafe struct NativeList<T> : IEquatable<NativeList<T>>
     }
 
     /// <summary>[wording: Add arena]</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Add(NativeArena arena, T item)
     {
         ArgumentNullException.ThrowIfNull(arena);
@@ -313,26 +314,31 @@ public readonly unsafe struct NativeList<T> : IEquatable<NativeList<T>>
         int count = hdr->Count;
         if (count == hdr->Capacity)
         {
-            int newCap = hdr->Capacity == 0 ? 4 : checked(hdr->Capacity * 2);
-            nuint newBytes = checked((nuint)newCap * (nuint)sizeof(T));
-            byte* newData = kernel.AllocateRawBytes(newBytes, ElementAlignment(), out ulong newA, out ulong newB);
-            // Re-resolve hdr after AllocateRawBytes in case Reserve grew to a new segment (hdr itself never moves).
-            if (count > 0)
-            {
-                byte* oldData = kernel.ResolveRawBytes(hdr->DataA, hdr->DataB, (nuint)hdr->Capacity * (nuint)sizeof(T), nameof(Add));
-                new ReadOnlySpan<T>(oldData, count).CopyTo(new Span<T>(newData, newCap));
-            }
-
-            hdr->DataA = newA;
-            hdr->DataB = newB;
-            hdr->Capacity = newCap;
-            ((T*)newData)[count] = item;
-            hdr->Count = count + 1;
+            AddArenaGrow(kernel, hdr, count, item);
             return;
         }
 
         byte* data = kernel.ResolveRawBytes(hdr->DataA, hdr->DataB, (nuint)hdr->Capacity * (nuint)sizeof(T), nameof(Add));
         ((T*)data)[count] = item;
+        hdr->Count = count + 1;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void AddArenaGrow(NativeArenaKernel kernel, Header* hdr, int count, T item)
+    {
+        int newCap = hdr->Capacity == 0 ? 4 : checked(hdr->Capacity * 2);
+        nuint newBytes = checked((nuint)newCap * (nuint)sizeof(T));
+        byte* newData = kernel.AllocateRawBytes(newBytes, ElementAlignment(), out ulong newA, out ulong newB);
+        if (count > 0)
+        {
+            byte* oldData = kernel.ResolveRawBytes(hdr->DataA, hdr->DataB, (nuint)hdr->Capacity * (nuint)sizeof(T), nameof(Add));
+            new ReadOnlySpan<T>(oldData, count).CopyTo(new Span<T>(newData, newCap));
+        }
+
+        hdr->DataA = newA;
+        hdr->DataB = newB;
+        hdr->Capacity = newCap;
+        ((T*)newData)[count] = item;
         hdr->Count = count + 1;
     }
 

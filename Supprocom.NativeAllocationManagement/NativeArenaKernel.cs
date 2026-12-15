@@ -1694,6 +1694,18 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal byte* ResolveRawBytes(ulong a, ulong b, nuint byteLength, string operation)
     {
+        nuint limit = _fastObjectUsedBytes;
+        if (a == _expectedArenaRefA && limit >= byteLength && b <= limit - byteLength)
+        {
+            return _ordinaryFirstDataStart + (nuint)b;
+        }
+
+        return ResolveRawBytesSlow(a, b, byteLength, operation);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private byte* ResolveRawBytesSlow(ulong a, ulong b, nuint byteLength, string operation)
+    {
         ValidateActive(operation);
         if (NativeHandleBits.Kind(a) != NativeHandleBits.KindArena
             || NativeHandleBits.UnpackOwnerId30(a) != NativeHandleBits.OwnerId30(Id))

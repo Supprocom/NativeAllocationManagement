@@ -189,6 +189,16 @@ internal static class Program
             return await TransferMatrixBenchmark.RunCommandAsync(args).ConfigureAwait(false);
         }
 
+        if (args.Length != 0 && string.Equals(args[0], "--p1-floor-decomposition", StringComparison.Ordinal))
+        {
+            return await P1FloorDecompositionBenchmark.RunCommandAsync(args).ConfigureAwait(false);
+        }
+
+        if (args.Length != 0 && string.Equals(args[0], "--step-a-floor-fixed", StringComparison.Ordinal))
+        {
+            return await StepAFloorFixedBenchmark.RunCommandAsync(args).ConfigureAwait(false);
+        }
+
         if (args.Length != 0 && string.Equals(args[0], "--shared-pool-rent", StringComparison.Ordinal))
         {
             return SharedPoolRentProbe.RunCommand(args);
