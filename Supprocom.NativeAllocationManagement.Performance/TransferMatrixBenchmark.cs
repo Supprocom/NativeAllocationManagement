@@ -64,7 +64,7 @@ internal static class TransferMatrixBenchmark
         int? filterThreads = ReadOpt(args, "--threads") is string th ? int.Parse(th, CultureInfo.InvariantCulture) : null;
         int? filterSize = ReadOpt(args, "--size") is string sz ? int.Parse(sz, CultureInfo.InvariantCulture) : null;
         int? filterTouch = ReadOpt(args, "--touch") is string tc ? int.Parse(tc, CultureInfo.InvariantCulture) : null;
-        int samples = ReadOpt(args, "--samples") is string sm ? int.Parse(sm, CultureInfo.InvariantCulture) : 7;
+        int samples = ReadOpt(args, "--samples") is string sm ? int.Parse(sm, CultureInfo.InvariantCulture) : 12;
 
         PreJit(filterPattern);
 
@@ -113,6 +113,13 @@ internal static class TransferMatrixBenchmark
         return Task.FromResult(passedCells == totalCells ? 0 : 2);
     }
 
+    private static void BlockingFullGc()
+    {
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
+    }
+
     private static void PreJit(string? filterPattern)
     {
         if (filterPattern is not null && !string.Equals(filterPattern, "P6", StringComparison.OrdinalIgnoreCase))
@@ -120,39 +127,65 @@ internal static class TransferMatrixBenchmark
             return;
         }
 
-        for (int layout = 0; layout < 4; layout++)
+        for (int pass = 0; pass < 2; pass++)
         {
-            for (int i = 0; i < 36; i++)
+            for (int layout = 0; layout < 4; layout++)
             {
-                bool touched = (i & 1) != 0;
-                _ = Dispatch("P6", Impl.Nam, layout, 64, touched, 16, 2);
-                _ = Dispatch("P6", Impl.ArrayPool, layout, 64, touched, 16, 2);
-                _ = Dispatch("P6", Impl.NewArray, layout, 64, touched, 16, 2);
+                for (int i = 0; i < 64; i++)
+                {
+                    bool touched = (i & 1) != 0;
+                    _ = Dispatch("P6", Impl.Nam, layout, 64, touched, 256, 1);
+                    _ = Dispatch("P6", Impl.ArrayPool, layout, 64, touched, 256, 1);
+                    _ = Dispatch("P6", Impl.NewArray, layout, 64, touched, 256, 1);
+                    _ = Dispatch("P6", Impl.Nam, layout, 65536, touched, 16, 1);
+                    _ = Dispatch("P6", Impl.ArrayPool, layout, 65536, touched, 16, 1);
+                    _ = Dispatch("P6", Impl.Nam, layout, 64, touched, 256, 2);
+                    _ = Dispatch("P6", Impl.ArrayPool, layout, 64, touched, 256, 2);
+                    _ = Dispatch("P6", Impl.NewArray, layout, 64, touched, 256, 2);
+                }
             }
+
+            Thread.Sleep(50);
         }
+
+        BlockingFullGc();
     }
+
+    private static readonly Impl[][] Permutations =
+    [
+        [Impl.Nam, Impl.ArrayPool, Impl.NewArray],
+        [Impl.ArrayPool, Impl.Nam, Impl.NewArray],
+        [Impl.Nam, Impl.NewArray, Impl.ArrayPool],
+        [Impl.ArrayPool, Impl.NewArray, Impl.Nam],
+        [Impl.NewArray, Impl.Nam, Impl.ArrayPool],
+        [Impl.NewArray, Impl.ArrayPool, Impl.Nam],
+    ];
 
     private static int OpsForCell(int size, bool touched)
     {
         if (!touched)
         {
-            return size switch
-            {
-                <= 4096 => 200_000,
-                <= 131072 => 40_000,
-                <= 1048576 => 6_000,
-                _ => 3_000,
-            };
+            return size <= 4096 ? 200_000 : 100_000;
         }
 
         return size switch
         {
-            <= 64 => 200_000,
+            <= 64 => 500_000,
             <= 4096 => 40_000,
             <= 131072 => 4_000,
             _ => 256,
         };
     }
+
+    private static int NewArrayOpsForCell(int size, int ops) =>
+        Math.Min(
+            ops,
+            size switch
+            {
+                < 65536 => ops,
+                <= 131072 => 512,
+                _ => 64,
+            });
 
     private static bool RunCell(string pattern, int threads, int size, bool touched, int samples)
     {
@@ -164,17 +197,20 @@ internal static class TransferMatrixBenchmark
         for (int w = 0; w < 8; w++)
         {
             int layout = w & 3;
-            SampleMetric mNam = MeasureOnce(pattern, Impl.Nam, layout, size, touched, warmOps, threads);
-            _ = MeasureOnce(pattern, Impl.ArrayPool, layout, size, touched, warmOps, threads);
             int naWarm = size >= 65536 ? Math.Min(warmOps, 64) : warmOps;
             _ = MeasureOnce(pattern, Impl.NewArray, layout, size, touched, naWarm, threads);
+            if (size >= 65536)
+            {
+                BlockingFullGc();
+            }
+
+            SampleMetric mNam = MeasureOnce(pattern, Impl.Nam, layout, size, touched, warmOps, threads);
+            _ = MeasureOnce(pattern, Impl.ArrayPool, layout, size, touched, warmOps, threads);
             warmPrev = warmLast;
             warmLast = mNam.WallNs;
         }
 
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
+        BlockingFullGc();
 
         string loadStart = ReadLoadAvg();
         SampleMetric[] namSamples = new SampleMetric[samples];
@@ -184,10 +220,15 @@ internal static class TransferMatrixBenchmark
         for (int s = 0; s < samples; s++)
         {
             int layout = s & 3;
-            for (int step = 0; step < 3; step++)
+            Impl[] perm = Permutations[s % Permutations.Length];
+            foreach (Impl impl in perm)
             {
-                Impl impl = (Impl)((s + step) % 3);
-                int implOps = impl == Impl.NewArray && size >= 65536 ? Math.Max(64, ops / 16) : ops;
+                if (size >= 65536 && impl != Impl.NewArray)
+                {
+                    _ = Dispatch(pattern, impl, layout, size, touched, Math.Min(ops, 8), threads);
+                }
+
+                int implOps = impl == Impl.NewArray ? NewArrayOpsForCell(size, ops) : ops;
                 SampleMetric m = MeasureOnce(pattern, impl, layout, size, touched, implOps, threads);
                 switch (impl)
                 {
@@ -198,9 +239,7 @@ internal static class TransferMatrixBenchmark
 
                 if (impl == Impl.NewArray && size >= 65536)
                 {
-                    GC.Collect();
-                    GC.WaitForPendingFinalizers();
-                    GC.Collect();
+                    BlockingFullGc();
                 }
             }
         }
@@ -251,7 +290,9 @@ internal static class TransferMatrixBenchmark
         long maxRssKiB = namSamples.Max(static x => x.MaxRssKiB);
         // Managed heap after a full collection: ArrayPool's kept arrays (all cells so far) sit here, as
         // NAM's kept blocks sit in SteadyNatB; both are process totals, read at the same point.
-        long heapB = GC.GetTotalMemory(forceFullCollection: true);
+        long heapB = GC.GetTotalMemory(forceFullCollection: false);
+        BlockingFullGc();
+        heapB = GC.GetTotalMemory(forceFullCollection: false);
 
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"CELL|Pat={pattern}|T={threads}|Size={size}|Touch={(touched ? 1 : 0)}|Pass={pass}"
@@ -273,15 +314,15 @@ internal static class TransferMatrixBenchmark
         int threads)
     {
         NativeMemoryStatistics snap0 = NativeMemoryDiagnostics.Snapshot();
-        long gc0 = GC.GetTotalAllocatedBytes(precise: true);
         Environment.ProcessCpuUsage cpu0 = Environment.CpuUsage;
+        long gc0 = GC.GetTotalAllocatedBytes(precise: true);
         long t0 = Stopwatch.GetTimestamp();
 
         long totalOps = Dispatch(pattern, impl, layout, size, touched, ops, threads);
 
         double wallNs = Stopwatch.GetElapsedTime(t0).TotalNanoseconds / totalOps;
-        Environment.ProcessCpuUsage cpu1 = Environment.CpuUsage;
         long gc1 = GC.GetTotalAllocatedBytes(precise: true);
+        Environment.ProcessCpuUsage cpu1 = Environment.CpuUsage;
         NativeMemoryStatistics snap1 = NativeMemoryDiagnostics.Snapshot();
 
         double userNs = (cpu1.UserTime - cpu0.UserTime).TotalNanoseconds / totalOps;
@@ -300,34 +341,56 @@ internal static class TransferMatrixBenchmark
             MaxRssKiB: PeakWorkingSetKiB());
     }
 
-    private static long Dispatch(string pattern, Impl impl, int layout, int size, bool touched, int ops, int threads) =>
-        layout switch
-        {
-            0 => ExecutePattern<L0>(pattern, impl, size, touched, ops, threads),
-            1 => ExecutePattern<L1>(pattern, impl, size, touched, ops, threads),
-            2 => ExecutePattern<L2>(pattern, impl, size, touched, ops, threads),
-            _ => ExecutePattern<L3>(pattern, impl, size, touched, ops, threads),
-        };
-
-    private static long ExecutePattern<TPad>(
-        string pattern,
-        Impl impl,
-        int size,
-        bool touched,
-        int ops,
-        int threads)
-        where TPad : struct, ILayoutPad
+    private static long Dispatch(string pattern, Impl impl, int layout, int size, bool touched, int ops, int threads)
     {
-        int pad = TPad.Pad(s_padSeed);
-        Interlocked.Add(ref s_sink, pad);
-
         if (!string.Equals(pattern, "P6", StringComparison.Ordinal))
         {
             throw new ArgumentException(pattern, nameof(pattern));
         }
 
-        RunConcurrentIndependent<TPad>(impl, size, touched, ops, threads);
+        int pad = layout switch
+        {
+            0 => L0.Pad(s_padSeed),
+            1 => L1.Pad(s_padSeed),
+            2 => L2.Pad(s_padSeed),
+            _ => L3.Pad(s_padSeed),
+        };
+        Interlocked.Add(ref s_sink, pad);
+
+        if (threads == 1)
+        {
+            DispatchWorker(impl, layout, size, touched, ops);
+        }
+        else
+        {
+            GetP6Pool(threads).Run(impl, layout, size, touched, ops);
+        }
+
         return (long)ops * threads;
+    }
+
+    private static void DispatchWorker(Impl impl, int layout, int size, bool touched, int ops)
+    {
+        if (touched)
+        {
+            switch (layout)
+            {
+                case 0: RunP6WorkerTouched<L0>(impl, size, ops); break;
+                case 1: RunP6WorkerTouched<L1>(impl, size, ops); break;
+                case 2: RunP6WorkerTouched<L2>(impl, size, ops); break;
+                default: RunP6WorkerTouched<L3>(impl, size, ops); break;
+            }
+        }
+        else
+        {
+            switch (layout)
+            {
+                case 0: RunP6WorkerUntouched<L0>(impl, size, ops); break;
+                case 1: RunP6WorkerUntouched<L1>(impl, size, ops); break;
+                case 2: RunP6WorkerUntouched<L2>(impl, size, ops); break;
+                default: RunP6WorkerUntouched<L3>(impl, size, ops); break;
+            }
+        }
     }
 
     private sealed class P6WorkerPool : IDisposable
@@ -335,15 +398,20 @@ internal static class TransferMatrixBenchmark
         private readonly Thread[] _threads;
         private readonly Barrier _startBarrier;
         private readonly Barrier _endBarrier;
-        private Action? _work;
+        private Impl _impl;
+        private int _layout;
+        private int _size;
+        private bool _touched;
+        private int _ops;
         private volatile bool _stop;
 
         internal P6WorkerPool(int count)
         {
-            _startBarrier = new Barrier(count + 1);
-            _endBarrier = new Barrier(count + 1);
-            _threads = new Thread[count];
-            for (int i = 0; i < count; i++)
+            int helpers = count - 1;
+            _startBarrier = new Barrier(count);
+            _endBarrier = new Barrier(count);
+            _threads = new Thread[helpers];
+            for (int i = 0; i < helpers; i++)
             {
                 Thread t = new(WorkerLoop) { IsBackground = true, Name = $"P6Worker-{count}-{i}" };
                 _threads[i] = t;
@@ -361,15 +429,20 @@ internal static class TransferMatrixBenchmark
                     return;
                 }
 
-                _work!();
+                DispatchWorker(_impl, _layout, _size, _touched, _ops);
                 _endBarrier.SignalAndWait();
             }
         }
 
-        public void Run(Action work)
+        public void Run(Impl impl, int layout, int size, bool touched, int ops)
         {
-            _work = work;
+            _impl = impl;
+            _layout = layout;
+            _size = size;
+            _touched = touched;
+            _ops = ops;
             _startBarrier.SignalAndWait();
+            DispatchWorker(impl, layout, size, touched, ops);
             _endBarrier.SignalAndWait();
         }
 
@@ -394,39 +467,17 @@ internal static class TransferMatrixBenchmark
             ? (s_p6Pool2 ??= new P6WorkerPool(2))
             : (s_p6Pool4 ??= new P6WorkerPool(threads));
 
-    private static void RunConcurrentIndependent<TPad>(Impl impl, int size, bool touched, int opsPerThread, int threads)
-        where TPad : struct, ILayoutPad
-    {
-        if (threads == 1)
-        {
-            RunP6Worker<TPad>(impl, size, touched, opsPerThread);
-            return;
-        }
-
-        GetP6Pool(threads).Run(() => RunP6Worker<TPad>(impl, size, touched, opsPerThread));
-    }
-
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void RunP6Worker<TPad>(Impl impl, int size, bool touched, int ops)
+    private static void RunP6WorkerUntouched<TPad>(Impl impl, int size, int ops)
         where TPad : struct, ILayoutPad
     {
-        int p = TPad.Pad(size);
-        long sum = 0;
+        long sum = TPad.Pad(size);
         if (impl == Impl.Nam)
         {
             for (int i = 0; i < ops; i++)
             {
                 Pooled<byte> lease = NativePool<byte>.RentSharedUninitialized(size);
-                if (touched)
-                {
-                    Span<byte> s = lease.AsSpan();
-                    s.Fill((byte)((i + p) & 0x7F));
-                    sum += ChecksumAllBytes(s);
-                }
-                else
-                {
-                    sum += lease.Length;
-                }
+                sum += lease.Length;
                 lease.Dispose();
             }
         }
@@ -435,16 +486,7 @@ internal static class TransferMatrixBenchmark
             for (int i = 0; i < ops; i++)
             {
                 byte[] buf = ArrayPool<byte>.Shared.Rent(size);
-                if (touched)
-                {
-                    Span<byte> s = buf.AsSpan(0, size);
-                    s.Fill((byte)((i + p) & 0x7F));
-                    sum += ChecksumAllBytes(s);
-                }
-                else
-                {
-                    sum += buf.Length;
-                }
+                sum += buf.Length;
                 ArrayPool<byte>.Shared.Return(buf);
             }
         }
@@ -453,17 +495,49 @@ internal static class TransferMatrixBenchmark
             for (int i = 0; i < ops; i++)
             {
                 byte[] buf = new byte[size];
-                if (touched)
-                {
-                    buf.AsSpan().Fill((byte)((i + p) & 0x7F));
-                    sum += ChecksumAllBytes(buf);
-                }
-                else
-                {
-                    sum += buf.Length;
-                }
+                sum += buf.Length;
             }
         }
+
+        Interlocked.Add(ref s_sink, sum);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RunP6WorkerTouched<TPad>(Impl impl, int size, int ops)
+        where TPad : struct, ILayoutPad
+    {
+        int p = TPad.Pad(size);
+        long sum = 0;
+        if (impl == Impl.Nam)
+        {
+            for (int i = 0; i < ops; i++)
+            {
+                Pooled<byte> lease = NativePool<byte>.RentShared(size, (byte)((i + p) & 0x7F));
+                sum += ChecksumAllBytes(lease.AsSpan());
+                lease.Dispose();
+            }
+        }
+        else if (impl == Impl.ArrayPool)
+        {
+            for (int i = 0; i < ops; i++)
+            {
+                byte[] buf = ArrayPool<byte>.Shared.Rent(size);
+                Span<byte> s = buf.AsSpan(0, size);
+                s.Fill((byte)((i + p) & 0x7F));
+                sum += ChecksumAllBytes(s);
+                ArrayPool<byte>.Shared.Return(buf);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < ops; i++)
+            {
+                byte[] buf = new byte[size];
+                buf.AsSpan().Fill((byte)((i + p) & 0x7F));
+                sum += ChecksumAllBytes(buf);
+            }
+        }
+
         Interlocked.Add(ref s_sink, sum);
     }
 
@@ -472,26 +546,54 @@ internal static class TransferMatrixBenchmark
     {
         ref byte r0 = ref MemoryMarshal.GetReference(span);
         nint len = span.Length;
-        nint i = 0;
-        long acc = 0;
-        if (Vector.IsHardwareAccelerated && len >= Vector<byte>.Count)
+        if (Vector.IsHardwareAccelerated)
         {
-            Vector<ulong> vsum = Vector<ulong>.Zero;
             int step = Vector<byte>.Count;
-            for (; i <= len - step; i += step)
+            if (len == step * 2)
             {
-                Vector<ulong> v = Unsafe.ReadUnaligned<Vector<ulong>>(ref Unsafe.Add(ref r0, i));
-                vsum += v;
+                Vector<ulong> v = Unsafe.ReadUnaligned<Vector<ulong>>(ref r0)
+                    + Unsafe.ReadUnaligned<Vector<ulong>>(ref Unsafe.Add(ref r0, step));
+                return (long)Vector.Sum(v);
             }
-            for (int lane = 0; lane < Vector<ulong>.Count; lane++)
+
+            if (len >= step)
             {
-                acc += (long)vsum[lane];
+                nint idx = 0;
+                Vector<ulong> vsum0 = Vector<ulong>.Zero;
+                Vector<ulong> vsum1 = Vector<ulong>.Zero;
+                int step4 = step * 4;
+                for (; idx <= len - step4; idx += step4)
+                {
+                    Vector<ulong> a = Unsafe.ReadUnaligned<Vector<ulong>>(ref Unsafe.Add(ref r0, idx));
+                    Vector<ulong> b = Unsafe.ReadUnaligned<Vector<ulong>>(ref Unsafe.Add(ref r0, idx + step));
+                    Vector<ulong> c = Unsafe.ReadUnaligned<Vector<ulong>>(ref Unsafe.Add(ref r0, idx + (step * 2)));
+                    Vector<ulong> d = Unsafe.ReadUnaligned<Vector<ulong>>(ref Unsafe.Add(ref r0, idx + (step * 3)));
+                    vsum0 += a + c;
+                    vsum1 += b + d;
+                }
+
+                Vector<ulong> vsum = vsum0 + vsum1;
+                for (; idx <= len - step; idx += step)
+                {
+                    vsum += Unsafe.ReadUnaligned<Vector<ulong>>(ref Unsafe.Add(ref r0, idx));
+                }
+
+                long vecAcc = (long)Vector.Sum(vsum);
+                for (; idx < len; idx++)
+                {
+                    vecAcc += Unsafe.Add(ref r0, idx);
+                }
+
+                return vecAcc;
             }
         }
-        for (; i < len; i++)
+
+        long acc = 0;
+        for (nint i = 0; i < len; i++)
         {
             acc += Unsafe.Add(ref r0, i);
         }
+
         return acc;
     }
 

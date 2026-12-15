@@ -1,6 +1,19 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Supprocom.NativeAllocationManagement;
+
+internal static class NativeSharedPoolTls
+{
+    [ThreadStatic] internal static NativePool<byte>? Byte;
+    [ThreadStatic] internal static NativePool<int>? Int32;
+    [ThreadStatic] internal static NativePool<uint>? UInt32;
+    [ThreadStatic] internal static NativePool<long>? Int64;
+    [ThreadStatic] internal static NativePool<ulong>? UInt64;
+    [ThreadStatic] internal static NativePool<float>? Single;
+    [ThreadStatic] internal static NativePool<double>? Double;
+    [ThreadStatic] internal static NativePool<char>? Char;
+}
 
 /// <summary>Owns reusable native slabs for one unmanaged element type.</summary>
 /// <typeparam name="T">The unmanaged value type in each slab.</typeparam>
@@ -11,10 +24,25 @@ namespace Supprocom.NativeAllocationManagement;
 public sealed partial class NativePool<T> : IDisposable
     where T : unmanaged
 {
-    // Its own thread-static: CoreCLR 10 expands it inline when NativePool<T> has no .cctor.
+    // CoreCLR 10 avoids generic dictionary TLS lookup when [ThreadStatic] sits on a
+    // non-generic type with no .cctor (NativeSharedPoolTls above); t_shared handles other value types.
     // Non-null means active: Dispose and Retire clear it (ForgetShared).
     [ThreadStatic]
     private static NativePool<T>? t_shared;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ref NativePool<T>? SharedSlot()
+    {
+        if (typeof(T) == typeof(byte)) return ref Unsafe.As<NativePool<byte>?, NativePool<T>?>(ref NativeSharedPoolTls.Byte);
+        if (typeof(T) == typeof(int)) return ref Unsafe.As<NativePool<int>?, NativePool<T>?>(ref NativeSharedPoolTls.Int32);
+        if (typeof(T) == typeof(uint)) return ref Unsafe.As<NativePool<uint>?, NativePool<T>?>(ref NativeSharedPoolTls.UInt32);
+        if (typeof(T) == typeof(long)) return ref Unsafe.As<NativePool<long>?, NativePool<T>?>(ref NativeSharedPoolTls.Int64);
+        if (typeof(T) == typeof(ulong)) return ref Unsafe.As<NativePool<ulong>?, NativePool<T>?>(ref NativeSharedPoolTls.UInt64);
+        if (typeof(T) == typeof(float)) return ref Unsafe.As<NativePool<float>?, NativePool<T>?>(ref NativeSharedPoolTls.Single);
+        if (typeof(T) == typeof(double)) return ref Unsafe.As<NativePool<double>?, NativePool<T>?>(ref NativeSharedPoolTls.Double);
+        if (typeof(T) == typeof(char)) return ref Unsafe.As<NativePool<char>?, NativePool<T>?>(ref NativeSharedPoolTls.Char);
+        return ref t_shared;
+    }
 
     /// <summary>Gets this thread's shared pool, created on first use.</summary>
     /// <remarks>
@@ -25,10 +53,11 @@ public sealed partial class NativePool<T> : IDisposable
     /// native memory when the thread ends.
     /// </remarks>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "Like ArrayPool<T>.Shared, the per-thread instance is selected by the element type.")]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000", Justification = "The per-thread shared pool is registered with NativeThreadState and released when the thread ends.")]
     public static NativePool<T> Shared
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => t_shared ?? CreateShared();
+        get => SharedSlot() ?? InitShared();
     }
 
     /// <summary>[wording: RentShared]</summary>
@@ -36,23 +65,27 @@ public sealed partial class NativePool<T> : IDisposable
     /// <param name="value">[wording: value]</param>
     /// <returns>[wording: rented lease]</returns>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "Like ArrayPool<T>.Shared, the per-thread instance is selected by the element type.")]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000", Justification = "The per-thread shared pool is registered with NativeThreadState and released when the thread ends.")]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Pooled<T> RentShared(int length, T value) =>
-        Shared.RentTrusted(length, value);
+        (SharedSlot() ?? InitShared()).RentTrusted(length, value);
 
     /// <summary>[wording: RentSharedUninitialized]</summary>
     /// <param name="length">[wording: length]</param>
     /// <returns>[wording: rented lease]</returns>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "Like ArrayPool<T>.Shared, the per-thread instance is selected by the element type.")]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000", Justification = "The per-thread shared pool is registered with NativeThreadState and released when the thread ends.")]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Pooled<T> RentSharedUninitialized(int length) =>
-        Shared.RentUninitializedTrusted(length);
+        (SharedSlot() ?? InitShared()).RentUninitializedTrusted(length);
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000", Justification = "The per-thread shared pool is registered with NativeThreadState and stored in thread-local storage.")]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativePool<T> CreateShared()
+    private static NativePool<T> InitShared()
     {
         NativePool<T> pool = new() { _isShared = true };
         RegisterShared(pool);
+        SharedSlot() = pool;
         return t_shared = pool;
     }
 
@@ -65,7 +98,7 @@ public sealed partial class NativePool<T> : IDisposable
 
     internal NativeOwnerLifecycle CurrentLifecycle => _lifecycle;
 
-    internal int CurrentAllocationRecordCountForTest => _liveLeaseCount;
+    internal int CurrentAllocationRecordCountForTest => CountLiveLeases();
 
     internal long[] CurrentSegmentOrdinalsForTest => GetSegmentOrdinals();
 

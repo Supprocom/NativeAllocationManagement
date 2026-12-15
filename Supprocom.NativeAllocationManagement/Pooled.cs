@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Supprocom.NativeAllocationManagement;
 
@@ -62,7 +63,7 @@ public readonly ref struct Pooled<T>
     {
         NativePool<T> kernel = GetKernel(nameof(AsSpan));
         kernel.ValidateLease(_pointer, _gen, nameof(AsSpan));
-        return new Span<T>((void*)_pointer, _length);
+        return MemoryMarshal.CreateSpan(ref Unsafe.AsRef<T>((void*)_pointer), _length);
     }
 
     /// <summary>Clears the logical range after validating this lease.</summary>

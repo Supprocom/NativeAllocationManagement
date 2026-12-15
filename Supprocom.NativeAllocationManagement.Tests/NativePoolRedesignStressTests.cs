@@ -5,9 +5,18 @@ using Microsoft.CodeAnalysis;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
-[Collection(EndedThreadGroup.Name)]
+[Collection(ProcessCounterGroup.Name)]
 public sealed class NativePoolRedesignStressTests
 {
+    private static void SettleProcessCounters()
+    {
+        NativeEndedThreads.ReleaseEndedForTest();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        NativeEndedThreads.ReleaseEndedForTest();
+    }
     private static readonly int Scale =
         int.TryParse(Environment.GetEnvironmentVariable("NAM_POOL_STRESS"), System.Globalization.CultureInfo.InvariantCulture, out int value) && value > 0
             ? value
@@ -108,9 +117,7 @@ public sealed class NativePoolRedesignStressTests
     [InlineData(505)]
     public void ModelBasedRandomPoolOperationsMatchReferenceModel(int seed)
     {
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
+        SettleProcessCounters();
         long baseline = NativeMemoryDiagnostics.Snapshot().OutstandingNativeBytes;
         using NativePool<byte> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         Assert.Equal(24, Unsafe.SizeOf<Pooled<byte>>());
@@ -392,6 +399,80 @@ public sealed class NativePoolRedesignStressTests
         }
 
         NativePool<int>.Shared.Dispose();
+    }
+
+    [Fact]
+    public void DeepStandaloneMultiClassOutOfOrderMoveProcessAndTrimPreserveInvariants()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        long baseline = NativeMemoryDiagnostics.Snapshot().OutstandingNativeBytes;
+        using NativePool<byte> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+
+        // Exercise deep (> 16 KiB) standalone allocations across 3 size classes (32 KiB, 64 KiB, 128 KiB),
+        // out-of-order returns (breaking MRU cache to exercise _standaloneBuckets), Move, Borrow, Process,
+        // 0-length interleaving, and TrimRetainedMemoryByBytes.
+        Pooled<byte> a0 = pool.Rent(32_768, (byte)0x11);
+        Pooled<byte> a1 = pool.RentUninitialized(32_768);
+        Pooled<byte> b0 = pool.Rent(65_536, (byte)0x22);
+        Pooled<byte> b1 = pool.Rent(65_536, static w => w.Fill(0x33));
+        Pooled<byte> c0 = pool.Rent(131_072, (byte)0x44);
+        Pooled<byte> z0 = pool.RentUninitialized(0);
+        a1.AsSpan().Fill(0x12);
+
+        Assert.Equal(0, z0.Length);
+        Assert.Equal(0, z0.Capacity);
+        Assert.True(a0.Capacity >= 32_768);
+        Assert.True(b0.Capacity >= 65_536);
+        Assert.True(c0.Capacity >= 131_072);
+
+        // Move b1 and verify old alias becomes stale immediately via _standaloneBuckets lookup.
+        Pooled<byte> b1Stale = b1;
+        Pooled<byte> b1Moved = Pooled<byte>.Move(ref b1);
+        AssertReturned(b1Stale);
+        Assert.Equal(0x33, b1Moved.Read(static v => v[65_535]));
+
+        // Nested Process on > 16 KiB while 6 standalone leases remain active.
+        int procByte = pool.Process(65_536, (byte)0x55, 10, static (span, idx) => span[idx]);
+        Assert.Equal(0x55, procByte);
+
+        // Return in scrambled non-MRU order so both _lastStandaloneIndex and _standaloneBuckets are exercised.
+        Pooled<byte> a0Stale = a0;
+        b0.Dispose();
+        z0.Dispose();
+        a0.Dispose();
+        c0.Dispose();
+        a1.Dispose();
+        b1Moved.Dispose();
+        AssertReturned(a0Stale);
+
+        long allocsBeforeReuse = NativeMemoryDiagnostics.Snapshot().AllocationCount;
+        for (int round = 0; round < 32; round++)
+        {
+            using Pooled<byte> r32 = pool.RentUninitialized(32_768);
+            using Pooled<byte> r64 = pool.Rent(65_536, (byte)(round & 0x7F));
+            using Pooled<byte> r128 = pool.RentUninitialized(131_072);
+            using Pooled<byte> rz = pool.RentUninitialized(0);
+            r32.AsSpan()[32_767] = 0x7A;
+            r128.AsSpan()[131_071] = 0x7B;
+            Assert.Equal((byte)(round & 0x7F), r64.AsSpan()[65_535]);
+            Assert.Equal(0, rz.AsSpan().Length);
+        }
+
+        Assert.Equal(allocsBeforeReuse, NativeMemoryDiagnostics.Snapshot().AllocationCount);
+
+        nuint trimmed = pool.TrimRetainedMemoryByBytes(131_072);
+        Assert.True(trimmed >= 131_072);
+
+        // Re-renting after TrimRetainedMemory rebuilds standalone indices cleanly.
+        using (Pooled<byte> afterTrim = pool.Rent(65_536, (byte)0x66))
+        {
+            Assert.Equal(0x66, afterTrim.AsSpan()[0]);
+        }
+
+        pool.Dispose();
+        Assert.Equal(baseline, NativeMemoryDiagnostics.Snapshot().OutstandingNativeBytes);
     }
 
     [Theory]
