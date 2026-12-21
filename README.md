@@ -163,6 +163,12 @@ the [common fixes][analyzer-usability]; they never switch the checks off.
 
 Build with .NET SDK 10.0.403 and C# 13. `global.json` pins that SDK with roll-forward disabled.
 
+## Commercial license
+
+You can already use and fork everything for free under the AGPL-3.0.
+The Supprocom Commercial License: use every Supprocom .NET library in closed-source products, while your subscription is ongoing.
+Tiers, prices and checkout: https://supprocom.mkn8rn.com/
+
 ## License
 
 GNU Affero General Public License, version 3 only. See [LICENSE][license] for the
