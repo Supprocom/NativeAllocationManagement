@@ -43,6 +43,18 @@ internal static unsafe class SharedRingBenchmark
         }
     }
 
+    // After a failed run the child can still be attached; its ring stays rather than hide the failure.
+    private static void DeleteRingIfFree(string name)
+    {
+        try
+        {
+            _ = NativeSharedRing.Delete(name);
+        }
+        catch (IOException)
+        {
+        }
+    }
+
     // Lightweight two-process test helper used by NativeSharedRingTests for cross-process & crash-detection tests.
     internal static int RunTestPeer(string[] args)
     {
@@ -486,8 +498,8 @@ internal static unsafe class SharedRingBenchmark
                 }
                 finally
                 {
-                    _ = NativeSharedRing.Delete(ringP2C);
-                    _ = NativeSharedRing.Delete(ringC2P);
+                    DeleteRingIfFree(ringP2C);
+                    DeleteRingIfFree(ringC2P);
                 }
             }
 

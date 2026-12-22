@@ -1,11 +1,7 @@
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Globalization;
 using System.IO.MemoryMappedFiles;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 
 namespace Supprocom.NativeAllocationManagement;
 
@@ -18,6 +14,16 @@ public sealed unsafe class NativeSharedRing : IDisposable
     private const long MinCapacityBytes = 4_096;
     private const long MaxCapacityBytes = 1L << 30;
     private const int WrapSkipPayloadLength = -1;
+    private const int ClaimAttempts = 16;
+    private const string ProducerClaimSuffix = ".producer";
+    private const string ConsumerClaimSuffix = ".consumer";
+    private const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+    // IOException.HResult of an open that another holder's FileShare.None refuses: the Win32 sharing
+    // violation, or the raw EWOULDBLOCK of the Unix lock (Linux, then the BSD family).
+    private const int SharingViolationWindows = unchecked((int)0x8007_0020);
+    private const int WouldBlockLinux = 11;
+    private const int WouldBlockBsd = 35;
 
     private const int StateIdle = 0;
     private const int StateActive = 1;
@@ -26,43 +32,28 @@ public sealed unsafe class NativeSharedRing : IDisposable
     [StructLayout(LayoutKind.Explicit, Size = HeaderBytes)]
     private struct SharedHeader
     {
-        // Cache line 0: immutable protocol identity + reset epoch.
+        // Cache line 0: immutable protocol identity.
         [FieldOffset(0)]
         public ulong Magic;
 
         [FieldOffset(8)]
         public uint Version;
 
-        [FieldOffset(12)]
-        public uint Epoch;
-
         [FieldOffset(16)]
         public ulong CapacityBytes;
 
-        // Cache line 1: producer-owned cursor & liveness.
+        // Cache line 1: producer-owned cursor and state.
         [FieldOffset(64)]
         public ulong WritePos;
 
         [FieldOffset(72)]
-        public long ProducerHeartbeatMs;
-
-        [FieldOffset(80)]
-        public int ProducerPid;
-
-        [FieldOffset(84)]
         public int ProducerState;
 
-        // Cache line 2: consumer-owned cursor & liveness.
+        // Cache line 2: consumer-owned cursor and state.
         [FieldOffset(128)]
         public ulong ReadPos;
 
         [FieldOffset(136)]
-        public long ConsumerHeartbeatMs;
-
-        [FieldOffset(144)]
-        public int ConsumerPid;
-
-        [FieldOffset(148)]
         public int ConsumerState;
     }
 
@@ -78,52 +69,46 @@ public sealed unsafe class NativeSharedRing : IDisposable
     private readonly ulong _mask;
     private readonly int _maxMessageBytes;
     private readonly bool _isProducer;
-    private readonly int _selfPid;
+    private readonly string _path;
 
-    // Linux / portable MemoryMappedFile backing (built on Item 1's NativeSegment.Borrow).
-    private readonly MemoryMappedFile? _mmf;
-    private readonly MemoryMappedViewAccessor? _accessor;
-    private readonly NativeSegment? _segment;
-
-    // Windows current-user DACL named mapping handles when running on Windows.
-    private IntPtr _winMapHandle;
-    private void* _winViewPtr;
+    // The endpoint's claim: a file held with FileShare.None until Dispose. The OS lets go of it when
+    // the process ends, so a claim that cannot be taken is a live endpoint.
+    private readonly FileStream _claim;
+    private readonly MemoryMappedFile _mmf;
+    private readonly MemoryMappedViewAccessor _accessor;
+    private readonly NativeSegment _segment;
 
     private SharedHeader* _header;
     private byte* _data;
-    private uint _observedEpoch;
     private ulong _pendingReadNext;
     private bool _hasPendingRead;
-    private uint _heartbeatCounter;
     private int _disposed;
 
     private NativeSharedRing(
         string name,
+        string path,
         ulong capacity,
         bool isProducer,
-        MemoryMappedFile? mmf,
-        MemoryMappedViewAccessor? accessor,
-        NativeSegment? segment,
-        IntPtr winMapHandle,
-        void* winViewPtr,
-        byte* basePtr)
+        FileStream claim,
+        MemoryMappedFile mmf,
+        MemoryMappedViewAccessor accessor,
+        NativeSegment segment)
     {
         _name = name;
+        _path = path;
         _capacity = capacity;
         _mask = capacity - 1UL;
         // A frame (8-byte header included) of at most half the ring fits an empty ring at every cursor
         // offset; a longer one can need the skipped tail plus itself to exceed the capacity.
         _maxMessageBytes = (int)(capacity >> 1) - sizeof(FrameHeader);
         _isProducer = isProducer;
-        _selfPid = Environment.ProcessId;
+        _claim = claim;
         _mmf = mmf;
         _accessor = accessor;
         _segment = segment;
-        _winMapHandle = winMapHandle;
-        _winViewPtr = winViewPtr;
+        byte* basePtr = (byte*)segment.Pointer;
         _header = (SharedHeader*)basePtr;
         _data = basePtr + HeaderBytes;
-        _observedEpoch = Volatile.Read(ref _header->Epoch);
     }
 
     /// <summary>[wording: Name]</summary>
@@ -169,42 +154,30 @@ public sealed unsafe class NativeSharedRing : IDisposable
 
         ulong pow2Cap = BitOperations.RoundUpToPowerOf2((ulong)Math.Max(capacityBytes, MinCapacityBytes));
         long totalBytes = checked(HeaderBytes + (long)pow2Cap);
-        if (OperatingSystem.IsWindows())
-        {
-            return CreateWindows(name, pow2Cap, totalBytes);
-        }
-
-        return CreateUnix(name, pow2Cap, totalBytes);
+        return CreateEndpoint(name, pow2Cap, totalBytes);
     }
 
     /// <summary>[wording: Open]</summary>
     public static NativeSharedRing Open(string name)
     {
         ValidateRingName(name);
-        if (OperatingSystem.IsWindows())
-        {
-            return OpenWindows(name);
-        }
-
-        return OpenUnix(name);
+        return OpenEndpoint(name);
     }
 
-    /// <summary>[wording: Delete]</summary>
+    /// <summary>[wording: Delete. Removes the ring's data file and returns false when there is none. Throws IOException while an endpoint is attached. The two empty claim files stay: removing them would let a process lock a file that no longer has its name.]</summary>
     public static bool Delete(string name)
     {
         ValidateRingName(name);
-        if (OperatingSystem.IsWindows())
-        {
-            return false;
-        }
-
-        string path = GetUnixShmPath(name);
+        string path = GetRingPath(name);
         if (!File.Exists(path))
         {
             return false;
         }
 
-        VerifyUnixFileOwnershipAndPermissions(path);
+        const string InUse = "Cannot delete a NativeSharedRing that is in use.";
+        using FileStream producer = Claim(path + ProducerClaimSuffix, InUse);
+        using FileStream consumer = Claim(path + ConsumerClaimSuffix, InUse);
+        VerifyOwnerOnly(path);
         File.Delete(path);
         return true;
     }
@@ -264,28 +237,23 @@ public sealed unsafe class NativeSharedRing : IDisposable
         msgHdr->PayloadLength = message.Length;
         msgHdr->FrameTag = ComputeTag(message.Length);
 
-        if ((++_heartbeatCounter & 255u) == 0)
-        {
-            Volatile.Write(ref h->ProducerHeartbeatMs, Environment.TickCount64);
-        }
-
         Volatile.Write(ref h->WritePos, writePos + frameBytes);
         return true;
     }
 
     /// <summary>[wording: Write]</summary>
-    public void Write(scoped ReadOnlySpan<byte> message)
+    public void Write(scoped ReadOnlySpan<byte> message, CancellationToken cancellationToken = default)
     {
         if (TryWrite(message))
         {
             return;
         }
 
-        WriteSpinWait(message);
+        WriteSpinWait(message, cancellationToken);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void WriteSpinWait(scoped ReadOnlySpan<byte> message)
+    private void WriteSpinWait(scoped ReadOnlySpan<byte> message, CancellationToken cancellationToken)
     {
         SpinWait spinner = default;
         int checks = 0;
@@ -296,13 +264,10 @@ public sealed unsafe class NativeSharedRing : IDisposable
                 return;
             }
 
-            if ((++checks & 1023) == 0)
+            cancellationToken.ThrowIfCancellationRequested();
+            if ((++checks & 1023) == 0 && IsPeerCrashed())
             {
-                Volatile.Write(ref _header->ProducerHeartbeatMs, Environment.TickCount64);
-                if (IsPeerCrashed(TimeSpan.Zero))
-                {
-                    throw new IOException("Cannot write to a full NativeSharedRing because the consumer process terminated.");
-                }
+                throw new IOException("Cannot write to a full NativeSharedRing because the consumer process terminated.");
             }
 
             if (checks <= 512)
@@ -327,12 +292,7 @@ public sealed unsafe class NativeSharedRing : IDisposable
         }
 
         SharedHeader* h = _header;
-        uint epoch = ValidateHeaderCore(h);
-        if (epoch != _observedEpoch)
-        {
-            _hasPendingRead = false;
-            _observedEpoch = epoch;
-        }
+        ValidateHeaderCore(h);
 
         ulong writePos = Volatile.Read(ref h->WritePos);
         ulong readPos = Volatile.Read(ref h->ReadPos);
@@ -348,11 +308,6 @@ public sealed unsafe class NativeSharedRing : IDisposable
             readPos = _pendingReadNext;
             Volatile.Write(ref h->ReadPos, readPos);
             _hasPendingRead = false;
-        }
-
-        if ((++_heartbeatCounter & 255u) == 0)
-        {
-            Volatile.Write(ref h->ConsumerHeartbeatMs, Environment.TickCount64);
         }
 
         if (readPos == writePos)
@@ -422,114 +377,55 @@ public sealed unsafe class NativeSharedRing : IDisposable
         return true;
     }
 
-    /// <summary>[wording: Heartbeat]</summary>
-    public void Heartbeat()
-    {
-        ThrowIfDisposed();
-        ValidateHeaderCore(_header);
-        long now = Environment.TickCount64;
-        if (_isProducer)
-        {
-            Volatile.Write(ref _header->ProducerHeartbeatMs, now);
-        }
-        else
-        {
-            Volatile.Write(ref _header->ConsumerHeartbeatMs, now);
-        }
-    }
-
     /// <summary>[wording: IsPeerCrashed]</summary>
-    public bool IsPeerCrashed(TimeSpan heartbeatTimeout)
+    public bool IsPeerCrashed()
     {
         ThrowIfDisposed();
-        ArgumentOutOfRangeException.ThrowIfLessThan(heartbeatTimeout, TimeSpan.Zero);
         SharedHeader* h = _header;
         ValidateHeaderCore(h);
-
-        int peerState = _isProducer
-            ? Volatile.Read(ref h->ConsumerState)
-            : Volatile.Read(ref h->ProducerState);
-        if (peerState != StateActive)
+        if (!IsPeerActive(h))
         {
             return false;
         }
 
-        int peerPid = _isProducer
-            ? Volatile.Read(ref h->ConsumerPid)
-            : Volatile.Read(ref h->ProducerPid);
-        if (peerPid == 0)
-        {
-            // An endpoint writes its PID before it turns active and clears it after it leaves, so
-            // this is a peer seen halfway through either step, not a dead one.
-            return false;
-        }
-
-        if (!IsProcessAlive(peerPid))
-        {
-            return true;
-        }
-
-        if (heartbeatTimeout > TimeSpan.Zero)
-        {
-            long peerBeat = _isProducer
-                ? Volatile.Read(ref h->ConsumerHeartbeatMs)
-                : Volatile.Read(ref h->ProducerHeartbeatMs);
-            long elapsedMs = Environment.TickCount64 - peerBeat;
-            if (elapsedMs > (long)Math.Ceiling(heartbeatTimeout.TotalMilliseconds))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        using FileStream? peer = TryClaim(PeerClaimPath);
+        // Read again under the claim: a peer that left since the first read turned closed before it
+        // released, and none can attach while the claim is ours.
+        return peer is not null && IsPeerActive(h);
     }
 
     /// <summary>[wording: ResetAfterPeerCrash]</summary>
-    public void ResetAfterPeerCrash(TimeSpan heartbeatTimeout = default)
+    public void ResetAfterPeerCrash()
     {
         ThrowIfDisposed();
-        ArgumentOutOfRangeException.ThrowIfLessThan(heartbeatTimeout, TimeSpan.Zero);
         SharedHeader* h = _header;
         ValidateHeaderCore(h);
 
-        int peerState = _isProducer
-            ? Volatile.Read(ref h->ConsumerState)
-            : Volatile.Read(ref h->ProducerState);
-        if (peerState == StateActive && !IsPeerCrashed(heartbeatTimeout))
-        {
-            throw new InvalidOperationException("Cannot reset NativeSharedRing while a healthy peer process is still attached.");
-        }
+        using FileStream peer = TryClaim(PeerClaimPath)
+            ?? throw new InvalidOperationException("Cannot reset NativeSharedRing while a peer is attached.");
 
         _hasPendingRead = false;
         _pendingReadNext = 0;
 
         Volatile.Write(ref h->WritePos, 0UL);
         Volatile.Write(ref h->ReadPos, 0UL);
-        uint nextEpoch = unchecked(Volatile.Read(ref h->Epoch) + 1u);
-        if (nextEpoch == 0)
-        {
-            nextEpoch = 1u;
-        }
-
-        Volatile.Write(ref h->Epoch, nextEpoch);
-        _observedEpoch = nextEpoch;
-
-        long now = Environment.TickCount64;
         if (_isProducer)
         {
-            Volatile.Write(ref h->ConsumerPid, 0);
-            Volatile.Write(ref h->ConsumerHeartbeatMs, 0);
             Volatile.Write(ref h->ConsumerState, StateIdle);
-            Volatile.Write(ref h->ProducerHeartbeatMs, now);
         }
         else
         {
-            Volatile.Write(ref h->ProducerPid, 0);
-            Volatile.Write(ref h->ProducerHeartbeatMs, 0);
             Volatile.Write(ref h->ProducerState, StateIdle);
-            Volatile.Write(ref h->ConsumerHeartbeatMs, now);
         }
     }
+
+    // Drops the claim and nothing else: what the process's end does to the endpoint.
+    internal void ReleaseClaimForTest() => _claim.Dispose();
+
+    private string PeerClaimPath => _path + (_isProducer ? ConsumerClaimSuffix : ProducerClaimSuffix);
+
+    private bool IsPeerActive(SharedHeader* h) =>
+        (_isProducer ? Volatile.Read(ref h->ConsumerState) : Volatile.Read(ref h->ProducerState)) == StateActive;
 
     /// <summary>[wording: Dispose]</summary>
     public void Dispose()
@@ -539,61 +435,42 @@ public sealed unsafe class NativeSharedRing : IDisposable
             return;
         }
 
+        // The header is written under the claim only.
         SharedHeader* h = _header;
         if (h != null
+            && _claim.CanRead
             && Volatile.Read(ref h->Magic) == ExpectedMagic
             && Volatile.Read(ref h->Version) == ExpectedVersion
             && Volatile.Read(ref h->CapacityBytes) == _capacity)
         {
-            // A reset since the read restarted the cursors: the pending position belongs to the old stream.
-            if (!_isProducer && _hasPendingRead && Volatile.Read(ref h->Epoch) == _observedEpoch)
-            {
-                ulong wp = Volatile.Read(ref h->WritePos);
-                ulong rp = Volatile.Read(ref h->ReadPos);
-                if (_pendingReadNext >= rp && _pendingReadNext <= wp && (_pendingReadNext & 7UL) == 0)
-                {
-                    Volatile.Write(ref h->ReadPos, _pendingReadNext);
-                }
-            }
-
-            _hasPendingRead = false;
-
             if (_isProducer)
             {
-                if (Volatile.Read(ref h->ProducerPid) == _selfPid)
-                {
-                    Volatile.Write(ref h->ProducerState, StateClosed);
-                    Volatile.Write(ref h->ProducerPid, 0);
-                }
+                Volatile.Write(ref h->ProducerState, StateClosed);
             }
             else
             {
-                if (Volatile.Read(ref h->ConsumerPid) == _selfPid)
+                if (_hasPendingRead)
                 {
-                    Volatile.Write(ref h->ConsumerState, StateClosed);
-                    Volatile.Write(ref h->ConsumerPid, 0);
+                    ulong wp = Volatile.Read(ref h->WritePos);
+                    ulong rp = Volatile.Read(ref h->ReadPos);
+                    if (_pendingReadNext >= rp && _pendingReadNext <= wp && (_pendingReadNext & 7UL) == 0)
+                    {
+                        Volatile.Write(ref h->ReadPos, _pendingReadNext);
+                    }
                 }
+
+                Volatile.Write(ref h->ConsumerState, StateClosed);
             }
         }
 
+        _hasPendingRead = false;
         _header = null;
         _data = null;
 
-        _segment?.FreeNow();
-        _accessor?.Dispose();
-        _mmf?.Dispose();
-
-        if (_winViewPtr != null)
-        {
-            _ = UnmapViewOfFile(_winViewPtr);
-            _winViewPtr = null;
-        }
-
-        if (_winMapHandle != IntPtr.Zero)
-        {
-            _ = CloseHandle(_winMapHandle);
-            _winMapHandle = IntPtr.Zero;
-        }
+        _segment.FreeNow();
+        _accessor.Dispose();
+        _mmf.Dispose();
+        _claim.Dispose();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -601,7 +478,7 @@ public sealed unsafe class NativeSharedRing : IDisposable
         0x5A5A_3C3Cu ^ ((uint)payloadLength * 0x9E37_79B1u);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private uint ValidateHeaderCore(SharedHeader* h)
+    private void ValidateHeaderCore(SharedHeader* h)
     {
         if (Volatile.Read(ref h->Magic) != ExpectedMagic
             || Volatile.Read(ref h->Version) != ExpectedVersion
@@ -609,14 +486,6 @@ public sealed unsafe class NativeSharedRing : IDisposable
         {
             ThrowCorrupted("Shared ring header magic, protocol version, or capacity was corrupted.");
         }
-
-        uint epoch = Volatile.Read(ref h->Epoch);
-        if (epoch == 0)
-        {
-            ThrowCorrupted("Shared ring header epoch is zero.");
-        }
-
-        return epoch;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -664,34 +533,138 @@ public sealed unsafe class NativeSharedRing : IDisposable
         {
             throw new ArgumentException("Shared ring name cannot be '.' or '..'.", nameof(name));
         }
+
+        // Those are another ring's claim files.
+        if (name.EndsWith(ProducerClaimSuffix, StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(ConsumerClaimSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"Shared ring name cannot end in '{ProducerClaimSuffix}' or '{ConsumerClaimSuffix}'.",
+                nameof(name));
+        }
     }
 
-    [UnsupportedOSPlatform("windows")]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "FileStream ownership transfers to MemoryMappedFile with leaveOpen: false, and is disposed in catch on failure.")]
-    private static NativeSharedRing CreateUnix(string name, ulong capacity, long totalBytes)
+    private static string GetRingPath(string name)
     {
-        string path = GetUnixShmPath(name);
-        const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        string baseDir = Directory.Exists("/dev/shm") ? "/dev/shm" : Path.GetTempPath();
+        return Path.Combine(baseDir, $"nam.ring.{Environment.UserName}.{name}");
+    }
 
-        FileStream stream = new(
-            path,
-            new FileStreamOptions
+    // Opens or creates a file only the current user may use; Windows has no such mode to set or check.
+    private static FileStream OpenOwnerOnly(string path, FileShare share)
+    {
+        FileStreamOptions options = new()
+        {
+            Mode = FileMode.OpenOrCreate,
+            Access = FileAccess.ReadWrite,
+            Share = share,
+            BufferSize = 1,
+        };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = OwnerOnly;
+        }
+
+        FileStream stream = new(path, options);
+        try
+        {
+            VerifyOwnerOnly(path);
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private static void VerifyOwnerOnly(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        UnixFileMode mode = File.GetUnixFileMode(path);
+        if ((mode & ~OwnerOnly) != UnixFileMode.None)
+        {
+            throw new UnauthorizedAccessException(
+                $"Shared ring file '{path}' has unsafe permissions ({mode}); only current-user 0600 permissions are allowed.");
+        }
+    }
+
+    // The held claim, or null while someone else holds it. Any other failure propagates.
+    private static FileStream? TryClaim(string path)
+    {
+        try
+        {
+            return OpenOwnerOnly(path, FileShare.None);
+        }
+        catch (IOException exception) when (exception.HResult is SharingViolationWindows or WouldBlockLinux or WouldBlockBsd)
+        {
+            return null;
+        }
+    }
+
+    // A peer's probe holds a claim for an instant, so a held claim is tried a few times.
+    private static FileStream Claim(string path, string refusal)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            FileStream? claim = TryClaim(path);
+            if (claim is not null)
             {
-                Mode = FileMode.OpenOrCreate,
-                Access = FileAccess.ReadWrite,
-                Share = FileShare.ReadWrite | FileShare.Delete,
-                BufferSize = 1,
-                UnixCreateMode = OwnerOnly,
-            });
+                RequireExclusion(path, claim);
+                return claim;
+            }
 
+            if (attempt == ClaimAttempts)
+            {
+                throw new IOException(refusal);
+            }
+
+            if (!Thread.Yield())
+            {
+                Thread.Sleep(0);
+            }
+        }
+    }
+
+    // A claim that excludes nobody lets endpoints share a role and live peers read as crashed. The
+    // Unix lock belongs to an open file description, so where it works a second open of a held claim
+    // is refused, also in this process. Disposes the claim when it throws.
+    private static void RequireExclusion(string path, FileStream claim)
+    {
+        try
+        {
+            using FileStream? second = TryClaim(path);
+            if (second is not null)
+            {
+                throw new NotSupportedException(
+                    $"NativeSharedRing needs file locking, which is turned off or not supported on the file system of '{path}'.");
+            }
+        }
+        catch
+        {
+            claim.Dispose();
+            throw;
+        }
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The ring owns the claim and the mapping; the catch disposes them on failure.")]
+    private static NativeSharedRing CreateEndpoint(string name, ulong capacity, long totalBytes)
+    {
+        string path = GetRingPath(name);
+        FileStream claim = Claim(path + ProducerClaimSuffix, "Shared ring already has an active producer.");
+        FileStream? stream = null;
         MemoryMappedFile? mmf = null;
         MemoryMappedViewAccessor? accessor = null;
         NativeSegment? segment = null;
         try
         {
-            File.SetUnixFileMode(path, OwnerOnly);
-            VerifyUnixFileOwnershipAndPermissions(path);
-
+            // Held while the header is set up: no consumer is attached and none can attach.
+            using FileStream? noConsumer = TryClaim(path + ConsumerClaimSuffix);
+            stream = OpenOwnerOnly(path, FileShare.ReadWrite | FileShare.Delete);
             if (stream.Length != 0 && stream.Length != totalBytes)
             {
                 throw new IOException(
@@ -713,44 +686,45 @@ public sealed unsafe class NativeSharedRing : IDisposable
             accessor = mmf.CreateViewAccessor(0, totalBytes, MemoryMappedFileAccess.ReadWrite);
             segment = NativeSegment.Borrow(accessor.SafeMemoryMappedViewHandle, 0, checked((nuint)totalBytes));
 
-            byte* basePtr = (byte*)segment.Pointer;
-            InitializeProducerHeader((SharedHeader*)basePtr, capacity);
-            return new NativeSharedRing(name, capacity, isProducer: true, mmf, accessor, segment, IntPtr.Zero, null, basePtr);
+            InitializeProducerHeader((SharedHeader*)segment.Pointer, capacity, consumerAttached: noConsumer is null);
+            return new NativeSharedRing(name, path, capacity, isProducer: true, claim, mmf, accessor, segment);
         }
         catch
         {
             segment?.FreeNow();
             accessor?.Dispose();
             mmf?.Dispose();
-            stream.Dispose();
+            stream?.Dispose();
+            claim.Dispose();
             throw;
         }
     }
 
-    [UnsupportedOSPlatform("windows")]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "FileStream ownership transfers to MemoryMappedFile with leaveOpen: false, and is disposed in catch on failure.")]
-    private static NativeSharedRing OpenUnix(string name)
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The ring owns the claim and the mapping; the catch disposes them on failure.")]
+    private static NativeSharedRing OpenEndpoint(string name)
     {
-        string path = GetUnixShmPath(name);
+        string path = GetRingPath(name);
+        // Looked for before the claim, so a name that was never created leaves no claim file.
         if (!File.Exists(path))
         {
             throw new FileNotFoundException($"Shared ring '{name}' does not exist.", path);
         }
 
-        VerifyUnixFileOwnershipAndPermissions(path);
-        FileStream stream = new(
-            path,
-            FileMode.Open,
-            FileAccess.ReadWrite,
-            FileShare.ReadWrite | FileShare.Delete,
-            bufferSize: 1,
-            FileOptions.None);
-
+        FileStream claim = Claim(path + ConsumerClaimSuffix, "Shared ring already has an active consumer.");
+        FileStream? stream = null;
         MemoryMappedFile? mmf = null;
         MemoryMappedViewAccessor? accessor = null;
         NativeSegment? segment = null;
         try
         {
+            VerifyOwnerOnly(path);
+            stream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.ReadWrite,
+                FileShare.ReadWrite | FileShare.Delete,
+                bufferSize: 1,
+                FileOptions.None);
             long fileLen = stream.Length;
             if (fileLen < HeaderBytes + MinCapacityBytes)
             {
@@ -767,48 +741,39 @@ public sealed unsafe class NativeSharedRing : IDisposable
             accessor = mmf.CreateViewAccessor(0, fileLen, MemoryMappedFileAccess.ReadWrite);
             segment = NativeSegment.Borrow(accessor.SafeMemoryMappedViewHandle, 0, checked((nuint)fileLen));
 
-            byte* basePtr = (byte*)segment.Pointer;
-            ulong capacity = AttachConsumerHeader((SharedHeader*)basePtr, checked((ulong)fileLen));
-            return new NativeSharedRing(name, capacity, isProducer: false, mmf, accessor, segment, IntPtr.Zero, null, basePtr);
+            ulong capacity = AttachConsumerHeader((SharedHeader*)segment.Pointer, checked((ulong)fileLen));
+            return new NativeSharedRing(name, path, capacity, isProducer: false, claim, mmf, accessor, segment);
         }
         catch
         {
             segment?.FreeNow();
             accessor?.Dispose();
             mmf?.Dispose();
-            stream.Dispose();
+            stream?.Dispose();
+            claim.Dispose();
             throw;
         }
     }
 
-    private static void InitializeProducerHeader(SharedHeader* h, ulong capacity)
+    private static void InitializeProducerHeader(SharedHeader* h, ulong capacity, bool consumerAttached)
     {
         if (Volatile.Read(ref h->Magic) == ExpectedMagic)
         {
-            // Another version lays out the header differently, so whether it is in use cannot be told.
+            // Another version lays out the header differently, so it is left as it is.
             uint version = Volatile.Read(ref h->Version);
             if (version != ExpectedVersion)
             {
                 ThrowCorrupted($"Existing shared ring has protocol version {version}, not {ExpectedVersion}; delete it before creating it again.");
             }
 
-            int existingState = Volatile.Read(ref h->ProducerState);
-            int existingPid = Volatile.Read(ref h->ProducerPid);
-            if (existingState == StateActive && existingPid != Environment.ProcessId && IsProcessAlive(existingPid))
-            {
-                throw new IOException($"Shared ring already has an active producer process (PID {existingPid}).");
-            }
-
-            // A live consumer PID keeps the stream, also while that consumer is still attaching.
-            if (IsProcessAlive(Volatile.Read(ref h->ConsumerPid)))
+            // An attached consumer keeps its stream.
+            if (consumerAttached)
             {
                 if (Volatile.Read(ref h->CapacityBytes) != capacity)
                 {
                     ThrowCorrupted("Existing shared ring header capacity mismatches mapping capacity.");
                 }
 
-                Volatile.Write(ref h->ProducerPid, Environment.ProcessId);
-                Volatile.Write(ref h->ProducerHeartbeatMs, Environment.TickCount64);
                 Volatile.Write(ref h->ProducerState, StateActive);
                 return;
             }
@@ -817,9 +782,6 @@ public sealed unsafe class NativeSharedRing : IDisposable
         NativeMemory.Clear(h, HeaderBytes);
         h->CapacityBytes = capacity;
         h->Version = ExpectedVersion;
-        h->Epoch = 1u;
-        h->ProducerPid = Environment.ProcessId;
-        h->ProducerHeartbeatMs = Environment.TickCount64;
         h->ProducerState = StateActive;
         Volatile.Write(ref h->Magic, ExpectedMagic);
     }
@@ -840,11 +802,6 @@ public sealed unsafe class NativeSharedRing : IDisposable
             ThrowCorrupted("Shared ring header capacity is invalid or exceeds the mapped region.");
         }
 
-        if (Volatile.Read(ref h->Epoch) == 0)
-        {
-            ThrowCorrupted("Shared ring header epoch is zero.");
-        }
-
         ulong wp = Volatile.Read(ref h->WritePos);
         ulong rp = Volatile.Read(ref h->ReadPos);
         if (wp < rp || (wp - rp) > capacity || (wp & 7UL) != 0 || (rp & 7UL) != 0)
@@ -852,368 +809,7 @@ public sealed unsafe class NativeSharedRing : IDisposable
             ThrowCorrupted("Shared ring initial positions are out of bounds or misaligned.");
         }
 
-        // The PID is the claim: of two processes attaching at once, one wins the exchange and the
-        // other then finds a live holder. The state turns active after the PID and heartbeat.
-        while (true)
-        {
-            int holder = Volatile.Read(ref h->ConsumerPid);
-            if (holder != Environment.ProcessId && IsProcessAlive(holder))
-            {
-                throw new IOException($"Shared ring already has an active consumer process (PID {holder}).");
-            }
-
-            if (Interlocked.CompareExchange(ref h->ConsumerPid, Environment.ProcessId, holder) == holder)
-            {
-                break;
-            }
-        }
-
-        Volatile.Write(ref h->ConsumerHeartbeatMs, Environment.TickCount64);
         Volatile.Write(ref h->ConsumerState, StateActive);
         return capacity;
     }
-
-    private static string GetUnixShmPath(string name)
-    {
-        uint uid = GetEffectiveUid();
-        string baseDir = Directory.Exists("/dev/shm") ? "/dev/shm" : Path.GetTempPath();
-        return Path.Combine(baseDir, $"nam.ring.{uid.ToString(CultureInfo.InvariantCulture)}.{name}");
-    }
-
-    [UnsupportedOSPlatform("windows")]
-    private static void VerifyUnixFileOwnershipAndPermissions(string path)
-    {
-        UnixFileMode mode = File.GetUnixFileMode(path);
-        const UnixFileMode AllowedMask = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        if ((mode & ~AllowedMask) != UnixFileMode.None)
-        {
-            throw new UnauthorizedAccessException(
-                $"Shared ring file '{path}' has unsafe permissions ({mode}); only current-user 0600 permissions are allowed.");
-        }
-    }
-
-    private static bool IsProcessAlive(int pid)
-    {
-        if (pid <= 0)
-        {
-            return false;
-        }
-
-        if (OperatingSystem.IsLinux())
-        {
-            if (UnixKill(pid, 0) == 0)
-            {
-                // On Linux, a zombie child awaiting waitpid still responds 0 to kill(pid, 0); check /proc/<pid>/stat state != 'Z'.
-                string statPath = $"/proc/{pid.ToString(CultureInfo.InvariantCulture)}/stat";
-                try
-                {
-                    if (File.Exists(statPath))
-                    {
-                        string stat = File.ReadAllText(statPath);
-                        int rparen = stat.LastIndexOf(')');
-                        if (rparen > 0 && rparen + 2 < stat.Length && stat[rparen + 2] == 'Z')
-                        {
-                            return false;
-                        }
-                    }
-                }
-                catch (IOException)
-                {
-                }
-
-                return true;
-            }
-
-            int err = Marshal.GetLastPInvokeError();
-            // EPERM (1) means process exists under another UID; ESRCH (3) means no such process.
-            return err == 1;
-        }
-
-        if (OperatingSystem.IsWindows())
-        {
-            const uint Synchronize = 0x0010_0000u;
-            IntPtr hProc = OpenProcess(Synchronize, bInheritHandle: false, (uint)pid);
-            if (hProc == IntPtr.Zero)
-            {
-                return Marshal.GetLastPInvokeError() == 5; // ERROR_ACCESS_DENIED => alive
-            }
-
-            try
-            {
-                return WaitForSingleObject(hProc, 0) == 0x0000_0102u; // WAIT_TIMEOUT => still running
-            }
-            finally
-            {
-                _ = CloseHandle(hProc);
-            }
-        }
-
-        try
-        {
-            using Process p = Process.GetProcessById(pid);
-            return !p.HasExited;
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static NativeSharedRing CreateWindows(string name, ulong capacity, long totalBytes)
-    {
-        string sid = GetCurrentWindowsSidString();
-        string kernelName = $"Local\\nam.ring.{sid}.{name}";
-        string sddl = $"D:P(A;;GA;;;{sid})";
-        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1u, out IntPtr sd, out _))
-        {
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to build current-user security descriptor for NativeSharedRing.");
-        }
-
-        IntPtr hMap = IntPtr.Zero;
-        void* view = null;
-        try
-        {
-            Win32SecurityAttributes sa = new()
-            {
-                Length = (uint)sizeof(Win32SecurityAttributes),
-                SecurityDescriptor = sd,
-                InheritHandle = 0,
-            };
-
-            uint high = (uint)((ulong)totalBytes >> 32);
-            uint low = (uint)((ulong)totalBytes & 0xFFFF_FFFFUL);
-            hMap = CreateFileMappingW(new IntPtr(-1), &sa, 0x04u /* PAGE_READWRITE */, high, low, kernelName);
-            if (hMap == IntPtr.Zero)
-            {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), $"CreateFileMappingW failed for '{name}'.");
-            }
-
-            view = MapViewOfFile(hMap, 0x000F_001Fu /* FILE_MAP_ALL_ACCESS */, 0, 0, (nuint)totalBytes);
-            if (view == null)
-            {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), $"MapViewOfFile failed for '{name}'.");
-            }
-
-            InitializeProducerHeader((SharedHeader*)view, capacity);
-            NativeSharedRing ring = new(name, capacity, isProducer: true, null, null, null, hMap, view, (byte*)view);
-            hMap = IntPtr.Zero;
-            view = null;
-            return ring;
-        }
-        finally
-        {
-            if (view != null)
-            {
-                _ = UnmapViewOfFile(view);
-            }
-
-            if (hMap != IntPtr.Zero)
-            {
-                _ = CloseHandle(hMap);
-            }
-
-            if (sd != IntPtr.Zero)
-            {
-                _ = LocalFree(sd);
-            }
-        }
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static NativeSharedRing OpenWindows(string name)
-    {
-        string sid = GetCurrentWindowsSidString();
-        string kernelName = $"Local\\nam.ring.{sid}.{name}";
-        IntPtr hMap = OpenFileMappingW(0x000F_001Fu /* FILE_MAP_ALL_ACCESS */, bInheritHandle: false, kernelName);
-        if (hMap == IntPtr.Zero)
-        {
-            throw new FileNotFoundException($"Shared ring '{name}' does not exist.", kernelName);
-        }
-
-        void* view = null;
-        try
-        {
-            view = MapViewOfFile(hMap, 0x000F_001Fu, 0, 0, 0);
-            if (view == null)
-            {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), $"MapViewOfFile failed for '{name}'.");
-            }
-
-            Win32MemoryBasicInformation mbi = default;
-            if (VirtualQuery(view, &mbi, (nuint)sizeof(Win32MemoryBasicInformation)) == 0
-                || mbi.RegionSize < (nuint)(HeaderBytes + MinCapacityBytes))
-            {
-                ThrowCorrupted("Shared ring mapped view size on Windows is smaller than minimum valid size.");
-            }
-
-            ulong capacity = AttachConsumerHeader((SharedHeader*)view, mbi.RegionSize);
-            NativeSharedRing ring = new(name, capacity, isProducer: false, null, null, null, hMap, view, (byte*)view);
-            hMap = IntPtr.Zero;
-            view = null;
-            return ring;
-        }
-        finally
-        {
-            if (view != null)
-            {
-                _ = UnmapViewOfFile(view);
-            }
-
-            if (hMap != IntPtr.Zero)
-            {
-                _ = CloseHandle(hMap);
-            }
-        }
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static string GetCurrentWindowsSidString()
-    {
-        if (!OpenProcessToken(GetCurrentProcess(), 0x0008u /* TOKEN_QUERY */, out IntPtr hToken))
-        {
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "OpenProcessToken failed.");
-        }
-
-        try
-        {
-            byte* buf = stackalloc byte[256];
-            if (!GetTokenInformation(hToken, 1 /* TokenUser */, buf, 256u, out _))
-            {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "GetTokenInformation(TokenUser) failed.");
-            }
-
-            IntPtr sidPtr = *(IntPtr*)buf;
-            if (!ConvertSidToStringSidW(sidPtr, out IntPtr strPtr))
-            {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "ConvertSidToStringSidW failed.");
-            }
-
-            try
-            {
-                return Marshal.PtrToStringUni(strPtr) ?? throw new InvalidOperationException("Empty user SID string.");
-            }
-            finally
-            {
-                _ = LocalFree(strPtr);
-            }
-        }
-        finally
-        {
-            _ = CloseHandle(hToken);
-        }
-    }
-
-    private static uint GetEffectiveUid() =>
-        OperatingSystem.IsWindows() ? 0u : UnixGetEuid();
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Win32SecurityAttributes
-    {
-        public uint Length;
-        public IntPtr SecurityDescriptor;
-        public int InheritHandle;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Win32MemoryBasicInformation
-    {
-        public void* BaseAddress;
-        public void* AllocationBase;
-        public uint AllocationProtect;
-        public ushort PartitionId;
-        public nuint RegionSize;
-        public uint State;
-        public uint Protect;
-        public uint Type;
-    }
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-    [DllImport("libc", EntryPoint = "geteuid", ExactSpelling = true)]
-    private static extern uint UnixGetEuid();
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-    [DllImport("libc", EntryPoint = "kill", ExactSpelling = true, SetLastError = true)]
-    private static extern int UnixKill(int pid, int sig);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern IntPtr CreateFileMappingW(
-        IntPtr hFile,
-        Win32SecurityAttributes* lpFileMappingAttributes,
-        uint flProtect,
-        uint dwMaximumSizeHigh,
-        uint dwMaximumSizeLow,
-        string lpName);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern IntPtr OpenFileMappingW(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, string lpName);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
-    private static extern void* MapViewOfFile(IntPtr hFileMappingObject, uint dwDesiredAccess, uint dwFileOffsetHigh, uint dwFileOffsetLow, nuint dwNumberOfBytesToMap);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool UnmapViewOfFile(void* lpBaseAddress);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
-    private static extern nuint VirtualQuery(void* lpAddress, Win32MemoryBasicInformation* lpBuffer, nuint dwLength);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
-    private static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
-    private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", ExactSpelling = true)]
-    private static extern IntPtr GetCurrentProcess();
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CloseHandle(IntPtr hObject);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", ExactSpelling = true)]
-    private static extern IntPtr LocalFree(IntPtr hMem);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetTokenInformation(
-        IntPtr tokenHandle,
-        int tokenInformationClass,
-        void* tokenInformation,
-        uint tokenInformationLength,
-        out uint returnLength);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ConvertSidToStringSidW(IntPtr sid, out IntPtr stringSid);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        string stringSecurityDescriptor,
-        uint stringSdRevision,
-        out IntPtr securityDescriptor,
-        out uint securityDescriptorSize);
 }

@@ -3,7 +3,6 @@ using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Globalization;
-using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -18,26 +17,29 @@ public sealed class NativeSharedRingTests
     private static string UniqueRingName(string tag) =>
         string.Concat("test-", tag, "-", Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture).AsSpan(0, 12));
 
-    private static void CleanupRawLinuxShm(string rawName)
+    private static string RingPath(string name)
     {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
-
         string baseDir = Directory.Exists("/dev/shm") ? "/dev/shm" : Path.GetTempPath();
-        string path = Path.Combine(baseDir, $"nam.ring.{GetEuid().ToString(CultureInfo.InvariantCulture)}.{rawName}");
-        if (File.Exists(path))
+        return Path.Combine(baseDir, $"nam.ring.{Environment.UserName}.{name}");
+    }
+
+    // The data file and both claim files.
+    private static void Cleanup(string name)
+    {
+        string data = RingPath(name);
+        string[] paths = [data, data + ".producer", data + ".consumer"];
+        foreach (string path in paths)
         {
-            File.Delete(path);
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
         }
     }
 
     private static void Poke(string name, long offset, long value, int bytes)
     {
-        string baseDir = Directory.Exists("/dev/shm") ? "/dev/shm" : Path.GetTempPath();
-        string path = Path.Combine(baseDir, $"nam.ring.{GetEuid().ToString(CultureInfo.InvariantCulture)}.{name}");
-        using FileStream raw = new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        using FileStream raw = new(RingPath(name), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
         Span<byte> little = stackalloc byte[sizeof(long)];
         BinaryPrimitives.WriteInt64LittleEndian(little, value);
         raw.Position = offset;
@@ -52,6 +54,8 @@ public sealed class NativeSharedRingTests
     [InlineData("ticks\\escape")]
     [InlineData("ticks:colon")]
     [InlineData("ticks space")]
+    [InlineData("ticks.producer")]
+    [InlineData("ticks.Consumer")]
     public void InvalidRingNamesAreRejected(string invalidName)
     {
         try
@@ -68,7 +72,7 @@ public sealed class NativeSharedRingTests
         }
         finally
         {
-            CleanupRawLinuxShm(invalidName);
+            Cleanup(invalidName);
         }
     }
 
@@ -85,7 +89,7 @@ public sealed class NativeSharedRingTests
         }
         finally
         {
-            CleanupRawLinuxShm(overlong);
+            Cleanup(overlong);
         }
     }
 
@@ -105,7 +109,7 @@ public sealed class NativeSharedRingTests
         }
         finally
         {
-            _ = NativeSharedRing.Delete(name);
+            Cleanup(name);
         }
     }
 
@@ -122,7 +126,7 @@ public sealed class NativeSharedRingTests
         }
         finally
         {
-            _ = NativeSharedRing.Delete(name);
+            Cleanup(name);
         }
     }
 
@@ -144,157 +148,200 @@ public sealed class NativeSharedRingTests
         }
         finally
         {
-            _ = NativeSharedRing.Delete(name);
+            Cleanup(name);
         }
     }
 
     [Fact]
-    public void DisposingAConsumerAfterAResetKeepsTheNewMessages()
+    public void SecondProducerAndSecondConsumerAreRefusedInOneProcess()
     {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
-
-        string name = UniqueRingName("stale");
+        string name = UniqueRingName("second");
         try
         {
             using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
-            using NativeSharedRing consumer = NativeSharedRing.Open(name);
-            producer.Write("first"u8);
-            Assert.True(consumer.TryRead(out _));
-
-            // ConsumerHeartbeatMs = 0: the consumer looks hung, so the producer may reset.
-            Poke(name, offset: 136, value: 0, bytes: 8);
-            producer.ResetAfterPeerCrash(TimeSpan.FromMilliseconds(1));
-            producer.Write("AAAA"u8);
-            producer.Write("BBBB"u8);
-            consumer.Dispose();
-
-            using NativeSharedRing next = NativeSharedRing.Open(name);
-            Assert.True(next.TryRead(out ReadOnlySpan<byte> message));
-            Assert.True(message.SequenceEqual("AAAA"u8));
-        }
-        finally
-        {
-            _ = NativeSharedRing.Delete(name);
-        }
-    }
-
-    [Fact]
-    public void ActiveStateWithoutAPidIsNotACrashedPeer()
-    {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
-
-        string name = UniqueRingName("nopid");
-        try
-        {
-            using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
-            Poke(name, offset: 148, value: 1, bytes: 4); // ConsumerState = active
-            Poke(name, offset: 144, value: 0, bytes: 4); // ConsumerPid = none
-
-            Assert.False(producer.IsPeerCrashed(TimeSpan.Zero));
-            Assert.Throws<InvalidOperationException>(() => producer.ResetAfterPeerCrash());
-        }
-        finally
-        {
-            _ = NativeSharedRing.Delete(name);
-        }
-    }
-
-    [Fact]
-    public void ConsumerClaimedByALiveProcessIsNeitherTakenOverNorWiped()
-    {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
-
-        string name = UniqueRingName("claim");
-        try
-        {
-            using (NativeSharedRing producer = NativeSharedRing.Create(name, 4096))
+            using (NativeSharedRing consumer = NativeSharedRing.Open(name))
             {
-                producer.Write("kept"u8);
-
-                // Another live process (PID 1) holds the claim and has not turned the state active yet.
-                Poke(name, offset: 144, value: 1, bytes: 4);
+                Assert.Throws<IOException>(() =>
+                {
+                    using NativeSharedRing second = NativeSharedRing.Create(name, 4096);
+                });
                 Assert.Throws<IOException>(() =>
                 {
                     using NativeSharedRing second = NativeSharedRing.Open(name);
                 });
             }
 
-            using NativeSharedRing restarted = NativeSharedRing.Create(name, 4096);
-            Poke(name, offset: 144, value: 0, bytes: 4);
+            using NativeSharedRing next = NativeSharedRing.Open(name);
+        }
+        finally
+        {
+            Cleanup(name);
+        }
+    }
+
+    [Fact]
+    public void AClaimReleasedWithoutDisposeCountsAsCrashedAndCanBeReset()
+    {
+        string name = UniqueRingName("abandon");
+        try
+        {
+            using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
+            using NativeSharedRing abandoned = NativeSharedRing.Open(name);
+            producer.Write("lost"u8);
+            Assert.False(producer.IsPeerCrashed());
+
+            abandoned.ReleaseClaimForTest();
+            Assert.True(producer.IsPeerCrashed());
+            producer.ResetAfterPeerCrash();
+            Assert.False(producer.IsPeerCrashed());
+
             using NativeSharedRing consumer = NativeSharedRing.Open(name);
+            producer.Write("new"u8);
+            Assert.True(consumer.TryRead(out ReadOnlySpan<byte> message));
+            Assert.True(message.SequenceEqual("new"u8));
+        }
+        finally
+        {
+            Cleanup(name);
+        }
+    }
+
+    [Fact]
+    public void ResetIsRefusedWhileThePeerIsAttached()
+    {
+        string name = UniqueRingName("reset");
+        try
+        {
+            using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
+            using NativeSharedRing consumer = NativeSharedRing.Open(name);
+
+            Assert.Throws<InvalidOperationException>(() => producer.ResetAfterPeerCrash());
+            Assert.Throws<InvalidOperationException>(() => consumer.ResetAfterPeerCrash());
+        }
+        finally
+        {
+            Cleanup(name);
+        }
+    }
+
+    [Fact]
+    public void CreateUnderAnAttachedConsumerKeepsItsStream()
+    {
+        string name = UniqueRingName("keep");
+        try
+        {
+            using (NativeSharedRing first = NativeSharedRing.Create(name, 4096))
+            {
+                first.Write("kept"u8);
+            }
+
+            using NativeSharedRing consumer = NativeSharedRing.Open(name);
+            using NativeSharedRing restarted = NativeSharedRing.Create(name, 4096);
             Assert.True(consumer.TryRead(out ReadOnlySpan<byte> message));
             Assert.True(message.SequenceEqual("kept"u8));
         }
         finally
         {
-            _ = NativeSharedRing.Delete(name);
+            Cleanup(name);
+        }
+    }
+
+    [Fact]
+    public void DeleteIsRefusedWhileTheRingIsInUse()
+    {
+        string name = UniqueRingName("delete");
+        try
+        {
+            using (NativeSharedRing producer = NativeSharedRing.Create(name, 4096))
+            {
+                Assert.Throws<IOException>(() => NativeSharedRing.Delete(name));
+            }
+
+            using (NativeSharedRing consumer = NativeSharedRing.Open(name))
+            {
+                Assert.Throws<IOException>(() => NativeSharedRing.Delete(name));
+            }
+
+            Assert.True(NativeSharedRing.Delete(name));
+            Assert.False(NativeSharedRing.Delete(name));
+        }
+        finally
+        {
+            Cleanup(name);
+        }
+    }
+
+    [Fact]
+    public void WriteOnAFullRingWithoutAConsumerEndsOnCancellation()
+    {
+        string name = UniqueRingName("cancel");
+        try
+        {
+            using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
+            using (NativeSharedRing consumer = NativeSharedRing.Open(name))
+            {
+            }
+
+            producer.Write(new byte[2040]);
+            producer.Write(new byte[2040]);
+            using CancellationTokenSource cancellation = new(TimeSpan.FromMilliseconds(100));
+
+            Assert.ThrowsAny<OperationCanceledException>(() => producer.Write(new byte[8], cancellation.Token));
+        }
+        finally
+        {
+            Cleanup(name);
+        }
+    }
+
+    [Fact]
+    public void ACorruptHeaderAtOpenReleasesTheClaim()
+    {
+        string name = UniqueRingName("badopen");
+        try
+        {
+            using (NativeSharedRing first = NativeSharedRing.Create(name, 4096))
+            {
+            }
+
+            Poke(name, offset: 16, value: 8192, bytes: 8); // CapacityBytes beyond the file
+            Assert.Throws<InvalidDataException>(() =>
+            {
+                using NativeSharedRing refused = NativeSharedRing.Open(name);
+            });
+
+            using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
+            using NativeSharedRing consumer = NativeSharedRing.Open(name);
+        }
+        finally
+        {
+            Cleanup(name);
         }
     }
 
     [Fact]
     public void CreateLeavesARingOfAnotherProtocolVersionUntouched()
     {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
-
         string name = UniqueRingName("version");
         try
         {
-            using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
-            Poke(name, offset: 8, value: 2, bytes: 4);
+            using (NativeSharedRing first = NativeSharedRing.Create(name, 4096))
+            {
+            }
 
+            Poke(name, offset: 8, value: 2, bytes: 4);
             Assert.Throws<InvalidDataException>(() =>
             {
                 using NativeSharedRing second = NativeSharedRing.Create(name, 4096);
             });
 
-            // The version is still the other one: the header was not rewritten.
-            Assert.Throws<InvalidDataException>(() => producer.Heartbeat());
+            using FileStream raw = new(RingPath(name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            raw.Position = 8;
+            Assert.Equal(2, raw.ReadByte());
         }
         finally
         {
-            _ = NativeSharedRing.Delete(name);
-        }
-    }
-
-    [Fact]
-    public void NegativeHeartbeatTimeoutInIsPeerCrashedIsRejected()
-    {
-        string name = UniqueRingName("to1");
-        try
-        {
-            using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
-            Assert.Throws<ArgumentOutOfRangeException>(() => producer.IsPeerCrashed(TimeSpan.FromMilliseconds(-1)));
-        }
-        finally
-        {
-            _ = NativeSharedRing.Delete(name);
-        }
-    }
-
-    [Fact]
-    public void NegativeHeartbeatTimeoutInResetAfterPeerCrashIsRejected()
-    {
-        string name = UniqueRingName("to2");
-        try
-        {
-            using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
-            Assert.Throws<ArgumentOutOfRangeException>(() => producer.ResetAfterPeerCrash(TimeSpan.FromMilliseconds(-1)));
-        }
-        finally
-        {
-            _ = NativeSharedRing.Delete(name);
+            Cleanup(name);
         }
     }
 
@@ -357,21 +404,22 @@ public sealed class NativeSharedRingTests
         }
         finally
         {
-            Assert.True(!OperatingSystem.IsLinux() || NativeSharedRing.Delete(name));
+            bool deleted = NativeSharedRing.Delete(name);
+            Cleanup(name);
+            Assert.True(deleted);
         }
     }
 
     [Fact]
     public void LinuxShmPermissionsDefaultToCurrentUser0600AndRejectLoosenedPermissions()
     {
-        if (!OperatingSystem.IsLinux())
+        if (OperatingSystem.IsWindows())
         {
             return;
         }
 
         string name = UniqueRingName("perms");
-        uint uid = GetEuid();
-        string shmPath = Path.Combine(Directory.Exists("/dev/shm") ? "/dev/shm" : Path.GetTempPath(), $"nam.ring.{uid.ToString(CultureInfo.InvariantCulture)}.{name}");
+        string shmPath = RingPath(name);
         try
         {
             using (NativeSharedRing producer = NativeSharedRing.Create(name, 4096))
@@ -390,26 +438,20 @@ public sealed class NativeSharedRingTests
         }
         finally
         {
-            if (OperatingSystem.IsLinux() && File.Exists(shmPath))
+            if (!OperatingSystem.IsWindows() && File.Exists(shmPath))
             {
                 File.SetUnixFileMode(shmPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             }
 
-            _ = NativeSharedRing.Delete(name);
+            Cleanup(name);
         }
     }
 
     [Fact]
     public void UntrustedSharedHeaderAndFrameCorruptionThrowInvalidDataException()
     {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
-
         string name = UniqueRingName("corrupt");
-        uint uid = GetEuid();
-        string shmPath = Path.Combine(Directory.Exists("/dev/shm") ? "/dev/shm" : Path.GetTempPath(), $"nam.ring.{uid.ToString(CultureInfo.InvariantCulture)}.{name}");
+        string shmPath = RingPath(name);
         try
         {
             using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
@@ -468,7 +510,7 @@ public sealed class NativeSharedRingTests
             raw.Position = 16;
             raw.Write(badPos);
             raw.Flush();
-            Assert.Throws<InvalidDataException>(() => producer.Heartbeat());
+            Assert.Throws<InvalidDataException>(() => producer.IsPeerCrashed());
             Assert.Throws<InvalidDataException>(() => consumer.TryRead(out _));
             Restore();
 
@@ -477,7 +519,7 @@ public sealed class NativeSharedRingTests
             raw.Position = 0;
             raw.Write(badPos);
             raw.Flush();
-            Assert.Throws<InvalidDataException>(() => consumer.IsPeerCrashed(TimeSpan.Zero));
+            Assert.Throws<InvalidDataException>(() => consumer.IsPeerCrashed());
             Restore();
 
             // After restoring intact bytes, valid message still reads cleanly!
@@ -486,7 +528,7 @@ public sealed class NativeSharedRingTests
         }
         finally
         {
-            _ = NativeSharedRing.Delete(name);
+            Cleanup(name);
         }
     }
 
@@ -531,9 +573,9 @@ public sealed class NativeSharedRingTests
             }
 
             // Survivor immediately detects that Peer #1 crashed without clean Dispose!
-            Assert.True(producer.IsPeerCrashed(TimeSpan.Zero));
+            Assert.True(producer.IsPeerCrashed());
             producer.ResetAfterPeerCrash();
-            Assert.False(producer.IsPeerCrashed(TimeSpan.Zero));
+            Assert.False(producer.IsPeerCrashed());
 
             // Spawn Peer #2 in "consume-clean" mode attaching to the reset ring!
             ProcessStartInfo psi2 = new(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
@@ -567,11 +609,50 @@ public sealed class NativeSharedRingTests
             }
 
             // Cleanly disposed Peer #2 is NOT reported as crashed.
-            Assert.False(producer.IsPeerCrashed(TimeSpan.Zero));
+            Assert.False(producer.IsPeerCrashed());
         }
         finally
         {
-            _ = NativeSharedRing.Delete(name);
+            Cleanup(name);
+        }
+    }
+
+    [Fact]
+    public void AProcessWithFileLockingTurnedOffIsRefused()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // The switch has no effect there.
+        }
+
+        string name = UniqueRingName("nolock");
+        try
+        {
+            using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
+            ProcessStartInfo start = new(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+            {
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            start.Environment["DOTNET_SYSTEM_IO_DISABLEFILELOCKING"] = "1";
+            start.ArgumentList.Add(typeof(SharedRingBenchmark).Assembly.Location);
+            start.ArgumentList.Add("--shared-ring-test-peer");
+            start.ArgumentList.Add(name);
+            start.ArgumentList.Add("consume-clean");
+            start.ArgumentList.Add("0");
+
+            using Process peer = Process.Start(start)!;
+            string errors = peer.StandardError.ReadToEnd();
+            peer.WaitForExit();
+
+            Assert.NotEqual(0, peer.ExitCode);
+            Assert.Contains("NotSupportedException", errors, StringComparison.Ordinal);
+            Assert.Contains("needs file locking", errors, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Cleanup(name);
         }
     }
 
@@ -689,8 +770,4 @@ public sealed class NativeSharedRingTests
                 new NativeObjectUsageAnalyzer()));
         return await analyzed.GetAllDiagnosticsAsync().ConfigureAwait(false);
     }
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-    [DllImport("libc", EntryPoint = "geteuid", ExactSpelling = true)]
-    private static extern uint GetEuid();
 }

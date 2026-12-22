@@ -5350,7 +5350,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     && name is "TryGetValue" or "ContainsKey" or "Add" or "TryAdd" or "GetValueRef" or "GetValueRefOrAddDefault"
                         or "AccessValue" or "Remove" or "Clear" or "EnsureCapacity" or "GetEnumerator")
                 || (NativeSymbols.Is(owner.Type, _symbols.SharedRing)
-                    && name is "Write" or "TryWrite" or "TryRead" or "Heartbeat" or "IsPeerCrashed" or "ResetAfterPeerCrash")
+                    && name is "Write" or "TryWrite" or "TryRead" or "IsPeerCrashed" or "ResetAfterPeerCrash")
                 || AcquisitionName(name) is "Rent" or "TryRent" or "TryScratch" or "TryScratchScoped" or "Lease" or "Scratch" or "LeaseScoped" or "ScratchScoped"
                 || (string.Equals(name, "Process", StringComparison.Ordinal) && NativeSymbols.Is(owner.Type, _symbols.Pool)))
             {
