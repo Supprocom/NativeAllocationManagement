@@ -4,34 +4,18 @@ using System.Runtime.InteropServices;
 
 namespace Supprocom.NativeAllocationManagement;
 
-/// <summary>Prepares a bounded, reusable shape for unmanaged regions with one common lifetime.</summary>
-public sealed class NativeLayoutBuilder
+/// <summary>[wording: Offsets of typed fields in one byte block that the caller owns. Not thread-safe while fields are added.]</summary>
+public sealed class NativeLayout
 {
-    /// <summary>The maximum number of independently initialized regions in a layout.</summary>
-    public const int MaximumRegionCount = 64;
     private const int MaximumAlignment = 64;
-    private readonly NativeLayoutRegion[] _regions;
-    private readonly long _id = NativeOwnerIdentity.NextWithoutPreparation();
-    private int _count;
-    private int _extent;
-    private int _alignment = 1;
-    private long _logicalBytes;
-    private NativeLayout? _frozen;
 
-    /// <summary>Prepares fixed metadata capacity; this builder is not thread-safe.</summary>
-    public NativeLayoutBuilder(int regionCapacity)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(regionCapacity);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(regionCapacity, MaximumRegionCount);
-        _regions = new NativeLayoutRegion[regionCapacity];
-    }
+    /// <summary>[wording: The end of the last field in bytes: the smallest block that holds every field.]</summary>
+    public int ByteLength { get; private set; }
 
-    /// <summary>Adds one region with checked dimensions and optional power-of-two alignment, at most 64 bytes.</summary>
+    /// <summary>[wording: Appends a field. Alignment 0 means the type's own; otherwise a power of two from the type's alignment to 64 bytes. A refused call changes nothing.]</summary>
     public NativeLayoutField<T> Add<T>(int length, int alignment = 0) where T : unmanaged
     {
         ArgumentOutOfRangeException.ThrowIfNegative(length);
-        if (_frozen is not null) throw new InvalidOperationException("A frozen layout cannot change shape.");
-        if (_count == _regions.Length) throw new InvalidOperationException("The prepared layout metadata capacity is exhausted.");
         AlignmentProbe<T> probe = new() { Prefix = 0, Value = default };
         int natural = checked((int)Unsafe.ByteOffset(ref probe.Prefix, ref Unsafe.As<T, byte>(ref probe.Value)));
         int effective = natural;
@@ -43,24 +27,10 @@ public sealed class NativeLayoutBuilder
             effective = alignment;
         }
 
-        int bytes = checked(length * Unsafe.SizeOf<T>());
-        int offset = checked(_extent + effective - 1) & ~(effective - 1);
-        int extent = checked(offset + bytes);
-        int maximumAlignment = Math.Max(_alignment, effective);
-        // Validate the complete future backing extent before mutating the shape.
-        _ = extent == 0 ? 0 : checked(extent + maximumAlignment - 1);
-        long logical = checked(_logicalBytes + bytes);
-        NativeLayoutField<T> field = new(_id, _count);
-        _regions[_count++] = new(typeof(T).TypeHandle, length, offset, bytes, effective);
-        _extent = extent;
-        _alignment = maximumAlignment;
-        _logicalBytes = logical;
-        return field;
+        int offset = checked(ByteLength + effective - 1) & ~(effective - 1);
+        ByteLength = checked(offset + checked(length * Unsafe.SizeOf<T>()));
+        return new(offset, length);
     }
-
-    /// <summary>Freezes one immutable compact descriptor; repeated calls return the same descriptor.</summary>
-    public NativeLayout Build() => _frozen ??= new NativeLayout(_id, _regions.AsSpan(0, _count).ToArray(),
-        _extent, _alignment, _logicalBytes);
 
     // The actual sequential field offset establishes this runtime's alignment;
     // size-based guesses can miss SIMD or specially packed unmanaged shapes.
@@ -72,112 +42,24 @@ public sealed class NativeLayoutBuilder
     }
 }
 
-/// <summary>A typed descriptor token, not a pointer, owner, or lifetime grant.</summary>
+/// <summary>[wording: The place of one typed field in a block. The offset is aligned for a block whose start is 64-byte aligned.]</summary>
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct NativeLayoutField<T> where T : unmanaged
 {
-    internal NativeLayoutField(long layoutId, int index) { LayoutId = layoutId; Index = index; }
-    /// <summary>Gets the immutable descriptor identity; zero identifies an invalid default token.</summary>
-    public long LayoutId { get; }
-    /// <summary>Gets the region ordinal in that descriptor.</summary>
-    public int Index { get; }
-}
+    internal NativeLayoutField(int offset, int length) { Offset = offset; Length = length; }
 
-/// <summary>An immutable checked shape reused by unique common-lifetime owners.</summary>
-public sealed class NativeLayout
-{
-    private readonly NativeLayoutRegion[] _regions;
-    internal NativeLayout(long id, NativeLayoutRegion[] regions, int extent, int alignment, long logicalBytes)
-    {
-        Id = id; _regions = regions; ExtentBytes = extent; Alignment = alignment; LogicalBytes = logicalBytes;
-    }
-    /// <summary>Gets descriptor identity, independent of any native owner.</summary>
-    public long Id { get; }
-    /// <summary>Gets the number of declared regions, including zero-length regions.</summary>
-    public int RegionCount => _regions.Length;
-    /// <summary>Gets initialized typed payload bytes, excluding layout padding and alignment slack.</summary>
-    public long LogicalBytes { get; }
-    /// <summary>Gets the checked payload extent including inter-region padding.</summary>
-    public int ExtentBytes { get; }
-    /// <summary>Gets the required payload-base alignment in bytes.</summary>
-    public int Alignment { get; }
-    /// <summary>Gets the complete admitted block extent, including worst-case base-alignment slack.</summary>
-    public int BackingBytes => ExtentBytes == 0 ? 0 : checked(ExtentBytes + Alignment - 1);
-    /// <summary>Gets declared descriptor fields and region-array element storage, excluding CLR headers/padding and the builder.</summary>
-    public long MetadataFieldBytes => IntPtr.Size + sizeof(long) * 2L + sizeof(int) * 2L
-        + (long)_regions.Length * Unsafe.SizeOf<NativeLayoutRegion>();
+    /// <summary>[wording: The field's first byte in the block.]</summary>
+    public int Offset { get; }
 
-    /// <summary>Admits complete backing and one ownership control before any region producer runs.</summary>
-    public bool TryReserve(NativeMemoryBudget budget,
-        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out NativeLayoutReservation? reservation,
-        out NativeMemoryAdmissionExhaustionReason reason)
-    {
-        ArgumentNullException.ThrowIfNull(budget);
-        if (!budget.TryReserveLayout(this, out NativeMemoryReservation<byte>? permission, out reason))
-        {
-            reservation = null;
-            return false;
-        }
-        // UGG override: UGG4003
-        // Why: a successful TryReserveLayout builds the permission in NativeMemoryBudget.TryReserveCore with `new NativeMemoryReservation<T>(control, authorityVersion: 1)`, a non-null control.
-        reservation = new((NativeLayoutControl)permission.Value.Control!, authorityVersion: 1);
-        return true;
-    }
+    /// <summary>[wording: The number of elements.]</summary>
+    public int Length { get; }
 
-    internal NativeLayoutRegion Region<T>(NativeLayoutField<T> field) where T : unmanaged
-    {
-        if (field.LayoutId != Id || (uint)field.Index >= (uint)_regions.Length)
-            throw new ArgumentException("The field does not belong to this layout.", nameof(field));
-        NativeLayoutRegion region = _regions[field.Index];
-        if (!region.Type.Equals(typeof(T).TypeHandle))
-            throw new ArgumentException("The field element type does not match its layout region.", nameof(field));
-        return region;
-    }
+    /// <summary>[wording: The field's elements in this block. A block that is too small throws ArgumentOutOfRangeException.]</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Span<T> In(Span<byte> block) => MemoryMarshal.Cast<byte, T>(block.Slice(Offset, Length * Unsafe.SizeOf<T>()));
 
-    internal NativeLayoutRegion Region(int index) => _regions[index];
-}
-
-[StructLayout(LayoutKind.Sequential)]
-internal readonly record struct NativeLayoutRegion(RuntimeTypeHandle Type, int Length, int Offset, int Bytes, int Alignment);
-
-/// <summary>Initializes all typed regions before unique ownership is published.</summary>
-public delegate void NativeLayoutInitializer<TState>(scoped NativeLayoutWriter writer, scoped TState state)
-    where TState : allows ref struct;
-/// <summary>Processes a bounded typed layout with explicit caller state.</summary>
-public delegate TResult NativeLayoutFunc<TState, TResult>(scoped NativeLayoutView view, scoped TState state)
-    where TState : allows ref struct;
-/// <summary>Mutates a bounded typed layout with explicit caller state.</summary>
-public delegate void NativeLayoutAction<TState>(scoped NativeLayoutView view, scoped TState state)
-    where TState : allows ref struct;
-
-/// <summary>A stack-only all-region initializer; no field gains independent ownership.</summary>
-public readonly ref struct NativeLayoutWriter
-{
-    private readonly NativeLayout? _layout;
-    private readonly Span<byte> _payload;
-    private readonly Span<int> _initialized;
-    internal NativeLayoutWriter(NativeLayout layout, Span<byte> payload, Span<int> initialized)
-    { _layout = layout; _payload = payload; _initialized = initialized; }
-
-    /// <summary>Gets a sequential initialization writer for a checked field.</summary>
-    public unsafe NativeLeaseWriter<T> Region<T>(NativeLayoutField<T> field) where T : unmanaged
-    {
-        NativeLayoutRegion region = (_layout ?? throw new NativeAllocationUninitializedException(nameof(NativeLayoutWriter), nameof(Region))).Region(field);
-        ref byte first = ref MemoryMarshal.GetReference(_payload.Slice(region.Offset, region.Bytes));
-        return new((IntPtr)Unsafe.AsPointer(ref first), region.Length, ref _initialized[field.Index]);
-    }
-}
-
-/// <summary>A stack-only view admitted by its unique layout owner for one callback.</summary>
-public readonly ref struct NativeLayoutView
-{
-    private readonly NativeLayout? _layout;
-    private readonly Span<byte> _payload;
-    internal NativeLayoutView(NativeLayout layout, Span<byte> payload) { _layout = layout; _payload = payload; }
-    /// <summary>Gets one checked typed region; its span cannot outlive this callback.</summary>
-    public Span<T> Region<T>(NativeLayoutField<T> field) where T : unmanaged
-    {
-        NativeLayoutRegion region = (_layout ?? throw new NativeAllocationUninitializedException(nameof(NativeLayoutView), nameof(Region))).Region(field);
-        return MemoryMarshal.Cast<byte, T>(_payload.Slice(region.Offset, region.Bytes));
-    }
+    /// <summary>[wording: The field's elements in this read-only block. A block that is too small throws ArgumentOutOfRangeException.]</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ReadOnlySpan<T> In(ReadOnlySpan<byte> block) =>
+        MemoryMarshal.Cast<byte, T>(block.Slice(Offset, Length * Unsafe.SizeOf<T>()));
 }

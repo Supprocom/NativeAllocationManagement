@@ -18,9 +18,7 @@ public sealed partial class NativeMemoryBudget
         internal long Prepared;
         internal long PreparationFailures;
         internal long BackendFailures;
-        internal long Activated;
         internal long Cancelled;
-        internal long InitializationFailures;
         internal long Abandoned;
         internal long ReturnFailures;
     }
@@ -37,7 +35,7 @@ public sealed partial class NativeMemoryBudget
     /// <param name="reason">The actual expected-capacity outcome.</param>
     public bool TryReserve<T>(int length, [NotNullWhen(true)] out NativeMemoryReservation<T>? reservation,
         out NativeMemoryAdmissionExhaustionReason reason) where T : unmanaged
-        => TryReserveCore(length, layout: null, out reservation, out reason);
+        => TryReserveCore(length, out reservation, out reason);
 
     /// <summary>Admits a reservation as <c>TryReserve</c> does, waiting up to the timeout for released capacity.</summary>
     /// <remarks>Cancellation throws <see cref="OperationCanceledException"/>; a timeout returns false with the capacity reason.</remarks>
@@ -71,7 +69,7 @@ public sealed partial class NativeMemoryBudget
                     NativeEndedThreads.ReleaseKeptFor(this);
                 }
 
-                if (TryReserveCore(length, layout: null, out reservation, out reason, countRejection: remaining == 0))
+                if (TryReserveCore(length, out reservation, out reason, countRejection: remaining == 0))
                 {
                     return true;
                 }
@@ -96,10 +94,7 @@ public sealed partial class NativeMemoryBudget
         }
     }
 
-    internal bool TryReserveLayout(NativeLayout layout, [NotNullWhen(true)] out NativeMemoryReservation<byte>? reservation,
-        out NativeMemoryAdmissionExhaustionReason reason) => TryReserveCore(layout.BackingBytes, layout, out reservation, out reason);
-
-    private bool TryReserveCore<T>(int length, NativeLayout? layout, [NotNullWhen(true)] out NativeMemoryReservation<T>? reservation,
+    private bool TryReserveCore<T>(int length, [NotNullWhen(true)] out NativeMemoryReservation<T>? reservation,
         out NativeMemoryAdmissionExhaustionReason reason, bool countRejection = true) where T : unmanaged
     {
         ArgumentOutOfRangeException.ThrowIfNegative(length);
@@ -128,11 +123,7 @@ public sealed partial class NativeMemoryBudget
                 NativeMemoryTestHooks.CheckManagedPublicationBoundary("NativeMemoryBudget.TryReserve", 6, "application admission metadata");
                 ledger = _applicationAdmission ?? new NativeAdmissionLedger();
                 long ownerId = NativeOwnerIdentity.NextWithoutPreparation();
-                control = layout is null ? new(this, ownerId, length)
-                    : (NativeMemoryReservationControl<T>)(object)new NativeLayoutControl(this, ownerId, layout);
-                // Layout activation clears alignment padding and promises prepared
-                // counter metadata. Ordinary direct filling needs no hot shard.
-                if (layout is not null) NativeMemoryAccounting.PrepareThread();
+                control = new(this, ownerId, length);
             }
             catch
             {
@@ -179,13 +170,11 @@ public sealed partial class NativeMemoryBudget
                 BackingPreparationCount = ledger?.Prepared ?? 0,
                 BackingPreparationFailureCount = ledger?.PreparationFailures ?? 0,
                 BackendAllocationFailureCount = ledger?.BackendFailures ?? 0,
-                ActivationCount = ledger?.Activated ?? 0,
                 CancelledReservationCount = ledger?.Cancelled ?? 0,
-                InitializationFailureCount = ledger?.InitializationFailures ?? 0,
                 AbandonedReservationCount = ledger?.Abandoned ?? 0,
                 ReturnFailureCount = ledger?.ReturnFailures ?? 0,
                 HistoryOverflowed = _historyOverflowed,
-                LedgerFieldBytes = ledger is null ? 0 : 15L * sizeof(long),
+                LedgerFieldBytes = ledger is null ? 0 : 13L * sizeof(long),
                 BudgetAdmissionFieldBytes = IntPtr.Size + 2L * sizeof(long)
             };
         }
@@ -235,35 +224,6 @@ public sealed partial class NativeMemoryBudget
             }
             RecordTrace(NativeMemoryTraceKind.ReservationBackingFailed, ownerId, bytes,
                 allocationOrdinal: allocationOrdinal, correlationId: ownerId);
-        }
-    }
-
-    internal void ActivateApplicationReservation(nuint byteLength, long ownerId)
-    {
-        lock (_gate)
-        {
-            // UGG override: UGG4003
-            // Why: TryReserveCore stores the ledger with `_applicationAdmission = ledger;` before it publishes any reservation, and this call comes from a published reservation.
-            NativeAdmissionLedger ledger = _applicationAdmission!;
-            long bytes = checked((long)byteLength);
-            if (ledger.Outstanding == 0 || bytes > ledger.PreparedBytes)
-                throw new InvalidOperationException("Payload publication has no prepared reservation.");
-            ledger.Outstanding--;
-            ledger.PreparedBytes -= bytes;
-            IncrementHistory(ref ledger.Activated);
-            RecordTrace(NativeMemoryTraceKind.ReservationActivated, ownerId, byteLength,
-                allocationOrdinal: byteLength == 0 ? 0 : 1, correlationId: ownerId);
-        }
-    }
-
-    internal void RecordApplicationInitializationFailure(nuint bytes, long ownerId)
-    {
-        lock (_gate)
-        {
-            NativeAdmissionLedger ledger = _applicationAdmission ?? throw new InvalidOperationException("A published reservation has an admission ledger.");
-            IncrementHistory(ref ledger.InitializationFailures);
-            RecordTrace(NativeMemoryTraceKind.ReservationInitializationFailed, ownerId, bytes,
-                allocationOrdinal: bytes == 0 ? 0 : 1, correlationId: ownerId);
         }
     }
 

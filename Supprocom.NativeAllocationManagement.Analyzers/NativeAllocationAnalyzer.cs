@@ -104,8 +104,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         ArenaHandle = 1 << 5,
         Transfer = 1 << 6,
         Workspace = 1 << 7,
-        LeaseView = 1 << 8,
-        TrackedView = 1 << 9,
+        TrackedView = 1 << 8,
         Owner = PoolLike | Region | Arena,
         Handle = PooledHandle | LocalHandle | ArenaHandle,
         TrackedParameter = Owner | Transfer | Workspace,
@@ -158,14 +157,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             ArenaLease = T("ArenaLease`1", TypeRole.ArenaHandle);
             Reservation = T("NativeMemoryReservation`1", TypeRole.Transfer);
             MemoryBudget = T("NativeMemoryBudget");
-            Layout = T("NativeLayout");
-            LayoutOwner = T("NativeLayoutOwner", TypeRole.Transfer);
-            LayoutReservation = T("NativeLayoutReservation", TypeRole.Transfer);
-            LayoutView = T("NativeLayoutView", TypeRole.LeaseView | TypeRole.TrackedView);
-            LayoutWriter = T("NativeLayoutWriter", TypeRole.LeaseView | TypeRole.TrackedView);
-            ReadOnlyLeaseView = T("NativeReadOnlyLeaseView`1", TypeRole.LeaseView | TypeRole.TrackedView);
+            ReadOnlyLeaseView = T("NativeReadOnlyLeaseView`1", TypeRole.TrackedView);
             Workspace = T("NativeWorkspace`1", TypeRole.Workspace);
-            LeaseView = T("NativeLeaseView`1", TypeRole.LeaseView);
             PoolPreparation = T("NativePoolPreparation");
             LeaseOperations = T("NativeLeaseOperations");
             ReceiverBorrow = T("NativeReceiverBorrowAttribute");
@@ -195,13 +188,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal INamedTypeSymbol? Reservation { get; }
         internal INamedTypeSymbol? MemoryBudget { get; }
         internal INamedTypeSymbol? ReadOnlyLeaseView { get; }
-        internal INamedTypeSymbol? Layout { get; }
-        internal INamedTypeSymbol? LayoutOwner { get; }
-        internal INamedTypeSymbol? LayoutReservation { get; }
-        internal INamedTypeSymbol? LayoutView { get; }
-        internal INamedTypeSymbol? LayoutWriter { get; }
         internal INamedTypeSymbol? Workspace { get; }
-        internal INamedTypeSymbol? LeaseView { get; }
         internal INamedTypeSymbol? PoolPreparation { get; }
         internal INamedTypeSymbol? LeaseOperations { get; }
         internal INamedTypeSymbol? ReceiverBorrow { get; }
@@ -2366,8 +2353,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             else if (!transferWasPreprocessed && IsTransferMoveInvocation(operation))
             {
                 ProcessTransferMove(operation);
-                if (string.Equals(operation.TargetMethod.Name, "Activate", StringComparison.Ordinal) && NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.LayoutReservation))
-                    ReportTransferViewEscapes(operation);
             }
             else if (!transferWasPreprocessed
                 && (IsNativeTransfer(operation.TargetMethod.ContainingType)
@@ -3482,9 +3467,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if ((NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.Reservation)
-                    || NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.LayoutOwner)
-                    || NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.LayoutReservation))
+            if (NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.Reservation)
                 && operation.TargetMethod.Name is "CaptureSnapshot" or "TryCompletePayloadReturn")
             {
                 if (transfer.ConditionalPending || !transfer.HasConstructedControl)
@@ -3523,12 +3506,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     operation.Syntax,
                     operation.TargetMethod.Name))
             {
-                return;
-            }
-
-            if (operation.TargetMethod.Name is "Access" or "Read")
-            {
-                ReportTransferViewEscapes(operation);
                 return;
             }
 
@@ -4927,9 +4904,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private bool IsTransferMoveInvocation(IOperation operation) =>
             operation is IInvocationOperation invocation
-            && (string.Equals(invocation.TargetMethod.Name, "Move", StringComparison.Ordinal) && NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Reservation)
-                || invocation.TargetMethod.Name is "Move" or "Activate" && NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.LayoutReservation)
-                || string.Equals(invocation.TargetMethod.Name, "Move", StringComparison.Ordinal) && NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.LayoutOwner))
+            && string.Equals(invocation.TargetMethod.Name, "Move", StringComparison.Ordinal)
+            && NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Reservation)
             && IsNativeTransfer(invocation.Type);
 
         private bool IsSharingTryAcquisition(IInvocationOperation invocation) =>
@@ -4952,15 +4928,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             && string.Equals(invocation.TargetMethod.Name, "TryWrite", StringComparison.Ordinal);
 
         private bool IsApplicationTryAcquisition(IInvocationOperation invocation) =>
-            ((NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.MemoryBudget)
-                    || NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Layout))
+            (NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.MemoryBudget)
                 && string.Equals(invocation.TargetMethod.Name, "TryReserve", StringComparison.Ordinal)
                 || NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Channel)
                     && string.Equals(invocation.TargetMethod.Name, "TryRead", StringComparison.Ordinal))
             && invocation.TargetMethod.ReturnType.SpecialType == SpecialType.System_Boolean
             && invocation.Arguments.Any(argument => argument.Parameter?.RefKind == RefKind.Out
                 && (NativeSymbols.Is(argument.Parameter.Type, _symbols.Reservation)
-                    || NativeSymbols.Is(argument.Parameter.Type, _symbols.LayoutReservation)
                     || NativeSymbols.Is(argument.Parameter.Type, _symbols.ChannelLease)));
 
         private static bool HasMarker(IMethodSymbol method, INamedTypeSymbol? marker) =>
@@ -4980,215 +4954,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
             && IsNativeWorkspace(argument.Parameter.Type)
             && argument.Parameter.DeclaringSyntaxReferences.Length != 0;
-
-        private void ReportTransferViewEscapes(
-            IInvocationOperation operation)
-        {
-            SemanticModel model = _context.Compilation.GetSemanticModel(
-                operation.Syntax.SyntaxTree);
-            foreach (IArgumentOperation argument in operation.Arguments)
-            {
-                AnonymousFunctionExpressionSyntax[] callbackSyntaxes = argument.Value.Syntax
-                    .DescendantNodesAndSelf()
-                    .OfType<AnonymousFunctionExpressionSyntax>()
-                    .ToArray();
-                if (callbackSyntaxes.Length != 0)
-                {
-                    ReportTransferViewSyntaxEscapes(callbackSyntaxes[0]);
-                }
-
-                foreach (AnonymousFunctionExpressionSyntax callbackSyntax in callbackSyntaxes)
-                {
-                    if (model.GetOperation(
-                        callbackSyntax,
-                        _context.CancellationToken) is not IAnonymousFunctionOperation callback)
-                    {
-                        continue;
-                    }
-
-                    IParameterSymbol[] viewParameters = callback.Symbol.Parameters
-                        .Where(parameter => IsNativeLeaseView(parameter.Type))
-                        .ToArray();
-                    if (viewParameters.Length == 0)
-                    {
-                        continue;
-                    }
-
-                    TransferViewEscapeWalker walker = new(
-                        this,
-                        viewParameters);
-                    walker.Visit(callback.Body);
-                }
-            }
-        }
-
-        private void ReportTransferViewSyntaxEscapes(
-            AnonymousFunctionExpressionSyntax callback)
-        {
-            string[] parameterNames = callback switch
-            {
-                SimpleLambdaExpressionSyntax simple =>
-                    [simple.Parameter.Identifier.ValueText],
-                ParenthesizedLambdaExpressionSyntax parenthesized =>
-                    parenthesized.ParameterList.Parameters
-                        .Select(parameter => parameter.Identifier.ValueText)
-                        .ToArray(),
-                AnonymousMethodExpressionSyntax anonymous =>
-                    anonymous.ParameterList?.Parameters
-                        .Select(parameter => parameter.Identifier.ValueText)
-                        .ToArray()
-                    ?? [],
-                _ => []
-            };
-            if (parameterNames.Length == 0)
-            {
-                return;
-            }
-
-            foreach (AnonymousFunctionExpressionSyntax nested in callback
-                .DescendantNodes()
-                .OfType<AnonymousFunctionExpressionSyntax>())
-            {
-                IdentifierNameSyntax? captured = nested
-                    .DescendantNodes()
-                    .OfType<IdentifierNameSyntax>()
-                    .FirstOrDefault(identifier => parameterNames.Contains(
-                        identifier.Identifier.ValueText,
-                        StringComparer.Ordinal));
-                if (captured is null)
-                {
-                    continue;
-                }
-
-                Report(
-                    NativeAllocationDiagnosticDescriptors.TransferViewEscape,
-                    nested,
-                    captured.Identifier.ValueText,
-                    "a nested callback");
-            }
-        }
-
-        private static IParameterReferenceOperation? FindViewParameterReference(
-            IOperation? operation,
-            IReadOnlyCollection<IParameterSymbol> viewParameters) =>
-            operation?.DescendantsAndSelf()
-                .OfType<IParameterReferenceOperation>()
-                .FirstOrDefault(reference => viewParameters.Any(parameter =>
-                    SymbolEqualityComparer.Default.Equals(parameter, reference.Parameter)));
-
-        private bool IsViewDerived(
-            IOperation? operation,
-            IReadOnlyCollection<IParameterSymbol> viewParameters) =>
-            operation is not null
-            && IsViewLikeType(operation.Type)
-            && FindViewParameterReference(operation, viewParameters) is not null;
-
-        private bool IsViewLikeType(ITypeSymbol? type)
-        {
-            if (IsNativeLeaseView(type))
-            {
-                return true;
-            }
-
-            if (type is not INamedTypeSymbol named)
-            {
-                return type?.TypeKind == TypeKind.Pointer;
-            }
-
-            string metadataName = named.OriginalDefinition.ToDisplayString();
-            return metadataName is "System.Span<T>"
-                or "System.ReadOnlySpan<T>";
-        }
-
-        private sealed class TransferViewEscapeWalker : OperationWalker
-        {
-            private readonly MethodFlowAnalyzer _analyzer;
-            private readonly IParameterSymbol[] _viewParameters;
-
-            internal TransferViewEscapeWalker(
-                MethodFlowAnalyzer analyzer,
-                IParameterSymbol[] viewParameters)
-            {
-                _analyzer = analyzer;
-                _viewParameters = viewParameters;
-            }
-
-            public override void VisitReturn(IReturnOperation operation)
-            {
-                if (_analyzer.IsViewDerived(
-                    operation.ReturnedValue,
-                    _viewParameters))
-                {
-                    _analyzer.Report(
-                        NativeAllocationDiagnosticDescriptors.TransferViewEscape,
-                        operation.Syntax,
-                        ViewName(operation.ReturnedValue),
-                        "the callback return");
-                }
-
-                base.VisitReturn(operation);
-            }
-
-            public override void VisitSimpleAssignment(
-                ISimpleAssignmentOperation operation)
-            {
-                if (_analyzer.IsViewDerived(
-                    operation.Value,
-                    _viewParameters)
-                    && operation.Target is IFieldReferenceOperation
-                        or IPropertyReferenceOperation
-                        or IArrayElementReferenceOperation)
-                {
-                    _analyzer.Report(
-                        NativeAllocationDiagnosticDescriptors.TransferViewEscape,
-                        operation.Syntax,
-                        ViewName(operation.Value),
-                        "a nonlocal assignment");
-                }
-
-                base.VisitSimpleAssignment(operation);
-            }
-
-            public override void VisitArgument(IArgumentOperation operation)
-            {
-                if (_analyzer.IsViewDerived(
-                    operation.Value,
-                    _viewParameters)
-                    && operation.Parameter?.ScopedKind == ScopedKind.None)
-                {
-                    string destination = operation.Parent is IInvocationOperation invocation
-                        ? invocation.TargetMethod.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)
-                        : "an unscoped call";
-                    _analyzer.Report(
-                        NativeAllocationDiagnosticDescriptors.TransferViewEscape,
-                        operation.Syntax,
-                        ViewName(operation.Value),
-                        destination);
-                }
-
-                base.VisitArgument(operation);
-            }
-
-            public override void VisitAnonymousFunction(
-                IAnonymousFunctionOperation operation)
-            {
-                IParameterReferenceOperation? captured = FindViewParameterReference(operation.Body, _viewParameters);
-                if (captured is not null)
-                {
-                    _analyzer.Report(
-                        NativeAllocationDiagnosticDescriptors.TransferViewEscape,
-                        operation.Syntax,
-                        captured.Parameter.Name,
-                        "a nested callback");
-                    return;
-                }
-
-                base.VisitAnonymousFunction(operation);
-            }
-
-            private string ViewName(IOperation? operation) =>
-                FindViewParameterReference(operation, _viewParameters)?.Parameter.Name ?? "view";
-        }
 
         private void RegisterOwner(IOperation operation)
         {
@@ -7613,7 +7378,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private bool IsHandleType(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.Handle);
         private bool IsNativeTransfer(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.Transfer);
         private bool IsNativeWorkspace(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.Workspace);
-        private bool IsNativeLeaseView(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.LeaseView);
         private bool IsNativePool(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.PoolLike);
         private bool IsNativeRegion(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.Region);
         private bool IsNativeArena(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.Arena);

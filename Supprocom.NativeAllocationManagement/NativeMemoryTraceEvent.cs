@@ -67,12 +67,8 @@ public enum NativeMemoryTraceKind
     ReservationReturnFailed,
     /// <summary>Terminal resource return completed after a move exhausted its checked authority version.</summary>
     ReservationAuthorityExhausted,
-    /// <summary>Checked typed-layout alignment is ready over actual admitted backing.</summary>
-    LayoutPrepared,
-    /// <summary>Every typed region and non-payload range finished initialization, before final publication.</summary>
-    LayoutInitialized,
     /// <summary>A generation relinquished deterministic cleanup to emergency finalization; its owned backing remains charged.</summary>
-    GenerationDetached,
+    GenerationDetached = 33,
     /// <summary>An ended generation retained backing while an entered operation or owning control remained active.</summary>
     GenerationRetired,
     /// <summary>A failed cleanup removed an ended generation's backing from every reusable bank without releasing its charge.</summary>
@@ -113,7 +109,7 @@ public readonly record struct NativeMemoryTraceEvent
     /// <summary>Gets the actual transition kind.</summary>
     public NativeMemoryTraceKind Kind { get; }
     /// <summary>Gets the kind-specific extent associated with the transition.</summary>
-    /// <remarks>Backing/admission events use the complete known native extent. LayoutPrepared uses payload extent including inter-region padding but excluding base-alignment slack; LayoutInitialized uses typed logical bytes. Ownership/copy events use their documented payload or backing extent.</remarks>
+    /// <remarks>Backing/admission events use the complete known native extent. Ownership/copy events use their documented payload or backing extent.</remarks>
     public nuint RequestedBytes { get; }
     /// <summary>Gets the previous complete extent for realloc, otherwise zero.</summary>
     public nuint PreviousBytes { get; }
@@ -123,7 +119,7 @@ public readonly record struct NativeMemoryTraceEvent
     public long ReservedBytes { get; }
     /// <summary>Gets the owner-local backing acquisition ordinal when supplied, otherwise unavailable.</summary>
     public long? AllocationOrdinal { get; }
-    /// <summary>Gets the ownership control, fast-pool movement token, typed-layout identity for layout preparation/initialization, operation-specific detach identity, or actual generation, as defined by the event kind; otherwise unavailable.</summary>
+    /// <summary>Gets the ownership control, fast-pool movement token, operation-specific detach identity, or actual generation, as defined by the event kind; otherwise unavailable.</summary>
     public long? CorrelationId { get; internal init; }
     /// <summary>Gets the actual allocator generation for generation lifecycle transitions, including generation zero; otherwise unavailable.</summary>
     public long? Generation => Kind is NativeMemoryTraceKind.GenerationDetached

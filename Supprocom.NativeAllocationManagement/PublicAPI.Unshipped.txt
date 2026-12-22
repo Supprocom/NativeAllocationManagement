@@ -550,3 +550,100 @@ Supprocom.NativeAllocationManagement.NativeChannelLease<T>.Clear() -> void
 Supprocom.NativeAllocationManagement.NativeChannelLease<T>.Dispose() -> void
 Supprocom.NativeAllocationManagement.NativeChannelLease<T>.Length.get -> int
 Supprocom.NativeAllocationManagement.NativeChannelLease<T>.NativeChannelLease() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayout.Alignment.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayout.BackingBytes.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayout.ExtentBytes.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayout.Id.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayout.LogicalBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayout.MetadataFieldBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayout.RegionCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayout.TryReserve(Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, out Supprocom.NativeAllocationManagement.NativeLayoutReservation? reservation, out Supprocom.NativeAllocationManagement.NativeMemoryAdmissionExhaustionReason reason) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutAction<TState>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutBuilder
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutBuilder.Add<T>(int length, int alignment = 0) -> Supprocom.NativeAllocationManagement.NativeLayoutField<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutBuilder.Build() -> Supprocom.NativeAllocationManagement.NativeLayout!
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutBuilder.NativeLayoutBuilder(int regionCapacity) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutField<T>.Index.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutField<T>.LayoutId.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutFunc<TState, TResult>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutInitializer<TState>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutOwner
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutOwner.Access<TState>(TState state, Supprocom.NativeAllocationManagement.NativeLayoutAction<TState>! action) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutOwner.CaptureSnapshot() -> Supprocom.NativeAllocationManagement.NativeLayoutStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutOwner.DetachField<T>(Supprocom.NativeAllocationManagement.NativeLayoutField<T> field, Supprocom.NativeAllocationManagement.NativeMemoryBudget! budget, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutOwner.Dispose() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutOwner.Id.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutOwner.NativeLayoutOwner() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutOwner.Read<TState, TResult>(TState state, Supprocom.NativeAllocationManagement.NativeLayoutFunc<TState, TResult>! action) -> TResult
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutOwner.TryCompletePayloadReturn() -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutReservation
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutReservation.CaptureSnapshot() -> Supprocom.NativeAllocationManagement.NativeLayoutStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutReservation.Dispose() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutReservation.Id.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutReservation.NativeLayoutReservation() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutReservation.PrepareBacking(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutReservation.TryCompletePayloadReturn() -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.AlignmentSlackBytes.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.AlignmentSlackBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.CopiedBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.CopiedBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.DescriptorFieldBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.DescriptorFieldBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.DetachedOwnerCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.DetachedOwnerCount.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.Equals(Supprocom.NativeAllocationManagement.NativeLayoutStatistics other) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.HistoryOverflowed.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.HistoryOverflowed.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.InitializationCompleted.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.InitializationCompleted.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.InitializedRegionCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.InitializedRegionCount.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.InterRegionPaddingBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.InterRegionPaddingBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.LayoutExtentBytes.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.LayoutExtentBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.LayoutId.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.LayoutId.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.LayoutIsPrepared.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.LayoutIsPrepared.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.LogicalInitializedBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.LogicalInitializedBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.NativeLayoutStatistics() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.Ownership.get -> Supprocom.NativeAllocationManagement.NativeTransferStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.Ownership.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.PayloadAlignment.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.PayloadAlignment.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.PayloadOffsetBytes.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.PayloadOffsetBytes.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.RegionCount.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.RegionCount.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.Reservation.get -> Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutStatistics.Reservation.init -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutView
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutView.NativeLayoutView() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutView.Region<T>(Supprocom.NativeAllocationManagement.NativeLayoutField<T> field) -> System.Span<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutWriter
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutWriter.NativeLayoutWriter() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeLayoutWriter.Region<T>(Supprocom.NativeAllocationManagement.NativeLayoutField<T> field) -> Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.LayoutInitialized = 32 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.LayoutPrepared = 31 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind
+*REMOVED*const Supprocom.NativeAllocationManagement.NativeLayoutBuilder.MaximumRegionCount = 64 -> int
+*REMOVED*override Supprocom.NativeAllocationManagement.NativeLayoutStatistics.GetHashCode() -> int
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeLayoutOwner.Move(ref Supprocom.NativeAllocationManagement.NativeLayoutOwner? source) -> Supprocom.NativeAllocationManagement.NativeLayoutOwner
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeLayoutReservation.Activate<TState>(ref Supprocom.NativeAllocationManagement.NativeLayoutReservation? source, TState state, Supprocom.NativeAllocationManagement.NativeLayoutInitializer<TState>! initializer, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Supprocom.NativeAllocationManagement.NativeLayoutOwner
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeLayoutReservation.Move(ref Supprocom.NativeAllocationManagement.NativeLayoutReservation? source) -> Supprocom.NativeAllocationManagement.NativeLayoutReservation
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeLayoutStatistics.operator !=(Supprocom.NativeAllocationManagement.NativeLayoutStatistics left, Supprocom.NativeAllocationManagement.NativeLayoutStatistics right) -> bool
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeLayoutStatistics.operator ==(Supprocom.NativeAllocationManagement.NativeLayoutStatistics left, Supprocom.NativeAllocationManagement.NativeLayoutStatistics right) -> bool
+*REMOVED*virtual Supprocom.NativeAllocationManagement.NativeLayoutAction<TState>.Invoke(scoped Supprocom.NativeAllocationManagement.NativeLayoutView view, scoped TState state) -> void
+*REMOVED*virtual Supprocom.NativeAllocationManagement.NativeLayoutFunc<TState, TResult>.Invoke(scoped Supprocom.NativeAllocationManagement.NativeLayoutView view, scoped TState state) -> TResult
+*REMOVED*virtual Supprocom.NativeAllocationManagement.NativeLayoutInitializer<TState>.Invoke(scoped Supprocom.NativeAllocationManagement.NativeLayoutWriter writer, scoped TState state) -> void
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeLayoutStatistics.Equals(object obj) -> bool
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeLayoutStatistics.ToString() -> string
+Supprocom.NativeAllocationManagement.NativeLayout.NativeLayout() -> void
+Supprocom.NativeAllocationManagement.NativeLayout.ByteLength.get -> int
+Supprocom.NativeAllocationManagement.NativeLayout.Add<T>(int length, int alignment = 0) -> Supprocom.NativeAllocationManagement.NativeLayoutField<T>
+Supprocom.NativeAllocationManagement.NativeLayoutField<T>.Offset.get -> int
+Supprocom.NativeAllocationManagement.NativeLayoutField<T>.Length.get -> int
+Supprocom.NativeAllocationManagement.NativeLayoutField<T>.In(System.Span<byte> block) -> System.Span<T>
+Supprocom.NativeAllocationManagement.NativeLayoutField<T>.In(System.ReadOnlySpan<byte> block) -> System.ReadOnlySpan<T>
