@@ -5484,19 +5484,27 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     .DescendantNodesAndSelf()
                     .OfType<InvocationExpressionSyntax>())
                 {
-                    if (invocation.Expression is not MemberAccessExpressionSyntax member)
+                    // "owner.Dispose()" and "owner?.Dispose()".
+                    (ExpressionSyntax? target, SimpleNameSyntax? name) = invocation.Expression switch
+                    {
+                        MemberAccessExpressionSyntax member => (member.Expression, member.Name),
+                        MemberBindingExpressionSyntax binding when invocation.Parent is ConditionalAccessExpressionSyntax conditional =>
+                            (conditional.Expression, binding.Name),
+                        _ => ((ExpressionSyntax?)null, (SimpleNameSyntax?)null)
+                    };
+                    if (target is null || name is null)
                     {
                         continue;
                     }
 
-                    string lifecycleName = member.Name.Identifier.ValueText;
+                    string lifecycleName = name.Identifier.ValueText;
                     if (lifecycleName is not ("Dispose"
                         or "Reset" or "RecycleScoped" or "MaintainRetention" or "Retire"))
                     {
                         continue;
                     }
 
-                    ISymbol? receiver = model.GetSymbolInfo(member.Expression, _context.CancellationToken).Symbol;
+                    ISymbol? receiver = model.GetSymbolInfo(target, _context.CancellationToken).Symbol;
                     if (!SymbolEqualityComparer.Default.Equals(receiver, owner.Symbol))
                     {
                         continue;
