@@ -23,26 +23,8 @@ public enum NativeMemoryTraceKind
     Prepared,
     /// <summary>A maintenance trim physically released backing.</summary>
     Trimmed,
-    /// <summary>An independently owning immutable binding was published.</summary>
-    Shared,
-    /// <summary>A control-only weak observer was published.</summary>
-    WeakCreated,
-    /// <summary>A weak observer successfully acquired strong ownership.</summary>
-    WeakUpgraded,
-    /// <summary>A weak upgrade was refused for expiration or prepared capacity exhaustion.</summary>
-    UpgradeRejected,
-    /// <summary>One independently acquired strong or weak binding was released.</summary>
-    OwnershipReleased,
-    /// <summary>Payload authority was returned after the last strong binding and entered reader.</summary>
-    PayloadReturned,
-    /// <summary>A bounded explicit copy into independent unique ownership completed.</summary>
-    Detached,
-    /// <summary>Unique payload authority was returned; pooled backing may remain reusable and charged.</summary>
-    UniqueReturned,
     /// <summary>A destructive unique move published its next non-reusable authority version.</summary>
-    Moved,
-    /// <summary>A consumed unique source awaits its last entered borrow or cleanup retry.</summary>
-    Retired,
+    Moved = 17,
     /// <summary>A generation relinquished deterministic cleanup to emergency finalization; its owned backing remains charged.</summary>
     GenerationDetached = 33,
     /// <summary>An ended generation retained backing while an entered operation or owning control remained active.</summary>
@@ -85,7 +67,7 @@ public readonly record struct NativeMemoryTraceEvent
     /// <summary>Gets the actual transition kind.</summary>
     public NativeMemoryTraceKind Kind { get; }
     /// <summary>Gets the kind-specific extent associated with the transition.</summary>
-    /// <remarks>Backing/admission events use the complete known native extent. Ownership/copy events use their documented payload or backing extent.</remarks>
+    /// <remarks>Backing/admission events use the complete known native extent. Movement events use the requested slot or block extent.</remarks>
     public nuint RequestedBytes { get; }
     /// <summary>Gets the previous complete extent for realloc, otherwise zero.</summary>
     public nuint PreviousBytes { get; }
@@ -95,7 +77,7 @@ public readonly record struct NativeMemoryTraceEvent
     public long ReservedBytes { get; }
     /// <summary>Gets the owner-local backing acquisition ordinal when supplied, otherwise unavailable.</summary>
     public long? AllocationOrdinal { get; }
-    /// <summary>Gets the ownership control, fast-pool movement token, operation-specific detach identity, or actual generation, as defined by the event kind; otherwise unavailable.</summary>
+    /// <summary>Gets the lease movement token or actual generation, as defined by the event kind; otherwise unavailable.</summary>
     public long? CorrelationId { get; internal init; }
     /// <summary>Gets the actual allocator generation for generation lifecycle transitions, including generation zero; otherwise unavailable.</summary>
     public long? Generation => Kind is NativeMemoryTraceKind.GenerationDetached

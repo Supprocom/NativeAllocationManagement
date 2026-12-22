@@ -143,7 +143,7 @@ for (int index = 0; index < count; index++)
 |---|---|
 | `Sequence` | Event number. |
 | `TimestampTicks` | `Stopwatch` ticks; divide by `Stopwatch.Frequency`. Not UTC. |
-| `Kind` | What happened: `Admitted`, `Allocated`, `Reallocated`, `Released`, `Rejected`, `AcquisitionFailed`, plus sharing, page and generation kinds. |
+| `Kind` | What happened: `Admitted`, `Allocated`, `Reallocated`, `Released`, `Rejected`, `AcquisitionFailed`, plus page and generation kinds. |
 | `RequestedBytes` | The size the event is about. Backing and admission events use the full native block; layout and copy events use the data size. |
 | `PreviousBytes` | The extent before a `Reallocated` event; zero for every other kind. |
 | `CommittedBytes`, `ReservedBytes` | Budget totals after the transition. |

@@ -18,7 +18,7 @@ public sealed class NativeEventDiagnosticContractTests
         foreach (string key in new[] { "consistency", "resetPolicy", "identityPolicy", "units", "overflow", "unreviewedScope" })
             Assert.False(string.IsNullOrWhiteSpace(registry.GetProperty(key).GetString()), key);
         JsonElement[] entries = registry.GetProperty("events").EnumerateArray().ToArray();
-        Assert.Equal(23, entries.Length);
+        Assert.Equal(14, entries.Length);
         Assert.Equal(Enum.GetNames<NativeMemoryTraceKind>().Order(StringComparer.Ordinal),
             entries.Select(static entry => entry.GetProperty("name").GetString()!).Order(StringComparer.Ordinal), StringComparer.Ordinal);
         foreach (JsonElement entry in entries)
@@ -101,34 +101,6 @@ public sealed class NativeEventDiagnosticContractTests
             NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationRetired, 64, 0, 0, 17, correlation: 2, generation: 2),
             NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationQuarantined, 64, 0, 0, 17, correlation: 2, generation: 2),
             NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.GenerationReleased, 64, 0, 0, 17, correlation: 2, generation: 2)
-        ]);
-    }
-
-    [Fact]
-    public void LegacyRemovedFeatureTraceKindsRemainValueRepresentable()
-    {
-        NativeMemoryBudget budget = new(128, 64);
-        long before = Stopwatch.GetTimestamp();
-        budget.RecordOwnershipTransition(NativeMemoryTraceKind.Shared, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
-        budget.RecordOwnershipTransition(NativeMemoryTraceKind.WeakCreated, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
-        budget.RecordOwnershipTransition(NativeMemoryTraceKind.WeakUpgraded, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
-        budget.RecordOwnershipTransition(NativeMemoryTraceKind.UpgradeRejected, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
-        budget.RecordOwnershipTransition(NativeMemoryTraceKind.OwnershipReleased, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
-        budget.RecordOwnershipTransition(NativeMemoryTraceKind.PayloadReturned, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
-        budget.RecordOwnershipTransition(NativeMemoryTraceKind.Detached, ownerId: 19, correlationId: 37, bytes: 16, allocationOrdinal: 1);
-        budget.RecordOwnershipTransition(NativeMemoryTraceKind.UniqueReturned, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
-        budget.RecordOwnershipTransition(NativeMemoryTraceKind.Retired, ownerId: 19, correlationId: 31, bytes: 64, allocationOrdinal: 1);
-        NativeEventDiagnosticOracle.Verify(budget, before,
-        [
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Shared, 64, 0, 0, 19, ordinal: 1, correlation: 31),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.WeakCreated, 64, 0, 0, 19, ordinal: 1, correlation: 31),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.WeakUpgraded, 64, 0, 0, 19, ordinal: 1, correlation: 31),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.UpgradeRejected, 64, 0, 0, 19, ordinal: 1, correlation: 31),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.OwnershipReleased, 64, 0, 0, 19, ordinal: 1, correlation: 31),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.PayloadReturned, 64, 0, 0, 19, ordinal: 1, correlation: 31),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Detached, 16, 0, 0, 19, ordinal: 1, correlation: 37),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.UniqueReturned, 64, 0, 0, 19, ordinal: 1, correlation: 31),
-            NativeEventDiagnosticOracle.Item(NativeMemoryTraceKind.Retired, 64, 0, 0, 19, ordinal: 1, correlation: 31)
         ]);
     }
 
