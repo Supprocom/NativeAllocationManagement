@@ -39,6 +39,7 @@ internal static class LeaseViewFlow
         private readonly Dictionary<ISymbol, HashSet<ISymbol>> _groups = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<ISymbol, ImmutableArray<SpanFact>> _origins = new(SymbolEqualityComparer.Default);
         private readonly HashSet<CaptureId> _aliases = [];
+        private readonly HashSet<CaptureId> _copies = [];
         private readonly List<ControlFlowRegion> _tries = [];
         private ImmutableArray<ControlFlowRegion> _tryRegions;
         private readonly List<Scope> _active = [];
@@ -99,10 +100,11 @@ internal static class LeaseViewFlow
         // Locals joined by `ref Span<int> r = ref s;` are one variable: a write to any adds to all.
         internal HashSet<ISymbol>? GroupOf(ISymbol symbol) => _groups.TryGetValue(symbol, out HashSet<ISymbol>? group) ? group : null;
 
+        // A capture that is also read as a value is a copy (`t with { F = v }` assigns into one): it stands for itself.
         // A capture of an assignment target or `out` argument (capturing is no use), or of a `ref` argument or mutable
         // ref struct receiver (capturing is a use), stands for the variable it captured.
         internal IOperation? Substitute(CaptureId id) =>
-            (_targets.Contains(id) || _aliases.Contains(id)) && CapturedValues(id).Length == 1
+            (_targets.Contains(id) || _aliases.Contains(id)) && !_copies.Contains(id) && CapturedValues(id).Length == 1
             && Unwrap(CapturedValues(id)[0]) is ILocalReferenceOperation or IParameterReferenceOperation or IDeclarationExpressionOperation
                 or IFlowCaptureReferenceOperation or IFieldReferenceOperation
                 ? Unwrap(CapturedValues(id)[0])
@@ -250,14 +252,8 @@ internal static class LeaseViewFlow
             {
                 if (Unwrap(argument.Value) is IFlowCaptureReferenceOperation capture)
                 {
-                    if (argument.Parameter?.RefKind == RefKind.Out)
-                    {
-                        _targets.Add(capture.Id);
-                    }
-                    else if (argument.Parameter?.RefKind == RefKind.Ref)
-                    {
-                        _aliases.Add(capture.Id);
-                    }
+                    RefKind kind = argument.Parameter?.RefKind ?? RefKind.None;
+                    (kind switch { RefKind.Out => _targets, RefKind.Ref => _aliases, _ => _copies }).Add(capture.Id);
                 }
             }
 
@@ -270,6 +266,11 @@ internal static class LeaseViewFlow
 
         private void CollectAssignment(ISimpleAssignmentOperation assignment)
         {
+            if (Unwrap(assignment.Value) is IFlowCaptureReferenceOperation read)
+            {
+                _copies.Add(read.Id);
+            }
+
             IOperation target = Unwrap(assignment.Target);
             IOperation? holder = target is IFieldReferenceOperation field ? field.Instance
                 : target is IPropertyReferenceOperation property ? property.Instance : null;
@@ -450,7 +451,7 @@ internal static class LeaseViewFlow
                 case IFlowCaptureReferenceOperation capture:
                     return Read(capture.Id);
                 case IFieldReferenceOperation or IPropertyReferenceOperation when FieldOf(op) is { } field:
-                    return CarryField(field, InstanceOf(op), byRef);
+                    return CarryField(field, InstanceOf(op));
                 case IArrayElementReferenceOperation or ILiteralOperation or IDefaultValueOperation
                     or ICollectionExpressionOperation or IInstanceReferenceOperation:
                     return None;
@@ -489,9 +490,9 @@ internal static class LeaseViewFlow
             }
 
             ImmutableHashSet<SpanFact> result = None;
-            if (call is IObjectCreationOperation creation)
+            if (call is IObjectCreationOperation { Initializer: { } initializer })
             {
-                result = result.Union(CarryInitializer(creation.Initializer));
+                result = result.Union(CarryInitializer(initializer));
             }
 
             if (member is null)
@@ -541,7 +542,7 @@ internal static class LeaseViewFlow
                 ? None
                 : Union(initializer.Initializers.OfType<ISimpleAssignmentOperation>().Select(assigned => Carry(assigned.Value, assigned.IsRef)));
 
-        private ImmutableHashSet<SpanFact> CarryField(IFieldSymbol field, IOperation? instance, bool byRef)
+        private ImmutableHashSet<SpanFact> CarryField(IFieldSymbol field, IOperation? instance)
         {
             if (field.IsStatic || instance is not { Type.IsValueType: true })
             {
@@ -618,7 +619,7 @@ internal static class LeaseViewFlow
         };
 
         private ImmutableHashSet<SpanFact> Read(object variable) =>
-            Union(_state.Map.Where(pair => pair.Key.Variable.Equals(variable) || Key.SameVariable(pair.Key.Variable, variable)).Select(pair => pair.Value));
+            Union(_state.Map.Where(pair => Key.SameVariable(pair.Key.Variable, variable)).Select(pair => pair.Value));
 
         // A field's own entry and the whole-variable entry can both exist (after a join or a mutating call).
         private ImmutableHashSet<SpanFact> ReadField(object variable, IFieldSymbol field) =>
