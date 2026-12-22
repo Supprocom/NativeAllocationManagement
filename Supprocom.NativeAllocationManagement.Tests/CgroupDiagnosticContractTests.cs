@@ -44,6 +44,9 @@ public sealed class CgroupDiagnosticContractTests
     [InlineData("0::/job", null, null, null)]
     [InlineData("0::/job", "malformed", null, null)]
     [InlineData("0::/tenant/job", "1 0 0:1 / /all rw - cgroup2 cgroup rw\n2 0 0:1 /tenant /bound rw-cgroup2 cgroup rw", null, null)]
+    [InlineData("0::/tenant/job", "1 0 0:1 / /all rw - cgroup2 cgroup rw\n2 0 0:1 /tenant /bound - cgroup2 cgroup rw", null, null)]
+    [InlineData("0::/tenant/job", "1 0 0:1 / /all rw - cgroup2 cgroup rw\n2 0 0:1 /tenant /bound\\999 rw - cgroup2 cgroup rw", null, null)]
+    [InlineData("0::/job", "1 0 0:1 / /scratch rw - tmpfs  rw\n2 0 0:1 / /cg rw - cgroup2 cgroup rw", null, "/cg/job")]
     public void ActualMountRootsControllersEscapesAndAmbiguityAreResolved(string? membership, string? mounts, string? controller, string? expected) =>
         Assert.Equal(expected, ExternalObservation.ResolveCgroupDirectory(membership, mounts, controller));
 

@@ -44,13 +44,16 @@ public static class ExternalObservation
             // most specific one, so choosing among the others could observe the wrong cgroup.
             if (halves.Length != 2) return null;
             string[] fields = halves[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            string[] filesystem = halves[1].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (fields.Length < 6 || filesystem.Length != 3 || (controller is null
+            string[] filesystem = halves[1].Split(' ');
+            // A line that is cut short is as unreadable as one without its separator.
+            if (fields.Length < 6 || filesystem.Length < 3) return null;
+            if (filesystem.Length != 3 || (controller is null
                 ? !string.Equals(filesystem[0], "cgroup2", StringComparison.Ordinal)
                 : !string.Equals(filesystem[0], "cgroup", StringComparison.Ordinal) || !filesystem[2].Split(',').Contains(controller, StringComparer.Ordinal))) continue;
             string? root = DecodeMountPath(fields[3]);
             string? point = DecodeMountPath(fields[4]);
-            if (root is null || point is null || !ValidCgroupPath(root) || !ValidCgroupPath(point)) continue;
+            if (root is null || point is null) return null;
+            if (!ValidCgroupPath(root) || !ValidCgroupPath(point)) continue;
             root = root.TrimEnd('/');
             if (root.Length == 0) root = "/";
             string relative;
