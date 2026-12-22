@@ -64,7 +64,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     private const uint PageMask = (1u << PageShift) - 1;
     private const int PageCount = 1024;
     private const uint NoEntry = uint.MaxValue;
-    private const long ReuseLimitBytes = 1024 * 1024;
 
     private static class ReuseSlot
     {
@@ -2515,7 +2514,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return;
         }
 
-        if (_budget?.TraceEnabled != true && _retainedBytes > ReuseLimitBytes)
+        if (_budget?.TraceEnabled != true && _retainedBytes > NativeReuseLimits.ThreadReuseLimitBytes)
         {
             KeepLargeStandaloneBlocks();
         }
@@ -2577,7 +2576,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return TryKeepBudgeted(thread, budget);
         }
 
-        if (_retainedBytes > ReuseLimitBytes)
+        if (_retainedBytes > NativeReuseLimits.ThreadReuseLimitBytes)
         {
             return false;
         }
@@ -2608,7 +2607,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return false;
         }
 
-        if (_retainedBytes > ReuseLimitBytes)
+        if (_retainedBytes > NativeReuseLimits.ThreadReuseLimitBytes)
         {
             FreeStorageOverReuseLimit();
         }
@@ -2624,7 +2623,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         nint condemnedHead = 0;
         ulong touchedClasses = 0;
         long targetRetained = _retainedBytes;
-        while (targetRetained > ReuseLimitBytes)
+        while (targetRetained > NativeReuseLimits.ThreadReuseLimitBytes)
         {
             int largestStandalone = -1;
             nuint largestBytes = 0;

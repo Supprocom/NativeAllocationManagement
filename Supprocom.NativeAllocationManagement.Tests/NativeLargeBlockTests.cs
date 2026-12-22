@@ -156,8 +156,8 @@ public sealed unsafe class NativeLargeBlockTests
     [Fact]
     public void SmallBlocksAreNotKept()
     {
-        void* block = NativeMemory.AlignedAlloc(NativeLargeBlocks.MinimumBytes - 64, NativeSegment.Alignment);
-        Assert.False(NativeLargeBlocks.TryKeep(block, NativeLargeBlocks.MinimumBytes - 64, NativeMemoryAccounting.CurrentMetricsEpoch));
+        void* block = NativeMemory.AlignedAlloc(NativeReuseLimits.LargeBlockMinimumBytes - 64, NativeSegment.Alignment);
+        Assert.False(NativeLargeBlocks.TryKeep(block, NativeReuseLimits.LargeBlockMinimumBytes - 64, NativeMemoryAccounting.CurrentMetricsEpoch));
         NativeMemory.AlignedFree(block);
     }
 

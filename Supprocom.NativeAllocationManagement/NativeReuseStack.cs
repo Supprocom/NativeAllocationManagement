@@ -19,7 +19,6 @@ internal sealed class NativeReuseStack<T>
     where T : class
 {
     internal const int MaxCount = 256;
-    internal const long LimitBytes = 512 * 1024;
 
     private Entry[] _entries = new Entry[16];
     private int _count;
@@ -30,7 +29,7 @@ internal sealed class NativeReuseStack<T>
     // Whether an owner retaining this many bytes can be kept.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool HasRoom(long bytes) =>
-        _count != MaxCount && bytes <= LimitBytes - _retainedBytes;
+        _count != MaxCount && bytes <= NativeReuseLimits.NestedReuseLimitBytes - _retainedBytes;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void Push(T item, long bytes)

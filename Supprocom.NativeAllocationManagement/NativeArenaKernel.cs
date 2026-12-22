@@ -45,7 +45,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     // thread creates, with its one segment if it had one: an arena made for
     // one scope then allocates no native memory and no kernel, only the small
     // public object. A larger segment goes to NativeLargeBlocks instead.
-    private const long ReuseLimitBytes = 1024 * 1024;
 
     // Each NativeArena binds one lifetime of its kernel; a reused kernel starts
     // the next. Generations keep counting across lifetimes, so a lease of an
@@ -695,7 +694,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         ArenaSegmentHeader* keep = null;
         for (ArenaSegmentHeader* segment = _ordinary.First; segment != null; segment = segment->Next)
         {
-            if ((long)segment->Capacity <= ReuseLimitBytes
+            if ((long)segment->Capacity <= NativeReuseLimits.ThreadReuseLimitBytes
                 && (keep == null || segment->Capacity > keep->Capacity))
             {
                 keep = segment;
@@ -749,7 +748,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         ArenaSegmentHeader* keep = null;
         for (ArenaSegmentHeader* segment = _ordinary.First; segment != null; segment = segment->Next)
         {
-            if ((long)segment->Capacity <= ReuseLimitBytes
+            if ((long)segment->Capacity <= NativeReuseLimits.ThreadReuseLimitBytes
                 && (keep == null || segment->Capacity > keep->Capacity))
             {
                 keep = segment;

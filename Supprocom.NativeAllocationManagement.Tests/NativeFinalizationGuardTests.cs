@@ -93,7 +93,7 @@ public sealed class NativeFinalizationGuardTests
     }
 
     // The thread keeps the first region in its slot and the next two on its
-    // reuse stack, which then holds 400,000 of its 512 KiB; the fourth does
+    // reuse stack, which then holds 400,000 of NestedReuseLimitBytes; the fourth does
     // not fit, and its segment is too small for the large-block cache.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void DisposeUnkeptRegion()

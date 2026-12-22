@@ -166,7 +166,7 @@ internal static unsafe class NativeBlockAllocator
             }
 
             if (budget is null
-                && (byteLength >= NativeLargeBlocks.MinimumBytes || block.ByteLength >= NativeLargeBlocks.MinimumBytes)
+                && (byteLength >= NativeReuseLimits.LargeBlockMinimumBytes || block.ByteLength >= NativeReuseLimits.LargeBlockMinimumBytes)
                 && TryMoveThroughLargeBlocks(block, byteLength, ownerId, out NativeBlock moved))
             {
                 acquired = true;
@@ -216,7 +216,7 @@ internal static unsafe class NativeBlockAllocator
         {
             blockBytes = keptBytes;
         }
-        else if (block.ByteLength >= NativeLargeBlocks.MinimumBytes && !NativeMemoryTestHooks.FaultInjectionPending)
+        else if (block.ByteLength >= NativeReuseLimits.LargeBlockMinimumBytes && !NativeMemoryTestHooks.FaultInjectionPending)
         {
             memory = NativeMemory.AlignedAlloc(byteLength, BlockAlignment);
             if (memory == null)

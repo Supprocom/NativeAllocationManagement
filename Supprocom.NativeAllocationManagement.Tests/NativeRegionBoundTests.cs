@@ -12,7 +12,7 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 [Collection(ProcessCounterGroup.Name)]
 public sealed class NativeRegionBoundTests
 {
-    private const int Limit = (int)NativeRegionKernel.ReuseLimitBytes;
+    private static readonly int Limit = (int)NativeReuseLimits.ThreadReuseLimitBytes;
 
     [Fact]
     public void AnElementAlignedLeaseEndingAtTheLargestKeptSegmentsEndStaysInside()

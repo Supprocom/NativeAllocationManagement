@@ -16,8 +16,6 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     // segment within the limit, so a region that grew starts the next one at
     // that size. A larger segment would be mapped fresh, page by page, for
     // every region that needs it.
-    internal const long ReuseLimitBytes = 1024 * 1024;
-
     private readonly NativeMemoryReturn _returnMemoryOnDispose;
     private NativeMemoryBudget? _budget;
     internal long Id { get; private set; } = NativeOwnerIdentity.Next();
@@ -255,7 +253,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         RegionSegmentHeader* keep = null;
         for (RegionSegmentHeader* segment = _firstSegment; segment != null; segment = segment->Next)
         {
-            if ((long)segment->Capacity <= ReuseLimitBytes
+            if ((long)segment->Capacity <= NativeReuseLimits.ThreadReuseLimitBytes
                 && (keep == null || segment->Capacity > keep->Capacity))
             {
                 keep = segment;
@@ -320,7 +318,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         RegionSegmentHeader* keep = null;
         for (RegionSegmentHeader* segment = _firstSegment; segment != null; segment = segment->Next)
         {
-            if ((long)segment->Capacity <= ReuseLimitBytes
+            if ((long)segment->Capacity <= NativeReuseLimits.ThreadReuseLimitBytes
                 && (keep == null || segment->Capacity > keep->Capacity))
             {
                 keep = segment;
@@ -808,7 +806,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         // A kernel in its thread's slot holds at most one segment within the
         // reuse limit, which its inlined disposal relies on: past that it leaves
         // the slot, and its disposal trims it and puts it back.
-        if ((segment != _firstSegment || (long)capacity > ReuseLimitBytes)
+        if ((segment != _firstSegment || (long)capacity > NativeReuseLimits.ThreadReuseLimitBytes)
             && ReferenceEquals(_ownerThread.ReusableRegion, this))
         {
             _ownerThread.ReusableRegion = null;

@@ -548,7 +548,7 @@ public sealed class NativeRegionSimpleTests
             past.Dispose();
             Assert.True(NativeRegionKernel.HasReusableKernelForTest);
             NativeRegion after = new();
-            Assert.True(after.GetStatistics().RetainedBytes <= 1024 * 1024);
+            Assert.True(after.GetStatistics().RetainedBytes <= NativeReuseLimits.ThreadReuseLimitBytes);
             after.Dispose();
         });
     }

@@ -8,8 +8,8 @@ namespace Supprocom.NativeAllocationManagement;
 // with a fixed mmap threshold, and every page then faults on first touch: a
 // region, arena or transfer made per use with 2 MiB of storage took
 // 810-870 us instead of ArrayPool's 1.6 us, slower than new byte[]. The
-// per-thread reuse slots keep at most 1 MiB, so this cache takes what they
-// cannot.
+// per-thread reuse slots keep at most ThreadReuseLimitBytes (see
+// NativeReuseLimits), so this cache takes what they cannot.
 //
 // Bounded in count and bytes; when full, the oldest block is freed. A block
 // not taken again before the next full collection after it was kept is freed
@@ -23,15 +23,9 @@ namespace Supprocom.NativeAllocationManagement;
 // fault.
 internal static unsafe class NativeLargeBlocks
 {
-    internal const nuint MinimumBytes = 256 * 1024;
-    internal const nuint LimitBytes = 64 * 1024 * 1024;
-    // Room for a block between one owner's return and its next use on many
-    // threads at once; the bytes bound is what limits what is kept.
-    private const int Capacity = 32;
-
     private static readonly Lock s_gate = new();
     // Oldest first.
-    private static readonly Entry[] s_entries = new Entry[Capacity];
+    private static readonly Entry[] s_entries = new Entry[NativeReuseLimits.LargeBlockCapacity];
     private static int s_count;
     private static nuint s_bytes;
     private static int s_collections;
@@ -105,7 +99,7 @@ internal static unsafe class NativeLargeBlocks
         blockBytes = 0;
         metricsEpoch = 0;
         if (Volatile.Read(ref s_count) == 0
-            || byteLength < MinimumBytes
+            || byteLength < NativeReuseLimits.LargeBlockMinimumBytes
             || NativeMemoryTestHooks.FaultInjectionPending)
         {
             return null;
@@ -145,8 +139,8 @@ internal static unsafe class NativeLargeBlocks
     // must free it.
     internal static bool TryKeep(void* block, nuint blockBytes, long metricsEpoch)
     {
-        if (blockBytes < MinimumBytes
-            || blockBytes > LimitBytes
+        if (blockBytes < NativeReuseLimits.LargeBlockMinimumBytes
+            || blockBytes > NativeReuseLimits.LargeBlockLimitBytes
             || NativeMemoryTestHooks.FaultInjectionPending)
         {
             return false;
@@ -157,24 +151,42 @@ internal static unsafe class NativeLargeBlocks
             StartTrimmer();
         }
 
-        Span<Entry> evicted = stackalloc Entry[Capacity];
-        int evictedCount = 0;
-        lock (s_gate)
+        // One eviction a pass, freed after the lock is left: no list of them.
+        while (true)
         {
-            while (s_count == Capacity || s_bytes + blockBytes > LimitBytes)
+            Entry evicted = default;
+            bool kept = false;
+            lock (s_gate)
             {
-                evicted[evictedCount++] = s_entries[0];
-                RemoveAt(0);
+                if (!HasRoom(blockBytes))
+                {
+                    evicted = s_entries[0];
+                    RemoveAt(0);
+                }
+
+                if (HasRoom(blockBytes))
+                {
+                    s_entries[s_count] = new Entry(block, blockBytes, metricsEpoch, s_collections);
+                    s_bytes += blockBytes;
+                    Volatile.Write(ref s_count, s_count + 1);
+                    kept = true;
+                }
             }
 
-            s_entries[s_count] = new Entry(block, blockBytes, metricsEpoch, s_collections);
-            s_bytes += blockBytes;
-            Volatile.Write(ref s_count, s_count + 1);
-        }
+            if (evicted.Pointer != null)
+            {
+                Free(in evicted);
+            }
 
-        Free(evicted[..evictedCount]);
-        return true;
+            if (kept)
+            {
+                return true;
+            }
+        }
     }
+
+    private static bool HasRoom(nuint blockBytes) =>
+        s_count != s_entries.Length && s_bytes + blockBytes <= NativeReuseLimits.LargeBlockLimitBytes;
 
     // As above for an owner's block. A budgeted block leaves its budget as it
     // is kept, so a kept block is charged to no budget and the taker reserves
@@ -195,13 +207,10 @@ internal static unsafe class NativeLargeBlocks
     // Outside the lock: recording a free can create the calling thread's
     // state, which registers it under NativeEndedThreads' lock, and that lock
     // is held around keeps.
-    private static void Free(ReadOnlySpan<Entry> entries)
+    private static void Free(in Entry entry)
     {
-        foreach (ref readonly Entry entry in entries)
-        {
-            NativeMemory.AlignedFree(entry.Pointer);
-            NativeMemoryAccounting.RecordFree(entry.Bytes, detached: false, entry.MetricsEpoch);
-        }
+        NativeMemory.AlignedFree(entry.Pointer);
+        NativeMemoryAccounting.RecordFree(entry.Bytes, detached: false, entry.MetricsEpoch);
     }
 
     private static void RemoveAt(int index)
@@ -211,30 +220,6 @@ internal static unsafe class NativeLargeBlocks
         Array.Copy(s_entries, index + 1, s_entries, index, last - index);
         s_entries[last] = default;
         Volatile.Write(ref s_count, last);
-    }
-
-    // Moves the entries to free into the span and returns how many; the
-    // caller frees them outside the lock.
-    private static int RemoveWhere(Func<Entry, bool> free, Span<Entry> removed)
-    {
-        int kept = 0;
-        int count = 0;
-        foreach (ref Entry entry in s_entries.AsSpan(0, s_count))
-        {
-            if (free(entry))
-            {
-                removed[count++] = entry;
-                s_bytes -= entry.Bytes;
-            }
-            else
-            {
-                s_entries[kept++] = entry;
-            }
-        }
-
-        Array.Clear(s_entries, kept, s_count - kept);
-        Volatile.Write(ref s_count, kept);
-        return count;
     }
 
     private static void StartTrimmer()
@@ -253,15 +238,31 @@ internal static unsafe class NativeLargeBlocks
 
     internal static void Trim(bool highLoad)
     {
-        Span<Entry> removed = stackalloc Entry[Capacity];
-        int count;
+        int staleBefore;
         lock (s_gate)
         {
             int previous = s_collections++;
-            count = RemoveWhere(entry => highLoad || entry.Stamp < previous, removed);
+            // Under high load, everything kept before this trim.
+            staleBefore = highLoad ? s_collections : previous;
         }
 
-        Free(removed[..count]);
+        // Entries are oldest first and stamps only rise, so those to free lead.
+        while (true)
+        {
+            Entry stale;
+            lock (s_gate)
+            {
+                if (s_count == 0 || s_entries[0].Stamp >= staleBefore)
+                {
+                    return;
+                }
+
+                stale = s_entries[0];
+                RemoveAt(0);
+            }
+
+            Free(in stale);
+        }
     }
 
     [StructLayout(LayoutKind.Auto)]
