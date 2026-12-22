@@ -15,6 +15,13 @@ internal static class AnalyzerSharedHelpers
         // Why: a sole item is by definition a list of length one, so there is nothing here to tune.
         items.Length == 1 ? items[0] : null;
 
+    // The same question for a syntax list.
+    internal static T? Sole<T>(this SyntaxList<T> items)
+        where T : SyntaxNode =>
+        // UGG override: UGG7001
+        // Why: a sole item is by definition a list of length one, so there is nothing here to tune.
+        items.Count == 1 ? items[0] : null;
+
     internal static IOperation UnwrapCallbackValue(IOperation value)
     {
         IOperation current = value;

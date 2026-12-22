@@ -13,6 +13,12 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
 {
     private const string Category = "Supprocom.NativeAllocationManagement";
 
+    // How the compiler opens the name of a field that it generates for a source name.
+    private const string GeneratedNameOpening = "<";
+
+    // The position of a local without a declaration in source: every suspension comes after it.
+    private const int BeforeAllSource = 0;
+
     private static readonly DiagnosticDescriptor HolderMustBeMarked = new(
         "NAM1058",
         "Thread-confined owner holder must be sealed and marked [NativeThreadConfined]",
@@ -512,7 +518,7 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
             else if (op is ILocalReferenceOperation lref && symbols.IsOwnerOrHolder(lref.Local.Type))
             {
                 SyntaxReference? declRef = lref.Local.DeclaringSyntaxReferences.FirstOrDefault();
-                int declPos = declRef?.Span.Start ?? 0;
+                int declPos = declRef?.Span.Start ?? BeforeAllSource;
                 bool insideSuspendingLoop = IsInsideSuspendingLoop(op);
                 bool crosses = suspensions.Any(s => declPos < s.Syntax.Span.End && lref.Syntax.SpanStart >= s.Syntax.Span.End)
                     || insideSuspendingLoop;
@@ -722,18 +728,17 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
     private static bool IsPrimaryConstructorCaptureField(IFieldSymbol field) =>
         field.IsImplicitlyDeclared
         && field.AssociatedSymbol is null
-        && field.Name.Length > 2
-        && field.Name[0] == '<'
-        && field.Name[field.Name.Length - 1] == 'P';
+        && field.Name.StartsWith(GeneratedNameOpening, StringComparison.Ordinal)
+        && field.Name.EndsWith("P", StringComparison.Ordinal);
 
     private static string CleanMemberName(string name)
     {
-        if (name.Length > 2 && name[0] == '<')
+        if (name.StartsWith(GeneratedNameOpening, StringComparison.Ordinal))
         {
             int close = name.IndexOf('>');
-            if (close > 1)
+            if (close > GeneratedNameOpening.Length)
             {
-                return name.Substring(1, close - 1);
+                return name.Substring(GeneratedNameOpening.Length, close - GeneratedNameOpening.Length);
             }
         }
 

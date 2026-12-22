@@ -255,7 +255,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         SymbolEqualityComparer.Default.Equals(
             method.ContainingAssembly,
             _compilation.Assembly)
-        && method.DeclaringSyntaxReferences.Length != 0;
+        && !method.DeclaringSyntaxReferences.IsEmpty;
 
     private bool IsCanonicalAllocation(IMethodSymbol method)
     {
@@ -338,7 +338,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             changed = false;
             foreach (BasicBlock block in graph.Blocks)
             {
-                DelegateFlowState? input = block.Ordinal == 0
+                DelegateFlowState? input = block.Kind == BasicBlockKind.Entry
                     ? DelegateFlowState.Unknown()
                     : MergePredecessors(block, outputs);
                 // A block's input only gains sources, so the passes end: the sources are the methods of this compilation.
@@ -600,13 +600,17 @@ internal sealed class NativeRegionManagedAllocationAnalysis
                         cancellationToken));
             }
 
-            if (effects.Count > 1)
+            if (effects.Skip(1).Any())
             {
+                // Two effects of one call have no known order.
                 alternative.ReplaceWithUnknown();
             }
-            else if (effects.Count == 1)
+            else
             {
-                alternative.Apply(effects[0]);
+                foreach (DelegateMutationEffect effect in effects)
+                {
+                    alternative.Apply(effect);
+                }
             }
 
             if (merged is null)
@@ -701,8 +705,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             return DelegateMutationEffect.None;
         }
 
-        if (mutations.Count != 1
-            || mutations[0] is not ISimpleAssignmentOperation assignment
+        if (mutations.ToImmutableArray().Sole() is not ISimpleAssignmentOperation assignment
             || !IsExactSymbolReference(assignment.Target, target))
         {
             return DelegateMutationEffect.Unknown;
@@ -1457,7 +1460,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         if (!NativeAllocationAnalyzer.NativeSymbols.Is(
                 method.ContainingType,
                 _symbols.Region)
-            || !string.Equals(method.Name, "Dispose", StringComparison.Ordinal) || method.Parameters.Length != 0
+            || !string.Equals(method.Name, "Dispose", StringComparison.Ordinal) || !method.Parameters.IsEmpty
             || Unwrap(invocation.Instance) is not ILocalReferenceOperation local)
         {
             return false;

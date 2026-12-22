@@ -296,6 +296,21 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
     private sealed class MethodFlowAnalyzer : OperationWalker
     {
         private const int LeadingParameter = 0;
+
+        // Where the lease comes out of TryRent, TryScratch and TryScratchScoped.
+        private const int TryLeaseOutParameter = 2;
+
+        // The generation of an owner that no Reset has ended yet.
+        private const int FirstGeneration = 0;
+
+        // The underlying value of NativeMemoryReturn.Free.
+        private const int FreeOnDispose = 1;
+
+        // UGG override: UGG7001
+        // Why: long enough to recognise an expression and short enough for a one-line message.
+        private const int DescribedValueLength = 60;
+
+        private const string Ellipsis = "...";
         private readonly IFlowAnalysisContext _context;
         private readonly NativeSymbols _symbols;
         private Dictionary<ISymbol, OwnerState> _owners = new(SymbolEqualityComparer.Default);
@@ -1854,7 +1869,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             && !owner.Disposed
             && !owner.Retired
             && !owner.Ambiguous
-            && owner.Generation == 0
+            && owner.Generation == FirstGeneration
             && owner.GenerationRelation == GenerationRelationKind.Exact
             && !owner.ScopedPending
             && !owner.ScopedPendingAmbiguous;
@@ -2520,10 +2535,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             ExpressionStatementSyntax? cleanup = statement.Statement switch
             {
                 ExpressionStatementSyntax expression => expression,
-                BlockSyntax
-                {
-                    Statements.Count: 1
-                } block => block.Statements[0] as ExpressionStatementSyntax,
+                BlockSyntax block => block.Statements.Sole() as ExpressionStatementSyntax,
                 _ => null
             };
             if (cleanup is null)
@@ -2985,7 +2997,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 if (operation.Parent is IInvocationOperation composite
                     && (IsNonRetainingCompositeLeaseOperation(composite)
                         || IsPooledMoveInvocation(composite) && operation.Parameter?.RefKind == RefKind.Ref
-                        || IsPreparedTryAcquisition(composite) && operation.Parameter?.Ordinal == 2))
+                        || IsPreparedTryAcquisition(composite) && operation.Parameter?.Ordinal == TryLeaseOutParameter))
                 {
                     base.VisitArgument(operation);
                     return;
@@ -3020,14 +3032,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                     if (operation.Parent is IInvocationOperation invocation
                         && (IsNativeObjectOwnerBorrowInvocation(invocation)
-                            || operation.Parameter?.Ordinal == 0 && HasMarker(invocation.TargetMethod, _symbols.ReceiverBorrow)
+                            || operation.Parameter?.Ordinal == LeadingParameter && HasMarker(invocation.TargetMethod, _symbols.ReceiverBorrow)
                             || GetLifecycleEffect(invocation.TargetMethod, operation.Parameter) is not null
                             || IsNonRetainingOwnerParameter(
                                 invocation.TargetMethod,
                                 operation.Parameter)))
                     {
                         if (NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.NativeMapUtf8Ext)
-                            && operation.Parameter?.Ordinal == 0)
+                            && operation.Parameter?.Ordinal == LeadingParameter)
                         {
                             CheckOwnerActive(owner, operation.Syntax, invocation.TargetMethod.Name);
                         }
@@ -3046,6 +3058,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             base.VisitArgument(operation);
         }
+
+        // Without a control-flow graph, a return or throw outside every try with a finally is checked where it stands.
+        private bool LeavesTreeBodyUnprotected =>
+            // UGG override: UGG7001
+            // Why: zero means that no enclosing finally block exists; it bounds nothing.
+            !_cfgMode && _finallyProtectionDepth == 0 && _finallyDepth == 0;
 
         public override void VisitReturn(IReturnOperation operation)
         {
@@ -3090,7 +3108,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 ReportActiveOwnershipAcrossBoundary(operation.Syntax);
             }
-            else if (!_cfgMode && _finallyProtectionDepth == 0 && _finallyDepth == 0)
+            else if (LeavesTreeBodyUnprotected)
             {
                 ReportActiveExit(operation.Syntax);
             }
@@ -3100,7 +3118,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         public override void VisitThrow(IThrowOperation operation)
         {
-            if (!_cfgMode && _finallyProtectionDepth == 0 && _finallyDepth == 0)
+            if (LeavesTreeBodyUnprotected)
             {
                 ReportActiveExit(operation.Syntax);
             }
@@ -4151,12 +4169,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 || !IsNativeWorkspace(field.Type)
                 || field.ContainingType.TypeKind != TypeKind.Class
                 || !field.ContainingType.IsSealed
-                || field.ContainingType.DeclaringSyntaxReferences.Length != 1
+                || field.ContainingType.DeclaringSyntaxReferences.Sole() is null
                 || !field.ContainingType.AllInterfaces.Any(candidate =>
                     candidate.SpecialType
                         == SpecialType.System_IDisposable)
-                || field.DeclaringSyntaxReferences.Length != 1
-                || field.DeclaringSyntaxReferences[0].GetSyntax()
+                || field.DeclaringSyntaxReferences.Sole()?.GetSyntax()
                     is not VariableDeclaratorSyntax variable
                 || variable.Initializer is null)
             {
@@ -4174,22 +4191,22 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return false;
             }
 
-            IMethodSymbol[] disposals = field.ContainingType
+            IMethodSymbol? disposal = field.ContainingType
                 .GetMembers("Dispose")
                 .OfType<IMethodSymbol>()
                 .Where(method =>
                     !method.IsStatic
                     && !method.IsAsync
                     && method.ReturnsVoid
-                    && method.Parameters.Length == 0
-                    && method.DeclaringSyntaxReferences.Length == 1)
-                .ToArray();
-            if (disposals.Length != 1)
+                    && method.Parameters.IsEmpty
+                    && method.DeclaringSyntaxReferences.Sole() is not null)
+                .ToImmutableArray()
+                .Sole();
+            if (disposal is null)
             {
                 return false;
             }
 
-            IMethodSymbol disposal = disposals[0];
             SyntaxNode syntax = disposal.DeclaringSyntaxReferences[0]
                 .GetSyntax();
             SyntaxNode? body = syntax is MethodDeclarationSyntax declaration
@@ -4211,7 +4228,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return false;
             }
 
-            IInvocationOperation[] releases = operation
+            IInvocationOperation? release = operation
                 .DescendantsAndSelf()
                 .OfType<IInvocationOperation>()
                 .Where(invocation => string.Equals(invocation.TargetMethod.Name, "Dispose", StringComparison.Ordinal) && GetSymbol(Unwrap(invocation.Instance))
@@ -4222,11 +4239,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     && !HasNestedFunctionAncestor(
                         invocation,
                         operation))
-                .ToArray();
-            return releases.Length == 1
+                .ToImmutableArray()
+                .Sole();
+            return release is not null
                 && IsDirectFirstDisposalStatement(
                     syntax,
-                    releases[0].Syntax);
+                    release.Syntax);
         }
 
         private static bool HasNestedFunctionAncestor(
@@ -4409,8 +4427,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             };
 
         private static bool IsNullValue(IOperation operation) =>
-            operation.ConstantValue.HasValue
-            && operation.ConstantValue.Value is null;
+            operation.ConstantValue is { HasValue: true, Value: null };
 
         private static string WorkspaceParameterMode(RefKind refKind) =>
             refKind switch
@@ -4558,7 +4575,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 ScopedKind: not ScopedKind.None
             }
             && IsNativeWorkspace(argument.Parameter.Type)
-            && argument.Parameter.DeclaringSyntaxReferences.Length != 0;
+            && !argument.Parameter.DeclaringSyntaxReferences.IsEmpty;
 
         private void RegisterOwner(IOperation operation)
         {
@@ -4840,7 +4857,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             bool arena = NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Arena)
                 && invocation.TargetMethod.Name is "TryScratch" or "TryScratchScoped";
             return IsPreparedTryGroupAcquisition(invocation) || (pool || arena)
-                && invocation.Arguments.Any(argument => argument.Parameter is { Ordinal: 2, RefKind: RefKind.Out }
+                && invocation.Arguments.Any(argument => argument.Parameter is { Ordinal: TryLeaseOutParameter, RefKind: RefKind.Out }
                     && (pool ? IsNativePooled(argument.Parameter.Type)
                         : NativeSymbols.Is(argument.Parameter.Type, _symbols.ArenaLease)));
         }
@@ -4891,7 +4908,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             bool group = IsPreparedTryGroupAcquisition(operation);
             OwnerState? owner = GetOwner(Unwrap(group
-                ? operation.Arguments.First(argument => argument.Parameter?.Ordinal == 1).Value : operation.Instance));
+                ? operation.Arguments.First(argument => string.Equals(argument.Parameter?.Name, "arena", StringComparison.Ordinal)).Value
+                : operation.Instance));
             if (owner is null || !CheckOwnerActive(owner, operation.Syntax, operation.TargetMethod.Name))
             {
                 return;
@@ -5694,8 +5712,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             // A positional or var-deconstruct pattern variable ("is (var alias, _)", "is var (alias, _)") has no pattern or
             // Deconstruct operation after lowering: its first read finds the copy here. It is reported once and does not own.
-            if (symbol is ILocalSymbol { DeclaringSyntaxReferences.Length: 1 } local
-                && local.DeclaringSyntaxReferences[0].GetSyntax(_context.CancellationToken) is SingleVariableDesignationSyntax designation
+            if (symbol is ILocalSymbol local
+                && local.DeclaringSyntaxReferences.Sole()?.GetSyntax(_context.CancellationToken) is SingleVariableDesignationSyntax designation
                 && IsPatternVariableDesignation(designation))
             {
                 handle.IsBorrowed = true;
@@ -5788,8 +5806,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             && !method.IsAsync
             && !method.IsGenericMethod
             && method.ReturnsVoid
-            && method.Parameters.Length == 0
-            && method.DeclaringSyntaxReferences.Length == 1;
+            && method.Parameters.IsEmpty
+            && method.DeclaringSyntaxReferences.Sole() is not null;
 
         private bool MethodDirectlyCallsFieldOperation(
             IMethodSymbol method,
@@ -5802,10 +5820,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 {
                     ExpressionBody: not null
                 }
-                && declaration is not MethodDeclarationSyntax
-                {
-                    Body.Statements.Count: 1
-                })
+                && (declaration as MethodDeclarationSyntax)?.Body?.Statements.Sole() is null)
             {
                 return false;
             }
@@ -5822,13 +5837,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             FieldInvocationWalker walker = new();
             walker.Visit(body);
-            return walker.Invocations.Count(invocation => string.Equals(invocation.TargetMethod.Name, operation, StringComparison.Ordinal) && IsNativePool(
+            return walker.Invocations.Where(invocation => string.Equals(invocation.TargetMethod.Name, operation, StringComparison.Ordinal) && IsNativePool(
                     invocation.TargetMethod.ContainingType)
                 && Unwrap(invocation.Instance)
                     is IFieldReferenceOperation reference
                 && SymbolEqualityComparer.Default.Equals(
                     reference.Field,
-                    field)) == 1;
+                    field)).ToImmutableArray().Sole() is not null;
         }
 
         private bool IsDirectFieldInitialization(IFieldSymbol field)
@@ -5879,7 +5894,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             HashSet<ISymbol> visiting,
             bool? knownBoolean = null)
         {
-            if (!visiting.Add(method) || method.DeclaringSyntaxReferences.Length == 0)
+            if (!visiting.Add(method) || method.DeclaringSyntaxReferences.IsEmpty)
             {
                 return false;
             }
@@ -6195,7 +6210,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             if (receiver is IInstanceReferenceOperation
-                && invocation.TargetMethod.DeclaringSyntaxReferences.Length != 0)
+                && !invocation.TargetMethod.DeclaringSyntaxReferences.IsEmpty)
             {
                 IMethodSymbol target = ResolveMostDerivedMethod(invocation.TargetMethod, field);
                 bool? knownBoolean = invocation.Arguments.Sole()?.Value.ConstantValue is { HasValue: true, Value: bool value }
@@ -6219,7 +6234,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private string? GetLifecycleEffect(IMethodSymbol method, IParameterSymbol? parameter)
         {
-            if (parameter is null || !method.ReturnsVoid || method.DeclaringSyntaxReferences.Length != 1)
+            if (parameter is null || !method.ReturnsVoid || method.DeclaringSyntaxReferences.Sole() is null)
             {
                 return null;
             }
@@ -6256,7 +6271,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     && !IsNativeArena(parameter.Type))
                 || parameter.RefKind != RefKind.None
                 || method.IsAsync
-                || method.DeclaringSyntaxReferences.Length != 1)
+                || method.DeclaringSyntaxReferences.Sole() is null)
             {
                 return false;
             }
@@ -6451,12 +6466,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private string? AnalyzeLifecycleSummary(IMethodSymbol method, IParameterSymbol parameter)
         {
-            if (method.DeclaringSyntaxReferences.Length != 1)
+            if (method.DeclaringSyntaxReferences.Sole() is not { } reference)
             {
                 return null;
             }
 
-            SyntaxNode syntax = method.DeclaringSyntaxReferences[0].GetSyntax(_context.CancellationToken);
+            SyntaxNode syntax = reference.GetSyntax(_context.CancellationToken);
             if (syntax.DescendantNodes().OfType<CatchClauseSyntax>().Any())
             {
                 return null;
@@ -6630,12 +6645,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
                 else if (effect is null
                     && operation.TargetMethod.ReturnsVoid
-                    && operation.Arguments.Where(passed => IsParameterReference(passed.Value, _parameter)).ToImmutableArray().Sole() is { } argument)
+                    && operation.Arguments.Where(passed => IsParameterReference(passed.Value, _parameter)).ToImmutableArray().Sole() is { } whole)
                 {
-                    string? nestedEffect = _resolveNestedLifecycleEffect(operation.TargetMethod, argument.Parameter);
+                    string? nestedEffect = _resolveNestedLifecycleEffect(operation.TargetMethod, whole.Parameter);
                     if (nestedEffect is not null
                         && !ContainsParameterReference(operation.Instance, _parameter)
-                        && !operation.Arguments.Any(other => other != argument && ContainsParameterReference(other.Value, _parameter)))
+                        && !operation.Arguments.Any(other => other != whole && ContainsParameterReference(other.Value, _parameter)))
                     {
                         Effects.Add(nestedEffect);
                     }
@@ -6761,7 +6776,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 string.Equals(argument.Parameter?.Name, "returnMemoryOnDispose", StringComparison.Ordinal)) switch
             {
                 null => false,
-                { Value.ConstantValue: { HasValue: true, Value: var value } } => value is 1,
+                { Value.ConstantValue: { HasValue: true, Value: int policy } } => policy == FreeOnDispose,
+                { Value.ConstantValue.HasValue: true } => false,
                 _ => true,
             };
         }
@@ -6842,7 +6858,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             string text = operation.Syntax.ToString();
             text = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-            return text.Length > 60 ? text.Substring(0, 57) + "..." : text;
+            return text.Length > DescribedValueLength
+                ? text.Substring(0, DescribedValueLength - Ellipsis.Length) + Ellipsis
+                : text;
         }
 
         private static string DescribeDestination(IOperation operation)
@@ -6896,9 +6914,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             if (current.Parent is IFieldInitializerOperation fieldInitializer
-                && fieldInitializer.InitializedFields.Length == 1)
+                && fieldInitializer.InitializedFields.Sole() is { } initialized)
             {
-                return new Target(fieldInitializer.InitializedFields[0], fieldInitializer.Syntax);
+                return new Target(initialized, fieldInitializer.Syntax);
             }
 
             if (current.Parent is ISimpleAssignmentOperation assignment && assignment.Value == current)
@@ -7128,7 +7146,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             FileLinePositionSpan line = syntax.GetLocation().GetLineSpan();
             string diagnosticProvenance = provenance
-                ?? string.Join(" -> ", arguments.Select(argument => argument?.ToString() ?? string.Empty));
+                ?? string.Join(" -> ", arguments);
             string sourceFile = string.IsNullOrEmpty(line.Path)
                 ? syntax.SyntaxTree.FilePath is { Length: > 0 } filePath ? filePath : "<in-memory>"
                 : line.Path;
@@ -7256,6 +7274,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             internal OwnerState Clone()
             {
+                // UGG override: UGG4002
+                // Why: MemberwiseClone returns this object's own type, and the class is sealed.
                 OwnerState copy = (OwnerState)MemberwiseClone();
                 copy.LivenessFacts = [.. LivenessFacts];
                 return copy;
@@ -7289,6 +7309,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             internal HandleState Clone(OwnerState owner)
             {
+                // UGG override: UGG4002
+                // Why: MemberwiseClone returns this object's own type, and the class is sealed.
                 HandleState copy = (HandleState)MemberwiseClone();
                 copy.Owner = owner;
                 return copy;
@@ -7376,6 +7398,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     isUsing,
                     origin);
 
+            // UGG override: UGG4002
+            // Why: MemberwiseClone returns this object's own type, and the class is sealed.
             internal TransferState Clone() => (TransferState)MemberwiseClone();
 
             internal TransferState CloneFor(

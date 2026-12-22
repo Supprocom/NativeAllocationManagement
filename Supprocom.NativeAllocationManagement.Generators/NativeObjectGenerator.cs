@@ -163,7 +163,7 @@ public sealed class NativeObjectGenerator : IIncrementalGenerator
     {
         foreach (IMethodSymbol ctor in type.InstanceConstructors)
         {
-            if (ctor.Parameters.Length == 0
+            if (ctor.Parameters.IsEmpty
                 && ctor.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal)
             {
                 return true;
@@ -198,7 +198,7 @@ public sealed class NativeObjectGenerator : IIncrementalGenerator
         {
             if (string.Equals(attr.AttributeClass?.ToDisplayString(), TextAttributeMetadataName, StringComparison.Ordinal))
             {
-                if (attr.ConstructorArguments.Length == 1 && attr.ConstructorArguments[0].Value is int value)
+                if (attr.ConstructorArguments.FirstOrDefault() is { Kind: TypedConstantKind.Primitive, Value: int value })
                 {
                     maxBytes = value;
                 }

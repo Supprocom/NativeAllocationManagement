@@ -58,6 +58,8 @@ public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
 
     private static bool CanAddUsing(LocalDeclarationStatementSyntax declaration, SemanticModel model, CancellationToken cancellationToken)
     {
+        // UGG override: UGG7001
+        // Why: the fix adds using to a declaration of one variable; with more, each would need its own proof.
         if (declaration.Parent is not BlockSyntax scope || declaration.Declaration.Variables.Count != 1
             || !declaration.UsingKeyword.IsKind(SyntaxKind.None) || !declaration.AwaitKeyword.IsKind(SyntaxKind.None)
             || declaration.Modifiers.Count != 0 || declaration.Declaration.Variables[0].Initializer is null) return false;
