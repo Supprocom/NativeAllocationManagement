@@ -12,7 +12,7 @@ public readonly record struct NativeArenaRetentionPolicy
     /// <param name="idleRetentionBytes">Complete native extent permitted to remain idle after maintenance.</param>
     public NativeArenaRetentionPolicy(nuint ordinarySegmentCeilingBytes, nuint idleRetentionBytes)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(ordinarySegmentCeilingBytes, (nuint)64);
+        ArgumentOutOfRangeException.ThrowIfLessThan(ordinarySegmentCeilingBytes, NativeArenaKernel.SegmentAlignment);
         _ = checked((long)ordinarySegmentCeilingBytes);
         _ = checked((long)idleRetentionBytes);
         OrdinarySegmentCeilingBytes = ordinarySegmentCeilingBytes;

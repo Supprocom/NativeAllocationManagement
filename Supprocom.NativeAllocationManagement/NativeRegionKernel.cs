@@ -380,7 +380,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         ValidateLeaseAdmission(nameof(NativeRegion.Lease));
         nuint byteLength = CalculateByteLength<T>(length);
-        nuint alignment = CalculateAlignment<T>();
+        nuint alignment = NativeElementAlignment.For<T>();
         long requestedBytes = RequestedAfter(byteLength);
         // The high bit is initializer admission; lower bits remain the local
         // bounded-borrow count. No per-range control or owner field is needed.
@@ -407,7 +407,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         ValidateLeaseAdmission(nameof(NativeRegion.Lease));
         nuint byteLength = CalculateByteLength<T>(length);
         long requestedBytes = RequestedAfter(byteLength);
-        RegionReservation reservation = Reserve(byteLength, CalculateAlignment<T>());
+        RegionReservation reservation = Reserve(byteLength, NativeElementAlignment.For<T>());
         // An unmanaged fill runs no user code: no initializer admission or rollback.
         new Span<T>((void*)reservation.Pointer, length).Fill(value);
         _requestedBytes = requestedBytes;
@@ -421,7 +421,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         ValidateLeaseAdmission(nameof(NativeRegion.LeaseUninitialized));
         nuint byteLength = CalculateByteLength<T>(length);
         long requestedBytes = RequestedAfter(byteLength);
-        RegionReservation reservation = Reserve(byteLength, CalculateAlignment<T>());
+        RegionReservation reservation = Reserve(byteLength, NativeElementAlignment.For<T>());
         _requestedBytes = requestedBytes;
         return new Local<T>(this, reservation.Pointer, length, _generation);
     }
@@ -1053,7 +1053,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         where T : unmanaged
     {
         uint elementSize = (uint)Unsafe.SizeOf<T>();
-        if (IntPtr.Size == 4)
+        if (IntPtr.Size == sizeof(int))
         {
             ulong byteLength = (ulong)(uint)length * elementSize;
             if (byteLength > uint.MaxValue)
@@ -1069,23 +1069,6 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     private static void ThrowByteLengthOverflow() =>
         throw new OverflowException(
             "The Lease byte count exceeds native addressable storage.");
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static nuint CalculateAlignment<T>()
-        where T : unmanaged
-    {
-        int size = Unsafe.SizeOf<T>();
-        if (size >= IntPtr.Size)
-        {
-            return (nuint)IntPtr.Size;
-        }
-
-        return size >= 4
-            ? 4u
-            : size >= 2
-                ? 2u
-                : 1u;
-    }
 
     // A large range takes a vector-aligned start when the segment has room
     // for it; otherwise the element alignment decides, as for every range.
@@ -1148,7 +1131,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         where TObject : class
         where TData : unmanaged
     {
-        byte* ptr = AllocateRawBytes((nuint)Unsafe.SizeOf<TData>(), CalculateObjectAlignment<TData>(), out ulong a, out ulong b);
+        byte* ptr = AllocateRawBytes((nuint)Unsafe.SizeOf<TData>(), NativeElementAlignment.For<TData>(), out ulong a, out ulong b);
         Unsafe.AsRef<TData>(ptr) = default;
         return new NativeRef<TObject>(a, b);
     }
@@ -1216,14 +1199,6 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         }
 
         return dataStart + offset;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static nuint CalculateObjectAlignment<TData>()
-        where TData : unmanaged
-    {
-        int size = Unsafe.SizeOf<TData>();
-        return size >= IntPtr.Size ? (nuint)IntPtr.Size : size >= 4 ? 4u : size >= 2 ? 2u : 1u;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

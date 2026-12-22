@@ -86,7 +86,7 @@ public readonly unsafe struct NativeList<T> : IEquatable<NativeList<T>>
         if (initialCapacity > 0)
         {
             nuint bytes = checked((nuint)initialCapacity * (nuint)sizeof(T));
-            _ = kernel.AllocateRawBytes(bytes, ElementAlignment(), out hdr->DataA, out hdr->DataB);
+            _ = kernel.AllocateRawBytes(bytes, NativeElementAlignment.For<T>(), out hdr->DataA, out hdr->DataB);
             hdr->Capacity = initialCapacity;
         }
 
@@ -108,7 +108,7 @@ public readonly unsafe struct NativeList<T> : IEquatable<NativeList<T>>
         if (initialCapacity > 0)
         {
             nuint bytes = checked((nuint)initialCapacity * (nuint)sizeof(T));
-            _ = kernel.AllocateRawBytes(bytes, ElementAlignment(), out hdr->DataA, out hdr->DataB);
+            _ = kernel.AllocateRawBytes(bytes, NativeElementAlignment.For<T>(), out hdr->DataA, out hdr->DataB);
             hdr->Capacity = initialCapacity;
         }
 
@@ -315,7 +315,7 @@ public readonly unsafe struct NativeList<T> : IEquatable<NativeList<T>>
         {
             int newCap = hdr->Capacity == 0 ? 4 : checked(hdr->Capacity * 2);
             nuint newBytes = checked((nuint)newCap * (nuint)sizeof(T));
-            byte* newData = kernel.AllocateRawBytes(newBytes, ElementAlignment(), out ulong newA, out ulong newB);
+            byte* newData = kernel.AllocateRawBytes(newBytes, NativeElementAlignment.For<T>(), out ulong newA, out ulong newB);
             // Re-resolve hdr after AllocateRawBytes in case Reserve grew to a new segment (hdr itself never moves).
             if (count > 0)
             {
@@ -346,7 +346,7 @@ public readonly unsafe struct NativeList<T> : IEquatable<NativeList<T>>
         {
             int newCap = hdr->Capacity == 0 ? 4 : checked(hdr->Capacity * 2);
             nuint newBytes = checked((nuint)newCap * (nuint)sizeof(T));
-            byte* newData = kernel.AllocateRawBytes(newBytes, ElementAlignment(), out ulong newA, out ulong newB);
+            byte* newData = kernel.AllocateRawBytes(newBytes, NativeElementAlignment.For<T>(), out ulong newA, out ulong newB);
             if (count > 0)
             {
                 byte* oldData = kernel.ResolveRawBytes(hdr->DataA, hdr->DataB, (nuint)hdr->Capacity * (nuint)sizeof(T), nameof(Add));
@@ -503,13 +503,6 @@ public readonly unsafe struct NativeList<T> : IEquatable<NativeList<T>>
         }
 
         return (Header*)kernel.ResolveRawBytes(_a, _b, (nuint)sizeof(Header), operation);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static nuint ElementAlignment()
-    {
-        int size = sizeof(T);
-        return size >= IntPtr.Size ? (nuint)IntPtr.Size : size >= 4 ? 4u : size >= 2 ? 2u : 1u;
     }
 
     [DoesNotReturn]

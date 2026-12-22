@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -8,6 +9,7 @@ public sealed class NativeLayoutBuilder
 {
     /// <summary>The maximum number of independently initialized regions in a layout.</summary>
     public const int MaximumRegionCount = 64;
+    private const int MaximumAlignment = 64;
     private readonly NativeLayoutRegion[] _regions;
     private readonly long _id = NativeOwnerIdentity.NextWithoutPreparation();
     private int _count;
@@ -35,8 +37,9 @@ public sealed class NativeLayoutBuilder
         int effective = natural;
         if (alignment != 0)
         {
-            if (alignment < natural || alignment > 64 || (alignment & (alignment - 1)) != 0)
-                throw new ArgumentOutOfRangeException(nameof(alignment), "Alignment must be a power of two between the type's alignment and 64 bytes.");
+            if (alignment < natural || alignment > MaximumAlignment || (alignment & (alignment - 1)) != 0)
+                throw new ArgumentOutOfRangeException(nameof(alignment), string.Create(CultureInfo.InvariantCulture,
+                    $"Alignment must be a power of two between the type's alignment and {MaximumAlignment} bytes."));
             effective = alignment;
         }
 

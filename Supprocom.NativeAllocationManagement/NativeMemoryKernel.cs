@@ -518,6 +518,25 @@ internal static class NativeVectorAlignment
         byteLength >= MinimumBytes && alignment < Alignment ? Alignment : alignment;
 }
 
+// An element range starts on its element's size, up to the pointer size.
+internal static class NativeElementAlignment
+{
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static nuint For<T>()
+        where T : unmanaged
+    {
+        int size = Unsafe.SizeOf<T>();
+        if (size >= IntPtr.Size)
+        {
+            return (nuint)IntPtr.Size;
+        }
+
+        return size >= sizeof(int) ? (nuint)sizeof(int)
+            : size >= sizeof(short) ? sizeof(short)
+            : sizeof(byte);
+    }
+}
+
 internal sealed class NativeSegment
 {
     internal const nuint Alignment = 64;

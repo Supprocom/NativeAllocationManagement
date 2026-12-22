@@ -61,6 +61,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     private const int GateFreedChunk = 2;
 
     private const int PageShift = 8;
+    private const int PageSize = 1 << PageShift;
     private const uint PageMask = (1u << PageShift) - 1;
     private const int PageCount = 1024;
     private const uint NoEntry = uint.MaxValue;
@@ -2831,7 +2832,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
                 if (_chunkDirectory[i] != 0)
                 {
                     NativeBlockChunkEntry* page = (NativeBlockChunkEntry*)_chunkDirectory[i];
-                    for (int j = 0; j < (1 << PageShift); j++)
+                    for (int j = 0; j < PageSize; j++)
                     {
                         _epochFloor = Math.Max(_epochFloor, (page[j].Epoch + 1) & ~1u);
                     }
@@ -3028,7 +3029,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static nuint CalculateByteLength(int length)
     {
-        if (IntPtr.Size == 4)
+        if (IntPtr.Size == sizeof(int))
         {
             ulong bytes = (ulong)(uint)length * (uint)Unsafe.SizeOf<T>();
             if (bytes > uint.MaxValue)

@@ -391,7 +391,7 @@ public abstract unsafe class NativePreparedPoolBase
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private protected static nuint CalculateByteLength(int length, int elementSize)
     {
-        if (IntPtr.Size == 4)
+        if (IntPtr.Size == sizeof(int))
         {
             ulong bytes = (ulong)(uint)length
                 * (uint)elementSize;

@@ -87,6 +87,7 @@ internal sealed unsafe class NativeBlockPoolCore
     internal List<nint>? ReadLogForTest;
 
     private const int PageShift = 8;
+    private const int PageSize = 1 << PageShift;
     private const uint PageMask = (1u << PageShift) - 1;
     private const int PageCount = 1024;
     private const uint NoEntry = uint.MaxValue;
@@ -547,7 +548,7 @@ internal sealed unsafe class NativeBlockPoolCore
                 if (_pages[i] != 0)
                 {
                     NativeBlockChunkEntry* page = (NativeBlockChunkEntry*)_pages[i];
-                    for (int j = 0; j < (1 << PageShift); j++)
+                    for (int j = 0; j < PageSize; j++)
                     {
                         // Later chunks must start above every epoch a stale handle could carry.
                         _epochFloor = Math.Max(_epochFloor, (page[j].Epoch + 1) & ~1u);

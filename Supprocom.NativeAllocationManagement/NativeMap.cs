@@ -1142,35 +1142,35 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
             return (uint)(m >> 32) | 0x8000_0000u;
         }
 
-        if (sizeof(TKey) == 8)
+        if (sizeof(TKey) == sizeof(ulong))
         {
             ulong k = Unsafe.BitCast<TKey, ulong>(key);
             ulong x = (k ^ (k >> 32)) * 0x9E37_79B9_7F4A_7C15UL;
             return (uint)(x >> 32) | 0x8000_0000u;
         }
 
-        if (sizeof(TKey) == 4)
+        if (sizeof(TKey) == sizeof(uint))
         {
             uint k = Unsafe.BitCast<TKey, uint>(key);
             ulong x = k * 0x9E37_79B9_7F4A_7C15UL;
             return (uint)(x >> 32) | 0x8000_0000u;
         }
 
-        if (sizeof(TKey) == 2)
+        if (sizeof(TKey) == sizeof(ushort))
         {
             uint k = Unsafe.BitCast<TKey, ushort>(key);
             ulong x = k * 0x9E37_79B9_7F4A_7C15UL;
             return (uint)(x >> 32) | 0x8000_0000u;
         }
 
-        if (sizeof(TKey) == 1)
+        if (sizeof(TKey) == sizeof(byte))
         {
             uint k = Unsafe.BitCast<TKey, byte>(key);
             ulong x = k * 0x9E37_79B9_7F4A_7C15UL;
             return (uint)(x >> 32) | 0x8000_0000u;
         }
 
-        if (sizeof(TKey) == 16)
+        if (sizeof(TKey) == 2 * sizeof(ulong))
         {
             ReadOnlySpan<ulong> words = MemoryMarshal.Cast<TKey, ulong>(MemoryMarshal.CreateReadOnlySpan(ref key, 1));
             ulong mix = (words[0] * 0xBF58_476D_1CE4_E5B9UL) ^ (words[1] * 0x94D0_49BB_1331_11EBUL);
@@ -1190,27 +1190,27 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
             return EqualityComparer<TKey>.Default.Equals(left, right);
         }
 
-        if (sizeof(TKey) == 8)
+        if (sizeof(TKey) == sizeof(ulong))
         {
             return Unsafe.BitCast<TKey, ulong>(left) == Unsafe.BitCast<TKey, ulong>(right);
         }
 
-        if (sizeof(TKey) == 4)
+        if (sizeof(TKey) == sizeof(uint))
         {
             return Unsafe.BitCast<TKey, uint>(left) == Unsafe.BitCast<TKey, uint>(right);
         }
 
-        if (sizeof(TKey) == 2)
+        if (sizeof(TKey) == sizeof(ushort))
         {
             return Unsafe.BitCast<TKey, ushort>(left) == Unsafe.BitCast<TKey, ushort>(right);
         }
 
-        if (sizeof(TKey) == 1)
+        if (sizeof(TKey) == sizeof(byte))
         {
             return Unsafe.BitCast<TKey, byte>(left) == Unsafe.BitCast<TKey, byte>(right);
         }
 
-        if (sizeof(TKey) == 16)
+        if (sizeof(TKey) == 2 * sizeof(ulong))
         {
             ReadOnlySpan<ulong> a = MemoryMarshal.Cast<TKey, ulong>(MemoryMarshal.CreateReadOnlySpan(ref left, 1));
             ReadOnlySpan<ulong> b = MemoryMarshal.Cast<TKey, ulong>(MemoryMarshal.CreateReadOnlySpan(ref right, 1));

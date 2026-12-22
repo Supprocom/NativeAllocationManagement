@@ -7,7 +7,7 @@ namespace Supprocom.NativeAllocationManagement;
 internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarget, INativeKeptKernel
 {
     private const nuint DefaultSegmentBytes = 4_096;
-    private const nuint SegmentAlignment = 64;
+    internal const nuint SegmentAlignment = 64;
     private const string OwnerKind = "NativeArena";
     private static readonly nuint HeaderBytes = AlignUp(
         (nuint)sizeof(ArenaSegmentHeader),
@@ -248,7 +248,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         }
 
         nuint byteLength = CalculateByteLength<T>(length);
-        nuint alignment = CalculateAlignment<T>();
+        nuint alignment = NativeElementAlignment.For<T>();
         ref ArenaLane lane = ref (
             scoped ? ref _scoped : ref _ordinary);
         ArenaReservation reservation = Reserve(
@@ -318,7 +318,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             reservation = Reserve(
                 ref scoped ? ref _scoped : ref _ordinary,
                 byteLength,
-                CalculateAlignment<T>(),
+                NativeElementAlignment.For<T>(),
                 scoped);
         }
 
@@ -1441,7 +1441,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         where T : unmanaged
     {
         uint elementSize = (uint)Unsafe.SizeOf<T>();
-        if (IntPtr.Size == 4)
+        if (IntPtr.Size == sizeof(int))
         {
             ulong bytes = (ulong)(uint)length * elementSize;
             if (bytes > uint.MaxValue)
@@ -1457,20 +1457,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     private static void ThrowByteLengthOverflow() =>
         throw new OverflowException(
             "The arena byte count exceeds native addressable storage.");
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static nuint CalculateAlignment<T>()
-        where T : unmanaged
-    {
-        int size = Unsafe.SizeOf<T>();
-        return size >= IntPtr.Size
-            ? (nuint)IntPtr.Size
-            : size >= 4
-                ? 4u
-                : size >= 2
-                    ? 2u
-                    : 1u;
-    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static byte* GetDataStart(
@@ -1568,7 +1554,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         where TData : unmanaged
     {
         nuint size = (nuint)Unsafe.SizeOf<TData>();
-        nuint alignment = CalculateAlignment<TData>();
+        nuint alignment = NativeElementAlignment.For<TData>();
         if (_lifecycle == NativeOwnerLifecycle.Active
             && !_prepared
             && _initializerActive == 0

@@ -133,7 +133,7 @@ internal sealed unsafe partial class NativeArenaKernel
     {
         ref ArenaLane lane = ref (scoped ? ref _scoped : ref _ordinary);
         if (!TryReservePrepared(ref lane, CalculateByteLength<T>(length),
-            CalculateAlignment<T>(), scoped, out reservation))
+            NativeElementAlignment.For<T>(), scoped, out reservation))
         {
             IncrementPreparedHistory(ref _preparedRefusalCount);
             return false;

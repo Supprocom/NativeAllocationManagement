@@ -72,6 +72,8 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
 {
     private const string OwnerKind = nameof(NativeUtf8Table);
     private const int PageHeaderBytes = 64;
+    // Text whose longest UTF-8 form fits is encoded on the stack.
+    private const int StackEncodeBytes = 512;
     private const nuint MinPageAllocationBytes = 16 * 1024;
     private const nuint MaxStandardPageAllocationBytes = 1024 * 1024;
     private const int MinBucketCapacity = 32;
@@ -280,9 +282,9 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
         }
 
         int maxBytes = Encoding.UTF8.GetMaxByteCount(text.Length);
-        if (maxBytes <= 512)
+        if (maxBytes <= StackEncodeBytes)
         {
-            Span<byte> scratch = stackalloc byte[512];
+            Span<byte> scratch = stackalloc byte[StackEncodeBytes];
             int written = Encoding.UTF8.GetBytes(text, scratch);
             ReadOnlySpan<byte> utf8 = scratch.Slice(0, written);
             uint hash = HashAndPrefix(utf8, out ulong prefix);
@@ -335,9 +337,9 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
         }
 
         int maxBytes = Encoding.UTF8.GetMaxByteCount(text.Length);
-        if (maxBytes <= 512)
+        if (maxBytes <= StackEncodeBytes)
         {
-            Span<byte> scratch = stackalloc byte[512];
+            Span<byte> scratch = stackalloc byte[StackEncodeBytes];
             int written = Encoding.UTF8.GetBytes(text, scratch);
             ReadOnlySpan<byte> utf8 = scratch.Slice(0, written);
             uint hash = HashAndPrefix(utf8, out ulong prefix);
@@ -944,13 +946,13 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
 
         ref byte src = ref MemoryMarshal.GetReference(utf8);
         ulong acc;
-        if (len >= 8)
+        if (len >= sizeof(ulong))
         {
             ulong lo = Unsafe.ReadUnaligned<ulong>(ref src);
             prefix = lo;
-            if (len <= 16)
+            if (len <= 2 * sizeof(ulong))
             {
-                ulong hi = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, len - 8));
+                ulong hi = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, len - sizeof(ulong)));
                 acc = (lo * 0xBF58_476D_1CE4_E5B9UL) ^ (hi * 0x94D0_49BB_1331_11EBUL) ^ (uint)len;
             }
             else
@@ -958,10 +960,10 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
                 return HashLong(ref src, len, lo);
             }
         }
-        else if (len >= 4)
+        else if (len >= sizeof(uint))
         {
             uint lo = Unsafe.ReadUnaligned<uint>(ref src);
-            uint hi = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, len - 4));
+            uint hi = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, len - sizeof(uint)));
             ulong packed = ((ulong)hi << 32) | lo;
             prefix = packed;
             acc = packed ^ ((ulong)(uint)len * 0x9E37_79B9_7F4A_7C15UL);
@@ -987,23 +989,23 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
     {
         ulong acc1 = first8 * 0xBF58_476D_1CE4_E5B9UL;
         ulong acc2 = (uint)len * 0x9E37_79B9_7F4A_7C15UL;
-        int offset = 8;
-        while (offset + 16 <= len)
+        int offset = sizeof(ulong);
+        while (offset + (2 * sizeof(ulong)) <= len)
         {
             ulong w0 = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, offset));
-            ulong w1 = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, offset + 8));
+            ulong w1 = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, offset + sizeof(ulong)));
             acc1 = BitOperations.RotateLeft(acc1 + w0 * 0xBF58_476D_1CE4_E5B9UL, 27) * 0x94D0_49BB_1331_11EBUL;
             acc2 = BitOperations.RotateLeft(acc2 + w1 * 0x94D0_49BB_1331_11EBUL, 31) * 0xBF58_476D_1CE4_E5B9UL;
-            offset += 16;
+            offset += 2 * sizeof(ulong);
         }
 
-        if (offset + 8 <= len)
+        if (offset + sizeof(ulong) <= len)
         {
             ulong w = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, offset));
             acc1 ^= w * 0xBF58_476D_1CE4_E5B9UL;
         }
 
-        ulong tail = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, len - 8));
+        ulong tail = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, len - sizeof(ulong)));
         ulong mix = acc1 ^ acc2 ^ (tail * 0x9E37_79B9_7F4A_7C15UL);
         mix ^= mix >> 30;
         mix *= 0xBF58_476D_1CE4_E5B9UL;
@@ -1021,15 +1023,15 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
         }
 
         ref byte src = ref MemoryMarshal.GetReference(utf8);
-        if (len >= 8)
+        if (len >= sizeof(ulong))
         {
             return Unsafe.ReadUnaligned<ulong>(ref src);
         }
 
-        if (len >= 4)
+        if (len >= sizeof(uint))
         {
             uint lo = Unsafe.ReadUnaligned<uint>(ref src);
-            uint hi = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, len - 4));
+            uint hi = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, len - sizeof(uint)));
             return ((ulong)hi << 32) | lo;
         }
 
@@ -1043,18 +1045,18 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
     private static bool TailEquals(byte* stored, scoped ReadOnlySpan<byte> utf8)
     {
         int len = utf8.Length;
-        if (len <= 8)
+        if (len <= sizeof(ulong))
         {
             return true;
         }
 
         ref byte src = ref MemoryMarshal.GetReference(utf8);
-        if (len <= 16)
+        if (len <= 2 * sizeof(ulong))
         {
-            return Unsafe.ReadUnaligned<ulong>(stored + len - 8)
-                == Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, len - 8));
+            return Unsafe.ReadUnaligned<ulong>(stored + len - sizeof(ulong))
+                == Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, len - sizeof(ulong)));
         }
 
-        return new ReadOnlySpan<byte>(stored + 8, len - 8).SequenceEqual(utf8.Slice(8));
+        return new ReadOnlySpan<byte>(stored + sizeof(ulong), len - sizeof(ulong)).SequenceEqual(utf8.Slice(sizeof(ulong)));
     }
 }

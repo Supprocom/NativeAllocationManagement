@@ -49,14 +49,14 @@ internal sealed unsafe partial class NativeArenaKernel
             }
             return span;
         }
-        ArenaReservation reservation = Reserve(ref _scoped, CalculateByteLength<T>(length), CalculateAlignment<T>(), scoped: true);
+        ArenaReservation reservation = Reserve(ref _scoped, CalculateByteLength<T>(length), NativeElementAlignment.For<T>(), scoped: true);
         return new Span<T>((void*)reservation.Pointer, length);
     }
 
     internal bool TryReserveScopedGroupRange<T>(int length, out Span<T> span) where T : unmanaged
     {
         if (!TryReservePrepared(ref _scoped, CalculateByteLength<T>(length),
-            CalculateAlignment<T>(), scoped: true, out ArenaReservation reservation))
+            NativeElementAlignment.For<T>(), scoped: true, out ArenaReservation reservation))
         {
             IncrementPreparedHistory(ref _preparedRefusalCount);
             span = default;
