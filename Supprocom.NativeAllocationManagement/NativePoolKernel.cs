@@ -1934,6 +1934,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             }
         }
 
+        // The floor stops rising once a freed block's generation is within two of RetireGen, so storage reused at the same address can then accept an older lease.
         if (maxGen + 2 <= RetireGen)
         {
             _genFloor = Math.Max(_genFloor, (maxGen + 2) & ~LeasedBit);
@@ -1993,6 +1994,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     private void FreeStandaloneSlot(ref StandaloneSlot slot)
     {
         uint g = slot.Gen & GenMask;
+        // The floor does not rise for a slot whose generation is within two of RetireGen.
         if (g + 2 <= RetireGen)
         {
             _genFloor = Math.Max(_genFloor, (g + 2) & ~LeasedBit);
