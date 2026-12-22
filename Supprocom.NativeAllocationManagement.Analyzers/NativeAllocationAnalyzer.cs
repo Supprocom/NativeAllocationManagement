@@ -356,7 +356,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private HashSet<OwnerState> _borrowedOwners = [];
         private readonly List<(ISymbol? OwnerSymbol, string HandleName)> _borrowScopes = [];
         private readonly Dictionary<ISymbol, ControlFlowRegion> _localLifetimeRegions = new(SymbolEqualityComparer.Default);
-        private readonly HashSet<ISymbol> _usingResourceSymbols = new(SymbolEqualityComparer.Default);
         // Flow captures that hold the hidden copy of a "using (lease)" resource, so the Dispose in the lowered finally
         // reaches the lease the name still refers to.
         private readonly Dictionary<CaptureId, ISymbol> _usingCaptures = [];
@@ -371,11 +370,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private readonly Dictionary<ControlFlowRegion, List<FinallyAnalysisCacheEntry>>
             _finallyAnalysisCache = new();
         private readonly HashSet<int> _ownershipRelevantBlocks = [];
-        private int _closureDepth;
-        private int _finallyProtectionDepth;
-        private int _finallyDepth;
-        private bool _cfgMode;
         private List<FlowSnapshot>? _operationStarts;
+        private readonly HashSet<IOperation> _analyzedRoots = [];
         private bool _suppressDiagnostics;
         private IOperation? _analysisRootOperation;
         private bool _isStandaloneClosureAnalysis;
@@ -399,37 +395,37 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal void AnalyzeOperationBlock(IOperation operationBlock)
         {
             _context.CancellationToken.ThrowIfCancellationRequested();
-            _analysisRootOperation = operationBlock;
+            IOperation root = operationBlock;
+            while (root.Parent is { } parent)
+            {
+                root = parent;
+            }
+
+            _analysisRootOperation = root;
             IMethodSymbol? method = _context.OwningSymbol as IMethodSymbol;
             RegisterParameters(method, reportRegions: true);
             RegisterWorkspaceOwnerFields(method);
 
-            if (operationBlock is IMethodBodyOperation methodBody)
+            if (_analyzedRoots.Add(root) && CreateGraph(root, _context.CancellationToken) is { } graph)
             {
-                AnalyzeControlFlowGraph(ControlFlowGraph.Create(methodBody, _context.CancellationToken));
-                ReportLoweredPatternDesignations(operationBlock.Syntax);
-                return;
+                AnalyzeControlFlowGraph(graph);
             }
 
-            if (operationBlock.Parent is IMethodBodyOperation parentMethodBody)
-            {
-                AnalyzeControlFlowGraph(ControlFlowGraph.Create(parentMethodBody, _context.CancellationToken));
-                ReportLoweredPatternDesignations(operationBlock.Syntax);
-                return;
-            }
-
-            if (operationBlock is IBlockOperation block && block.Parent is null)
-            {
-                AnalyzeControlFlowGraph(ControlFlowGraph.Create(block, _context.CancellationToken));
-                ReportLoweredPatternDesignations(operationBlock.Syntax);
-                return;
-            }
-
-            _cfgMode = false;
-            Visit(operationBlock);
             ReportLoweredPatternDesignations(operationBlock.Syntax);
-            _exitSnapshots.Add(CaptureSnapshot());
         }
+
+        // A constructor's initializer and body are two blocks of one root, which has one graph.
+        private static ControlFlowGraph? CreateGraph(IOperation root, CancellationToken cancellationToken) => root switch
+        {
+            IMethodBodyOperation body => ControlFlowGraph.Create(body, cancellationToken),
+            IConstructorBodyOperation body => ControlFlowGraph.Create(body, cancellationToken),
+            IBlockOperation block => ControlFlowGraph.Create(block, cancellationToken),
+            IFieldInitializerOperation initializer => ControlFlowGraph.Create(initializer, cancellationToken),
+            IPropertyInitializerOperation initializer => ControlFlowGraph.Create(initializer, cancellationToken),
+            IParameterInitializerOperation initializer => ControlFlowGraph.Create(initializer, cancellationToken),
+            IAttributeOperation attribute => ControlFlowGraph.Create(attribute, cancellationToken),
+            _ => null
+        };
 
         internal void AnalyzeFunctionBody(IMethodSymbol method, IBlockOperation body, ControlFlowGraph graph)
         {
@@ -645,7 +641,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             (ControlFlowRegion Try, int Handler)[] handlers = HandlerEntries(graph).ToArray();
             Queue<BasicBlock> work = new([entry]);
 
-            _cfgMode = true;
             _suppressDiagnostics = true;
             while (work.Count != 0)
             {
@@ -745,7 +740,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 VisitBlock(block);
             }
 
-            _cfgMode = false;
         }
 
         // Every catch and filter block, by the ordinal it starts at, with the try region that can throw into it.
@@ -1181,8 +1175,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 || IsNativeTransfer(candidate.Type)
                 || IsNativeWorkspace(candidate.Type)
                 || candidate is IAwaitOperation
-                || candidate is IReturnOperation
-                || candidate is IThrowOperation);
+                || candidate is IReturnOperation);
         }
 
         private FlowSnapshot ApplyBranchTransfer(
@@ -2261,28 +2254,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             base.VisitObjectCreation(operation);
         }
 
-        public override void VisitUsing(IUsingOperation operation)
-        {
-            foreach (IVariableDeclaratorOperation declarator in operation.Resources.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
-            {
-                _usingResourceSymbols.Add(declarator.Symbol);
-            }
-
-            // Tree mode (constructor bodies and initializers); the control-flow graph lowers the statement, see VisitFlowCapture.
-            IOperation? resource = operation.Resources is IVariableDeclarationGroupOperation ? null : Unwrap(operation.Resources);
-            HandleState? existing = IsHandleType(resource?.Type) ? GetHandle(resource) : null;
-            if (existing is not null)
-            {
-                ReportUsingCopy(existing, (resource ?? throw new InvalidOperationException("A handle was found for this resource, so it exists.")).Syntax);
-            }
-
-            base.VisitUsing(operation);
-            if (existing is not null)
-            {
-                existing.Returned = true;
-            }
-        }
-
         public override void VisitFlowCapture(IFlowCaptureOperation operation)
         {
             // The lowered form of "using (lease)" and of a switch over a lease/owner/transfer: a hidden copy that the lowered
@@ -2718,325 +2689,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        public override void VisitConditional(IConditionalOperation operation)
-        {
-            Visit(operation.Condition);
-            FlowSnapshot before = CaptureSnapshot();
-
-            RefineAstChannelCondition(operation.Condition, whenTrue: true);
-            Visit(operation.WhenTrue);
-            FlowSnapshot whenTrue = CaptureSnapshot();
-
-            RestoreSnapshot(before);
-            RefineAstChannelCondition(operation.Condition, whenTrue: false);
-            Visit(operation.WhenFalse);
-            FlowSnapshot whenFalse = CaptureSnapshot();
-
-            RestoreSnapshot(MergeSnapshotsForResult(whenTrue, whenFalse));
-            ApplyGuaranteedConditionalTransferCleanup(operation);
-        }
-
-        private void ApplyGuaranteedConditionalTransferCleanup(
-            IConditionalOperation operation)
-        {
-            if (operation.Syntax is not IfStatementSyntax statement
-                || statement.Else is not null)
-            {
-                return;
-            }
-
-            ExpressionStatementSyntax? cleanup = statement.Statement switch
-            {
-                ExpressionStatementSyntax expression => expression,
-                BlockSyntax block => block.Statements.Sole() as ExpressionStatementSyntax,
-                _ => null
-            };
-            if (cleanup is null)
-            {
-                return;
-            }
-
-            SemanticModel model = _context.Compilation.GetSemanticModel(
-                cleanup.SyntaxTree);
-            if (model.GetOperation(
-                    cleanup.Expression,
-                    _context.CancellationToken)
-                is not IInvocationOperation
-                {
-                    TargetMethod.Name: "Dispose"
-                } invocation)
-            {
-                return;
-            }
-
-            TransferState? transfer = GetTransfer(
-                GetTransferInvocationInstance(invocation));
-            if (transfer is null
-                || !ConditionProvesNotNull(
-                    statement.Condition,
-                    transfer.Symbol))
-            {
-                return;
-            }
-
-            MarkTransferIdentity(
-                transfer.OwnershipIdentity,
-                TransferStatus.Disposed);
-        }
-
-        public override void VisitForEachLoop(IForEachLoopOperation operation)
-        {
-            VisitLoopWithSnapshot(operation, () => base.VisitForEachLoop(operation));
-        }
-
-        public override void VisitForLoop(IForLoopOperation operation)
-        {
-            VisitLoopWithSnapshot(operation, () => base.VisitForLoop(operation));
-        }
-
-        public override void VisitWhileLoop(IWhileLoopOperation operation)
-        {
-            if (operation.ConditionIsTop && operation.Condition is not null)
-            {
-                VisitLoopWithSnapshot(operation, () =>
-                {
-                    Visit(operation.Condition);
-                    FlowSnapshot conditionAfter = CaptureSnapshot();
-
-                    RestoreSnapshot(conditionAfter);
-                    RefineAstChannelCondition(operation.Condition, whenTrue: false);
-                    FlowSnapshot whenFalse = CaptureSnapshot();
-
-                    RestoreSnapshot(conditionAfter);
-                    RefineAstChannelCondition(operation.Condition, whenTrue: true);
-                    Visit(operation.Body);
-                    FlowSnapshot bodyEnd = CaptureSnapshot();
-
-                    RestoreSnapshot(MergeSnapshotsForResult(whenFalse, bodyEnd));
-                });
-                return;
-            }
-
-            VisitLoopWithSnapshot(operation, () => base.VisitWhileLoop(operation));
-        }
-
-        private void RefineAstChannelCondition(IOperation? rawCondition, bool whenTrue)
-        {
-            IOperation? condition = Unwrap(rawCondition);
-            bool effectiveTrue = whenTrue;
-            while (condition is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } unary)
-            {
-                effectiveTrue = !effectiveTrue;
-                condition = Unwrap(unary.Operand);
-            }
-
-            if (condition is IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd } andOp)
-            {
-                if (effectiveTrue)
-                {
-                    RefineAstChannelCondition(andOp.LeftOperand, whenTrue: true);
-                    RefineAstChannelCondition(andOp.RightOperand, whenTrue: true);
-                }
-                else if (Unwrap(andOp.RightOperand) is IInvocationOperation rightTry
-                    && NativeSymbols.Is(rightTry.TargetMethod.ContainingType, _symbols.Channel)
-                    && string.Equals(rightTry.TargetMethod.Name, "TryRead", StringComparison.Ordinal))
-                {
-                    RefineAstChannelCondition(rightTry, whenTrue: false);
-                }
-
-                return;
-            }
-
-            if (condition is not IInvocationOperation invocation)
-            {
-                return;
-            }
-
-            if (NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Channel)
-                && string.Equals(invocation.TargetMethod.Name, "TryRead", StringComparison.Ordinal))
-            {
-                foreach (IArgumentOperation argument in invocation.Arguments)
-                {
-                    if (argument.Parameter?.RefKind == RefKind.Out && IsNativeTransfer(argument.Parameter.Type))
-                    {
-                        ISymbol? destination = GetPreparedOutSymbol(argument.Value);
-                        if (destination is not null && _transfers.TryGetValue(destination, out TransferState? binding))
-                        {
-                            binding.Status = effectiveTrue ? TransferStatus.Active : TransferStatus.Unowned;
-                            binding.HasConstructedControl = effectiveTrue;
-                            binding.ConditionalPending = false;
-                            binding.MustEnd = effectiveTrue && destination is ILocalSymbol;
-                        }
-                    }
-                }
-            }
-            else if (IsChannelTryWriteInvocation(invocation) && SentLease(invocation) is { } written)
-            {
-                ISymbol? symbol = GetSymbol(ResolveFlowCapturedOperation(written));
-                if (symbol is not null
-                    && _transfers.TryGetValue(symbol, out TransferState? binding)
-                    && binding.LastTryWriteSpan == invocation.Syntax.Span)
-                {
-                    binding.LastTryWriteSpan = null;
-                    if (effectiveTrue)
-                    {
-                        MarkTransferIdentity(binding.OwnershipIdentity, TransferStatus.Moved);
-                        binding.HasConstructedControl = false;
-                        binding.MustEnd = false;
-                    }
-                    else
-                    {
-                        binding.Status = TransferStatus.Active;
-                        binding.HasConstructedControl = true;
-                        binding.MustEnd = symbol is ILocalSymbol;
-                    }
-                }
-            }
-        }
-
-        private void VisitLoopWithSnapshot(ILoopOperation operation, Action visit)
-        {
-            FlowSnapshot header = CaptureSnapshot();
-            bool previousSuppression = _suppressDiagnostics;
-            _suppressDiagnostics = true;
-            bool settled;
-            do
-            {
-                _context.CancellationToken.ThrowIfCancellationRequested();
-                RestoreSnapshot(header);
-                visit();
-                // Each body exit is merged into the state before it. The merge only adds names, moves each flag, status
-                // and generation relation one way, and the generations are finite, so the state stops changing.
-                FlowSnapshot next = MergeSnapshotsForResult(header, CaptureSnapshot());
-                settled = SnapshotEquivalent(header, next);
-                header = next;
-            }
-            while (!settled);
-
-            _suppressDiagnostics = previousSuppression;
-            RestoreSnapshot(header);
-        }
-
-        public override void VisitSwitch(ISwitchOperation operation)
-        {
-            Visit(operation.Value);
-            FlowSnapshot before = CaptureSnapshot();
-            List<FlowSnapshot> paths = [before];
-
-            foreach (ISwitchCaseOperation switchCase in operation.Cases)
-            {
-                RestoreSnapshot(before);
-                Visit(switchCase);
-                paths.Add(CaptureSnapshot());
-            }
-
-            RestoreSnapshot(MergeSnapshotsForResult(paths));
-        }
-
-        public override void VisitTry(ITryOperation operation)
-        {
-            FlowSnapshot before = CaptureSnapshot();
-            int previousProtectionDepth = _finallyProtectionDepth;
-            if (operation.Finally is not null)
-            {
-                _finallyProtectionDepth++;
-            }
-
-            FlowSnapshot tryPath;
-            List<FlowSnapshot> paths;
-            try
-            {
-                Visit(operation.Body);
-                tryPath = EndNestedTransferScope(
-                    operation.Body,
-                    CaptureSnapshot());
-                FlowSnapshot catchEntry = MergeSnapshotsForResult(before, tryPath);
-                paths = [tryPath, catchEntry];
-
-                foreach (ICatchClauseOperation catchClause in operation.Catches)
-                {
-                    RestoreSnapshot(catchEntry);
-                    Visit(catchClause);
-                    paths.Add(EndNestedTransferScope(
-                        catchClause,
-                        CaptureSnapshot()));
-                }
-            }
-            finally
-            {
-                _finallyProtectionDepth = previousProtectionDepth;
-            }
-
-            if (operation.Finally is not null)
-            {
-                int previousFinallyDepth = _finallyDepth;
-                _finallyDepth++;
-                try
-                {
-                    for (int index = 0; index < paths.Count; index++)
-                    {
-                        RestoreSnapshot(paths[index]);
-                        Visit(operation.Finally);
-                        paths[index] = EndNestedTransferScope(
-                            operation.Finally,
-                            CaptureSnapshot());
-                    }
-                }
-                finally
-                {
-                    _finallyDepth = previousFinallyDepth;
-                }
-            }
-
-            RestoreSnapshot(MergeSnapshotsForResult(paths));
-        }
-
-        private FlowSnapshot EndNestedTransferScope(
-            IOperation scope,
-            FlowSnapshot snapshot)
-        {
-            FlowSnapshot result = CloneSnapshot(snapshot);
-            foreach (KeyValuePair<ISymbol, TransferState> pair in result.Transfers
-                .Where(pair => pair.Key is ILocalSymbol
-                    && IsDeclaredWithin(pair.Key, scope.Syntax))
-                .ToArray())
-            {
-                TransferState transfer = pair.Value;
-                if (transfer.MustEnd
-                    && !transfer.IsUsing
-                    && transfer.Status is TransferStatus.Active or TransferStatus.Ambiguous)
-                {
-                    ReportOwnershipLifetime(
-                        transfer,
-                        transfer.Syntax);
-                }
-
-                result.Transfers.Remove(pair.Key);
-            }
-
-            return result;
-        }
-
-        private bool IsDeclaredWithin(
-            ISymbol symbol,
-            SyntaxNode scope)
-        {
-            foreach (SyntaxReference reference in symbol.DeclaringSyntaxReferences)
-            {
-                SyntaxNode declaration = reference.GetSyntax(
-                    _context.CancellationToken);
-                if (ReferenceEquals(
-                        declaration.SyntaxTree,
-                        scope.SyntaxTree)
-                    && scope.Span.Contains(declaration.SpanStart))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
         public override void VisitPropertyReference(IPropertyReferenceOperation operation)
         {
             if (IsNullableMember(operation.Property, "HasValue")
@@ -3112,9 +2764,19 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         public override void VisitSimpleAssignment(ISimpleAssignmentOperation operation)
         {
-            ProcessAssignment(GetTarget(operation.Target), operation.Target.Type, operation.Value);
+            // The graph lowers a field or property initializer to an assignment that the source does not have. What it
+            // creates is still seen, and FindTarget takes the field from it.
+            if (!IsLoweredInitializer(operation))
+            {
+                ProcessAssignment(GetTarget(operation.Target), operation.Target.Type, operation.Value);
+            }
+
             base.VisitSimpleAssignment(operation);
         }
+
+        private static bool IsLoweredInitializer(ISimpleAssignmentOperation operation) =>
+            operation.IsImplicit
+            && operation.Syntax is EqualsValueClauseSyntax { Parent: PropertyDeclarationSyntax or VariableDeclaratorSyntax { Parent.Parent: BaseFieldDeclarationSyntax } };
 
         public override void VisitVariableDeclarator(IVariableDeclaratorOperation operation)
         {
@@ -3272,12 +2934,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             base.VisitArgument(operation);
         }
 
-        // Without a control-flow graph, a return or throw outside every try with a finally is checked where it stands.
-        private bool LeavesTreeBodyUnprotected =>
-            // UGG override: UGG7001
-            // Why: zero means that no enclosing finally block exists; it bounds nothing.
-            !_cfgMode && _finallyProtectionDepth == 0 && _finallyDepth == 0;
-
         public override void VisitReturn(IReturnOperation operation)
         {
             IOperation? value = Unwrap(operation.ReturnedValue);
@@ -3321,22 +2977,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 ReportActiveOwnershipAcrossBoundary(operation.Syntax);
             }
-            else if (LeavesTreeBodyUnprotected)
-            {
-                ReportActiveExit(operation.Syntax);
-            }
 
             base.VisitReturn(operation);
-        }
-
-        public override void VisitThrow(IThrowOperation operation)
-        {
-            if (LeavesTreeBodyUnprotected)
-            {
-                ReportActiveExit(operation.Syntax);
-            }
-
-            base.VisitThrow(operation);
         }
 
         public override void VisitAwait(IAwaitOperation operation)
@@ -3345,71 +2987,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             base.VisitAwait(operation);
         }
 
-        public override void VisitAnonymousFunction(IAnonymousFunctionOperation operation) =>
-            VisitClosure(operation.Body);
-
-        public override void VisitLocalFunction(ILocalFunctionOperation operation) =>
-            VisitClosure(operation.Body);
-
-        private void VisitClosure(IOperation? body)
-        {
-            _closureDepth++;
-            try
-            {
-                Visit(body);
-            }
-            finally
-            {
-                _closureDepth--;
-            }
-        }
-
         public override void VisitLocalReference(ILocalReferenceOperation operation)
         {
-            if (_closureDepth > 0)
-            {
-                if (IsCapturedLocal(
-                    operation.Local,
-                    operation.Syntax))
-                {
-                    _transfers.TryGetValue(
-                        operation.Local,
-                        out TransferState? transfer);
-                    transfer ??= GetNativeOwnership(operation);
-                    if (transfer is not null)
-                    {
-                        ReportTransferCopy(
-                            transfer,
-                            operation.Syntax,
-                            "a closure");
-                    }
-                }
-
-                if (_handles.TryGetValue(operation.Local, out HandleState? handle) && !handle.Returned)
-                {
-                    RecordGenerationLiveness(
-                        handle,
-                        GenerationLivenessKind.UnknownRetention,
-                        handle.DisplayName + " -> a closure");
-                    Report(
-                        handle.Owner.IsRegion
-                            ? NativeAllocationDiagnosticDescriptors.LocalEscape
-                            : NativeAllocationDiagnosticDescriptors.PooledEscape,
-                        operation.Syntax,
-                        handle.DisplayName,
-                        "a closure");
-                }
-                else if (_owners.TryGetValue(operation.Local, out OwnerState? owner) && !owner.IsField)
-                {
-                    owner.ScopedOwnerEligible = false;
-                    Report(
-                        NativeAllocationDiagnosticDescriptors.OwnerAlias,
-                        operation.Syntax,
-                        owner.DisplayName,
-                        "a closure");
-                }
-            }
-            else if (_isStandaloneClosureAnalysis
+            if (_isStandaloneClosureAnalysis
                 && (IsNativeTransfer(operation.Type)
                     || IsNativeWorkspace(operation.Type))
                 && IsCapturedByFunction(operation.Local, operation.Syntax)
@@ -3432,17 +3012,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             base.VisitLocalReference(operation);
-        }
-
-        private bool IsCapturedLocal(
-            ILocalSymbol local,
-            SyntaxNode referenceSyntax)
-        {
-            AnonymousFunctionExpressionSyntax? containingCallback = referenceSyntax
-                .Ancestors()
-                .OfType<AnonymousFunctionExpressionSyntax>()
-                .FirstOrDefault();
-            return containingCallback is not null && !IsDeclaredIn(local, containingCallback);
         }
 
         private bool IsCapturedByFunction(ILocalSymbol local, SyntaxNode referenceSyntax)
@@ -3684,27 +3253,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal) && IsConditionalTransferCleanup(operation, transfer))
             {
-                if (_cfgMode)
+                if (transfer.Status == TransferStatus.Active)
                 {
-                    if (transfer.Status == TransferStatus.Active)
-                        MarkTransferIdentity(transfer.OwnershipIdentity, TransferStatus.Disposed);
-                    else if (transfer.Status == TransferStatus.Ambiguous || transfer.MayBePresentWithoutAuthority)
-                        CheckTransferActive(transfer, operation.Syntax, operation.TargetMethod.Name);
-                    return;
+                    MarkTransferIdentity(transfer.OwnershipIdentity, TransferStatus.Disposed);
+                }
+                else if (transfer.Status == TransferStatus.Ambiguous || transfer.MayBePresentWithoutAuthority)
+                {
+                    CheckTransferActive(transfer, operation.Syntax, operation.TargetMethod.Name);
                 }
 
-                if (transfer.Status == TransferStatus.Disposed)
-                {
-                    CheckTransferActive(
-                        transfer,
-                        operation.Syntax,
-                        operation.TargetMethod.Name);
-                    return;
-                }
-
-                MarkTransferIdentity(
-                    transfer.OwnershipIdentity,
-                    TransferStatus.Disposed);
                 return;
             }
 
@@ -5743,40 +5300,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        private void ReportActiveExit(SyntaxNode syntax)
-        {
-            foreach (HandleState handle in _handles.Values)
-            {
-                if (!IsHandleEnded(handle)
-                    && !handle.IsUsing
-                    && !handle.IsBorrowed
-                    && !handle.Owner.IsRegion
-                    && !(handle.Owner.IsArena && handle.Owner.IsUsing))
-                {
-                    Report(
-                        NativeAllocationDiagnosticDescriptors.LifetimeEscape,
-                        syntax,
-                        handle.DisplayName);
-                }
-            }
-
-            foreach (OwnerState owner in _owners.Values)
-            {
-                if (!owner.IsExternalReceiver
-                    && !owner.IsField
-                    && !owner.IsUsing
-                    && !owner.IsRegion
-                    && (owner.RequiresDeterministicReturn || owner.Retired)
-                    && !IsOwnerEnded(owner))
-                {
-                    Report(
-                        NativeAllocationDiagnosticDescriptors.LifetimeEscape,
-                        syntax,
-                        owner.DisplayName);
-                }
-            }
-        }
-
         private OwnerState? GetOwner(IOperation? operation)
         {
             if (operation is null)
@@ -7174,7 +6697,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return new Target(initialized, fieldInitializer.Syntax);
             }
 
-            if (current.Parent is ISimpleAssignmentOperation assignment && assignment.Value == current)
+            if (current.Parent is ISimpleAssignmentOperation assignment && assignment.Value == current
+                && !(IsLoweredInitializer(assignment) && assignment.Target is IPropertyReferenceOperation))
             {
                 return GetTarget(assignment.Target);
             }
@@ -7257,11 +6781,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private bool IsUsingSyntax(SyntaxNode syntax, ISymbol? symbol)
         {
-            if (symbol is not null && _usingResourceSymbols.Contains(symbol))
-            {
-                return true;
-            }
-
             UsingStatementSyntax? usingStatement = syntax.AncestorsAndSelf()
                 .OfType<UsingStatementSyntax>()
                 .FirstOrDefault(statement => IsDirectUsingInitializer(statement, syntax, symbol));
