@@ -50,6 +50,11 @@ internal static class Program
             return PoolRedesignBenchmark.Run(args);
         }
 
+        if (args.Length != 0 && string.Equals(args[0], "--feature-gate-matrix", StringComparison.Ordinal))
+        {
+            return FeatureGateMatrixBenchmark.Run(args);
+        }
+
         if (args.Length != 0 && string.Equals(args[0], "--native-objects-bench", StringComparison.Ordinal))
         {
             return NativeObjectsBenchmark.Run(args);
