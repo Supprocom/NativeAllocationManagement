@@ -439,6 +439,33 @@ public sealed class NativeChannelTests
     }
 
     [Fact]
+    public async Task AWaitStartedWithACanceledTokenLeavesTheWaiterQueueIntact()
+    {
+        using NativeChannel<byte> channel = new(1, singleWriter: false, singleReader: false, NativeMemoryReturn.Free);
+        NativeChannelLease<byte> filler = channel.Rent(16, 1);
+        Assert.True(channel.TryWrite(ref filler));
+        NativeChannelLease<byte> first = channel.Rent(16, 2);
+        NativeChannelLease<byte> second = channel.Rent(16, 3);
+        NativeChannelLease<byte> third = channel.Rent(16, 4);
+        using CancellationTokenSource canceled = new();
+        await canceled.CancelAsync().ConfigureAwait(true);
+
+        // The token is canceled between the caller's check and the registration.
+        Assert.False(channel.TryPrepareWriteWait(first._pointer, 16, first._cookie, canceled.Token, out ValueTask<bool> canceledWait));
+        Assert.False(channel.TryPrepareWriteWait(second._pointer, 16, second._cookie, CancellationToken.None, out ValueTask<bool> secondWait));
+        Assert.True(canceledWait.IsCanceled);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(canceledWait.AsTask).ConfigureAwait(true);
+
+        // This wait takes the recycled waiter of the canceled one.
+        Assert.False(channel.TryPrepareWriteWait(third._pointer, 16, third._cookie, CancellationToken.None, out ValueTask<bool> thirdWait));
+        Assert.True(channel.TryRead(out NativeChannelLease<byte> read));
+        read.Dispose();
+
+        Assert.True(secondWait.IsCompleted);
+        Assert.True(thirdWait.IsCompleted);
+    }
+
+    [Fact]
     public void TightBudgetAdmitsSubSuperSlabExtentsAndRejectsOverCeiling()
     {
         NativeMemoryBudget budget = new(4096);

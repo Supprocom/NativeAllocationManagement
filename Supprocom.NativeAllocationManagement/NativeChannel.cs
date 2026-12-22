@@ -237,11 +237,18 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
 
         internal short Version => _core.Version;
 
-        internal void Arm(CancellationToken cancellationToken)
+        internal void Arm()
         {
             _core.Reset();
             Next = null;
             Volatile.Write(ref _completed, 0);
+        }
+
+        // Only after the waiter is queued: a token that is already canceled runs
+        // the callback during the registration, and it must find the waiter in
+        // the queue to remove it.
+        internal void RegisterCancellation(CancellationToken cancellationToken)
+        {
             if (cancellationToken.CanBeCanceled)
             {
                 _registration = cancellationToken.UnsafeRegister(
@@ -1165,8 +1172,9 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                 ThrowClosed();
             }
 
-            SignalWaiter waiter = RentWaiterUnderLock(isReader: false, cancellationToken);
+            SignalWaiter waiter = RentWaiterUnderLock(isReader: false);
             EnqueueAsyncWriterUnderLock(waiter);
+            waiter.RegisterCancellation(cancellationToken);
             Volatile.Write(ref _ctrl->WriterWaiting, 1);
             Thread.MemoryBarrier();
 
@@ -1346,8 +1354,9 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                 return true;
             }
 
-            SignalWaiter waiter = RentWaiterUnderLock(isReader: true, cancellationToken);
+            SignalWaiter waiter = RentWaiterUnderLock(isReader: true);
             EnqueueAsyncReaderUnderLock(waiter);
+            waiter.RegisterCancellation(cancellationToken);
             Volatile.Write(ref _ctrl->ReaderWaiting, 1);
             Thread.MemoryBarrier();
 
@@ -1363,7 +1372,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         }
     }
 
-    private SignalWaiter RentWaiterUnderLock(bool isReader, CancellationToken cancellationToken)
+    private SignalWaiter RentWaiterUnderLock(bool isReader)
     {
         SignalWaiter waiter;
         if (isReader)
@@ -1389,7 +1398,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             }
         }
 
-        waiter.Arm(cancellationToken);
+        waiter.Arm();
         return waiter;
     }
 
