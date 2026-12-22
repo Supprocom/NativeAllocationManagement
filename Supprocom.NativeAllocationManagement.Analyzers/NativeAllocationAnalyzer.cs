@@ -6423,9 +6423,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                             .SequenceEqual(method.Parameters.Select(static parameter => parameter.Type), SymbolEqualityComparer.Default))
                     ?? method;
 
+        // The body that runs may be an override's, so the declaration says nothing about what a call does.
+        private static bool CanBeOverridden(IMethodSymbol method) =>
+            (method.IsVirtual || method.IsAbstract || method.IsOverride && !method.IsSealed)
+            && !method.ContainingType.IsSealed;
+
         private string? GetLifecycleEffect(IMethodSymbol method, IParameterSymbol? parameter)
         {
-            if (parameter is null || !method.ReturnsVoid || method.DeclaringSyntaxReferences.Sole() is null)
+            if (parameter is null || !method.ReturnsVoid || CanBeOverridden(method) || method.DeclaringSyntaxReferences.Sole() is null)
             {
                 return null;
             }
@@ -6462,6 +6467,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     && !IsNativeArena(parameter.Type))
                 || parameter.RefKind != RefKind.None
                 || method.IsAsync
+                || CanBeOverridden(method)
                 || method.DeclaringSyntaxReferences.Sole() is null)
             {
                 return false;
