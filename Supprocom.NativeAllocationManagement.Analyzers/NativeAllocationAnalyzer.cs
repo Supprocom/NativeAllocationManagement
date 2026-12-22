@@ -2637,7 +2637,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     continue;
                 }
 
-                if (GetLifecycleEffect(operation.TargetMethod, argument.Parameter) is string effect)
+                if (GetLifecycleEffect(operation, argument.Parameter) is string effect)
                 {
                     ProcessOwnerLifecycle(argumentOwner, effect, operation.Syntax);
                 }
@@ -3246,9 +3246,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     if (operation.Parent is IInvocationOperation invocation
                         && (IsNativeObjectOwnerBorrowInvocation(invocation)
                             || operation.Parameter?.Ordinal == LeadingParameter && HasMarker(invocation.TargetMethod, _symbols.ReceiverBorrow)
-                            || GetLifecycleEffect(invocation.TargetMethod, operation.Parameter) is not null
+                            || GetLifecycleEffect(invocation, operation.Parameter) is not null
                             || IsNonRetainingOwnerParameter(
-                                invocation.TargetMethod,
+                                invocation,
                                 operation.Parameter)))
                     {
                         if (NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.NativeMapUtf8Ext)
@@ -6476,14 +6476,18 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                             .SequenceEqual(method.Parameters.Select(static parameter => parameter.Type), SymbolEqualityComparer.Default))
                     ?? method;
 
-        // The body that runs may be an override's, so the declaration says nothing about what a call does.
-        private static bool CanBeOverridden(IMethodSymbol method) =>
-            (method.IsVirtual || method.IsAbstract || method.IsOverride && !method.IsSealed)
-            && !method.ContainingType.IsSealed;
+        // The body that runs may be an override's, so the declaration says nothing about what a dispatched call does.
+        // A call such as "base.Method(x)" is not dispatched, so it runs the declared body.
+        private static bool CanRunAnotherBody(IInvocationOperation call) =>
+            call.IsVirtual
+            && (call.TargetMethod.IsVirtual || call.TargetMethod.IsAbstract
+                || call.TargetMethod.IsOverride && !call.TargetMethod.IsSealed)
+            && !call.TargetMethod.ContainingType.IsSealed;
 
-        private string? GetLifecycleEffect(IMethodSymbol method, IParameterSymbol? parameter)
+        private string? GetLifecycleEffect(IInvocationOperation call, IParameterSymbol? parameter)
         {
-            if (parameter is null || !method.ReturnsVoid || CanBeOverridden(method) || method.DeclaringSyntaxReferences.Sole() is null)
+            IMethodSymbol method = call.TargetMethod;
+            if (parameter is null || !method.ReturnsVoid || CanRunAnotherBody(call) || method.DeclaringSyntaxReferences.Sole() is null)
             {
                 return null;
             }
@@ -6512,15 +6516,16 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         }
 
         private bool IsNonRetainingOwnerParameter(
-            IMethodSymbol method,
+            IInvocationOperation call,
             IParameterSymbol? parameter)
         {
+            IMethodSymbol method = call.TargetMethod;
             if (parameter is null
                 || (!IsNativePool(parameter.Type)
                     && !IsNativeArena(parameter.Type))
                 || parameter.RefKind != RefKind.None
                 || method.IsAsync
-                || CanBeOverridden(method)
+                || CanRunAnotherBody(call)
                 || method.DeclaringSyntaxReferences.Sole() is null)
             {
                 return false;
@@ -6628,7 +6633,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             return IsApprovedBorrowedOwnerFactoryArgument(call, argument)
                 || IsNonRetainingOwnerParameter(
-                    call.TargetMethod,
+                    call,
                     argument.Parameter);
         }
 
@@ -6878,7 +6883,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private sealed class LifecycleSummaryWalker(
             IParameterSymbol _parameter,
-            Func<IMethodSymbol, IParameterSymbol?, string?> _resolveNestedLifecycleEffect) : OperationWalker
+            Func<IInvocationOperation, IParameterSymbol?, string?> _resolveNestedLifecycleEffect) : OperationWalker
         {
             internal bool Unknown { get; private set; }
             internal List<string> Effects { get; } = [];
@@ -6897,7 +6902,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     && operation.TargetMethod.ReturnsVoid
                     && operation.Arguments.Where(passed => IsParameterReference(passed.Value, _parameter)).ToImmutableArray().Sole() is { } whole)
                 {
-                    string? nestedEffect = _resolveNestedLifecycleEffect(operation.TargetMethod, whole.Parameter);
+                    string? nestedEffect = _resolveNestedLifecycleEffect(operation, whole.Parameter);
                     if (nestedEffect is not null
                         && !ContainsParameterReference(operation.Instance, _parameter)
                         && !operation.Arguments.Any(other => other != whole && ContainsParameterReference(other.Value, _parameter)))
@@ -6945,7 +6950,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     && invocation.TargetMethod.ReturnsVoid
                     && IsParameterReference(operation.Value, _parameter)
                     && invocation.Arguments.Where(argument => IsParameterReference(argument.Value, _parameter)).ToImmutableArray().Sole() is not null
-                    && _resolveNestedLifecycleEffect(invocation.TargetMethod, operation.Parameter) is not null)
+                    && _resolveNestedLifecycleEffect(invocation, operation.Parameter) is not null)
                 {
                     base.VisitArgument(operation);
                     return;
