@@ -241,6 +241,34 @@ public sealed class NativeSharedRingTests
     }
 
     [Fact]
+    public void CreateLeavesARingOfAnotherProtocolVersionUntouched()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        string name = UniqueRingName("version");
+        try
+        {
+            using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
+            Poke(name, offset: 8, value: 2, bytes: 4);
+
+            Assert.Throws<InvalidDataException>(() =>
+            {
+                using NativeSharedRing second = NativeSharedRing.Create(name, 4096);
+            });
+
+            // The version is still the other one: the header was not rewritten.
+            Assert.Throws<InvalidDataException>(() => producer.Heartbeat());
+        }
+        finally
+        {
+            _ = NativeSharedRing.Delete(name);
+        }
+    }
+
+    [Fact]
     public void NegativeHeartbeatTimeoutInIsPeerCrashedIsRejected()
     {
         string name = UniqueRingName("to1");

@@ -783,8 +783,15 @@ public sealed unsafe class NativeSharedRing : IDisposable
 
     private static void InitializeProducerHeader(SharedHeader* h, ulong capacity)
     {
-        if (Volatile.Read(ref h->Magic) == ExpectedMagic && Volatile.Read(ref h->Version) == ExpectedVersion)
+        if (Volatile.Read(ref h->Magic) == ExpectedMagic)
         {
+            // Another version lays out the header differently, so whether it is in use cannot be told.
+            uint version = Volatile.Read(ref h->Version);
+            if (version != ExpectedVersion)
+            {
+                ThrowCorrupted($"Existing shared ring has protocol version {version}, not {ExpectedVersion}; delete it before creating it again.");
+            }
+
             int existingState = Volatile.Read(ref h->ProducerState);
             int existingPid = Volatile.Read(ref h->ProducerPid);
             if (existingState == StateActive && existingPid != Environment.ProcessId && IsProcessAlive(existingPid))
