@@ -8,11 +8,11 @@ using NativeSession = Supprocom.NativeAllocationManagement.Demos.VoxelChunkPipel
 using SafeSession = Supprocom.NativeAllocationManagement.Demos.VoxelChunkPipeline.SafeCSharp.SafePressureSession;
 
 // Usage: compare [--rounds 5] [--requests 9] [--demand-mib 256]
-//        time <nam|safe> <demandMiB> <timedRequests>
-//        verify <nam|safe> <demandMiB> <hexSeed>...
+//        time <nam|safe|safe-scatter> <demandMiB> <timedRequests>
+//        verify <nam|safe|safe-scatter> <demandMiB> <hexSeed>...
 const string Usage = "Usage: compare [--rounds N] [--requests N] [--demand-mib N]"
-    + " | time <nam|safe> <demandMiB> <timedRequests>"
-    + " | verify <nam|safe> <demandMiB> <hexSeed>...";
+    + " | time <nam|safe|safe-scatter> <demandMiB> <timedRequests>"
+    + " | verify <nam|safe|safe-scatter> <demandMiB> <hexSeed>...";
 const long CapBytes = 256L * 1024 * 1024;
 const int WarmupRequests = 4;
 
@@ -47,7 +47,8 @@ static WorkerLocalPressureSession CreateSession(string mode) => mode switch
 {
     "nam" => new("NAM", static () => new NativeSession(), maximumWorkerCount: 1),
     "safe" => new("SafeCSharp", static () => new SafeSession(), maximumWorkerCount: 1),
-    _ => throw new ArgumentException($"Unknown mode '{mode}'; expected nam or safe.", nameof(mode)),
+    "safe-scatter" => new("SafeCSharpScatter", static () => new SafeSession(scatterLayout: true), maximumWorkerCount: 1),
+    _ => throw new ArgumentException($"Unknown mode '{mode}'; expected nam, safe or safe-scatter.", nameof(mode)),
 };
 #pragma warning restore CA2000
 
@@ -156,42 +157,47 @@ static int Compare(string[] args)
     }
 
     Console.WriteLine(FormattableString.Invariant(
-        $"{rounds} rounds, {requests} timed requests, {demandMib} MiB demand, {WarmupRequests} warmups; one process per mode per round, order alternates"));
+        $"{rounds} rounds, {requests} timed requests, {demandMib} MiB demand, {WarmupRequests} warmups; one process per mode per round, order rotates"));
     Console.WriteLine("Median per-request process CPU time in ms.");
-    Console.WriteLine("round  order      NAM     Safe   Safe/NAM");
-    List<double> namMedians = [];
-    List<double> safeMedians = [];
-    List<double> ratios = [];
+    Console.WriteLine("round  order                        NAM     Safe  SafeSameLayout  Safe/NAM  SafeSameLayout/NAM  Safe/SafeSameLayout");
+    string[] modes = ["nam", "safe", "safe-scatter"];
+    string[] names = ["NAM", "Safe", "SafeSameLayout"];
+    List<double[]> medians = [];
     for (int round = 1; round <= rounds; round++)
     {
-        bool namFirst = round % 2 == 1;
-        double nam;
-        double safe;
-        if (namFirst)
+        double[] cpu = new double[modes.Length];
+        string[] order = new string[modes.Length];
+        for (int i = 0; i < modes.Length; i++)
         {
-            nam = RunChild("nam", demandMib, requests);
-            safe = RunChild("safe", demandMib, requests);
-        }
-        else
-        {
-            safe = RunChild("safe", demandMib, requests);
-            nam = RunChild("nam", demandMib, requests);
+            int side = (round - 1 + i) % modes.Length;
+            order[i] = names[side];
+            cpu[side] = RunChild(modes[side], demandMib, requests);
         }
 
-        namMedians.Add(nam);
-        safeMedians.Add(safe);
-        ratios.Add(safe / nam);
+        medians.Add(cpu);
         Console.WriteLine(FormattableString.Invariant(
-            $"{round,5}  {(namFirst ? "NAM,Safe" : "Safe,NAM")} {nam,8:F1} {safe,8:F1} {safe / nam,9:F3}"));
+            $"{round,5}  {string.Join(',', order),-23} {cpu[0],8:F1} {cpu[1],8:F1} {cpu[2],15:F1} {cpu[1] / cpu[0],9:F3} {cpu[2] / cpu[0],19:F3} {cpu[1] / cpu[2],20:F3}"));
     }
 
-    double namMedian = Median(namMedians);
-    double safeMedian = Median(safeMedians);
-    Console.WriteLine(FormattableString.Invariant($"median of NAM medians:  {namMedian:F1} ms"));
-    Console.WriteLine(FormattableString.Invariant($"median of Safe medians: {safeMedian:F1} ms"));
-    Console.WriteLine(FormattableString.Invariant($"Safe/NAM (medians):     {safeMedian / namMedian:F3}"));
-    Console.WriteLine(FormattableString.Invariant($"Safe/NAM per-round range: {ratios.Min():F3} - {ratios.Max():F3}"));
+    double[] overall = new double[modes.Length];
+    for (int side = 0; side < modes.Length; side++)
+    {
+        overall[side] = Median([.. medians.Select(cpu => cpu[side])]);
+        Console.WriteLine(FormattableString.Invariant($"median of {names[side]} medians: {overall[side]:F1} ms"));
+    }
+
+    PrintRatio(1, 0);
+    PrintRatio(2, 0);
+    PrintRatio(1, 2);
     return 0;
+
+    void PrintRatio(int top, int bottom)
+    {
+        string label = $"{names[top]}/{names[bottom]}";
+        double[] perRound = [.. medians.Select(cpu => cpu[top] / cpu[bottom])];
+        Console.WriteLine(FormattableString.Invariant($"{label} (medians): {overall[top] / overall[bottom]:F3}"));
+        Console.WriteLine(FormattableString.Invariant($"{label} per-round range: {perRound.Min():F3} - {perRound.Max():F3}"));
+    }
 }
 
 static double Median(List<double> values)

@@ -50,9 +50,11 @@ internal sealed class SafePressureSession :
     private UnmanagedMemoryStream? _mappedUploadStream;
     private long _fixedRetainedBytes;
     private long _completedRequestCount;
+    private readonly bool _scatterLayout;
 
-    internal SafePressureSession()
+    internal SafePressureSession(bool scatterLayout = false)
     {
+        _scatterLayout = scatterLayout;
         _vertices = new(_transientBudget);
         _indices = new(_transientBudget);
         _sectionValues = new(_transientBudget);
@@ -66,14 +68,16 @@ internal sealed class SafePressureSession :
         _stage224 = new(_transientBudget);
     }
 
-    public string Implementation => "SafeCSharp";
+    public string Implementation =>
+        _scatterLayout ? "SafeCSharpScatter" : "SafeCSharp";
 
     public PressureWorkerCapacity PlanWorkerCapacity(
         PressureProfileRequest request)
     {
         return SafeCapacityPlan.EstimateWorkerCapacity(
             request,
-            request.RetentionDepth);
+            request.RetentionDepth,
+            _scatterLayout);
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The worker captures arbitrary callback and allocation failures to preserve cleanup and report the protocol outcome.")]
@@ -199,6 +203,8 @@ internal sealed class SafePressureSession :
                             chunkId,
                             chunkCells,
                             chunkSections);
+                        GpuStageShape stages =
+                            _scatterLayout ? default : shape.GpuStages;
                         long demand =
                             PressureWorkContract.CalculateLogicalDemand(shape);
                         int candidateRecords = checked(
@@ -227,19 +233,19 @@ internal sealed class SafePressureSession :
                             totalIndices + shape.IndexCount);
                         int candidateStage160 = checked(
                             totalStage160
-                            + shape.GpuStages.Stage160Count);
+                            + stages.Stage160Count);
                         int candidateStage168 = checked(
                             totalStage168
-                            + shape.GpuStages.Stage168Count);
+                            + stages.Stage168Count);
                         int candidateStage176 = checked(
                             totalStage176
-                            + shape.GpuStages.Stage176Count);
+                            + stages.Stage176Count);
                         int candidateStage192 = checked(
                             totalStage192
-                            + shape.GpuStages.Stage192Count);
+                            + stages.Stage192Count);
                         int candidateStage224 = checked(
                             totalStage224
-                            + shape.GpuStages.Stage224Count);
+                            + stages.Stage224Count);
                         long candidateSectionStorageBytes =
                             CalculateSectionStorageBytes(
                                 candidateSectionValues,
@@ -517,64 +523,85 @@ internal sealed class SafePressureSession :
                             indices,
                             slot.IndexOffset,
                             shape.IndexCount);
-                        GpuStageBuffers opaqueStages = allStages.Slice(
-                            shape.GpuStages,
-                            slot.Stage160Offset,
-                            slot.Stage168Offset,
-                            slot.Stage176Offset,
-                            slot.Stage192Offset,
-                            slot.Stage224Offset,
-                            opaque: true);
-                        GpuStageBuffers transparentStages = allStages.Slice(
-                            shape.GpuStages,
-                            slot.Stage160Offset,
-                            slot.Stage168Offset,
-                            slot.Stage176Offset,
-                            slot.Stage192Offset,
-                            slot.Stage224Offset,
-                            opaque: false);
                         int opaqueVertexCount = checked(
                             shape.OpaqueFaceCount
                             * VoxelMath.VerticesPerFace);
                         int opaqueIndexCount = checked(
                             shape.OpaqueFaceCount
                             * VoxelMath.IndicesPerFace);
-                        _ = PressureWorkContract.PackStream(
-                            request.Seed,
-                            chunkFaces.Slice(
-                                0,
-                                shape.OpaqueRecordCount),
-                            chunkVertices.Slice(
-                                0,
-                                opaqueVertexCount),
-                            chunkIndices.Slice(
-                                0,
-                                opaqueIndexCount),
-                            Slice(
-                                slices,
-                                slot.SliceOffset,
-                                shape.OpaqueFaceCount),
-                            opaqueStages);
-                        _ = PressureWorkContract.PackStream(
-                            request.Seed,
-                            chunkFaces.Slice(
-                                shape.OpaqueRecordCount,
-                                shape.TransparentRecordCount),
-                            chunkVertices.Slice(
-                                opaqueVertexCount,
-                                shape.VertexCount
-                                - opaqueVertexCount),
-                            chunkIndices.Slice(
-                                opaqueIndexCount,
-                                shape.IndexCount
-                                - opaqueIndexCount),
-                            Slice(
-                                slices,
-                                checked(
-                                    slot.SliceOffset
-                                    + shape.OpaqueFaceCount),
-                                shape.TransparentFaceCount),
-                            transparentStages);
+                        Span<FaceRecord> opaqueRecords = chunkFaces.Slice(
+                            0,
+                            shape.OpaqueRecordCount);
+                        Span<Vertex> opaqueVertices = chunkVertices.Slice(
+                            0,
+                            opaqueVertexCount);
+                        Span<int> opaqueIndices = chunkIndices.Slice(
+                            0,
+                            opaqueIndexCount);
+                        Span<PayloadSlice> opaqueSlices = Slice(
+                            slices,
+                            slot.SliceOffset,
+                            shape.OpaqueFaceCount);
+                        Span<FaceRecord> transparentRecords = chunkFaces.Slice(
+                            shape.OpaqueRecordCount,
+                            shape.TransparentRecordCount);
+                        Span<Vertex> transparentVertices = chunkVertices.Slice(
+                            opaqueVertexCount,
+                            shape.VertexCount - opaqueVertexCount);
+                        Span<int> transparentIndices = chunkIndices.Slice(
+                            opaqueIndexCount,
+                            shape.IndexCount - opaqueIndexCount);
+                        Span<PayloadSlice> transparentSlices = Slice(
+                            slices,
+                            checked(slot.SliceOffset + shape.OpaqueFaceCount),
+                            shape.TransparentFaceCount);
+                        if (_scatterLayout)
+                        {
+                            PressureWorkContract.PackAliasedScatterStream(
+                                opaqueRecords,
+                                opaqueVertices,
+                                opaqueIndices,
+                                opaqueSlices);
+                            PressureWorkContract.PackAliasedScatterStream(
+                                transparentRecords,
+                                transparentVertices,
+                                transparentIndices,
+                                transparentSlices);
+                        }
+                        else
+                        {
+                            GpuStageBuffers opaqueStages = allStages.Slice(
+                                shape.GpuStages,
+                                slot.Stage160Offset,
+                                slot.Stage168Offset,
+                                slot.Stage176Offset,
+                                slot.Stage192Offset,
+                                slot.Stage224Offset,
+                                opaque: true);
+                            GpuStageBuffers transparentStages = allStages.Slice(
+                                shape.GpuStages,
+                                slot.Stage160Offset,
+                                slot.Stage168Offset,
+                                slot.Stage176Offset,
+                                slot.Stage192Offset,
+                                slot.Stage224Offset,
+                                opaque: false);
+                            _ = PressureWorkContract.PackStream(
+                                request.Seed,
+                                opaqueRecords,
+                                opaqueVertices,
+                                opaqueIndices,
+                                opaqueSlices,
+                                opaqueStages);
+                            _ = PressureWorkContract.PackStream(
+                                request.Seed,
+                                transparentRecords,
+                                transparentVertices,
+                                transparentIndices,
+                                transparentSlices,
+                                transparentStages);
+                        }
+
                         if (exactVerification)
                         {
                             PressureOutputEvidence output =
@@ -611,14 +638,36 @@ internal sealed class SafePressureSession :
                         phaseStart);
                     phaseStart =
                         phaseRecorder?.Start() ?? 0;
-                    CopyStagesToMappedUpload(
-                        mappedUpload,
-                        allStages);
-                    if (exactVerification)
+                    if (_scatterLayout)
                     {
-                        VerifyMappedUpload(
+                        Span<Vertex> usedVertices = Slice(vertices, 0, totalVertices);
+                        Span<int> usedIndices = Slice(indices, 0, totalIndices);
+                        Span<PayloadSlice> usedSlices = Slice(slices, 0, totalFaces);
+                        mappedUpload.Position =
+                            PressureWorkContract.PayloadPatternTableBytes;
+                        mappedUpload.Write(MemoryMarshal.AsBytes(usedVertices));
+                        mappedUpload.Write(MemoryMarshal.AsBytes(usedIndices));
+                        mappedUpload.Write(MemoryMarshal.AsBytes(usedSlices));
+                        if (exactVerification)
+                        {
+                            VerifyScatterMappedUpload(
+                                mappedUpload,
+                                usedVertices,
+                                usedIndices,
+                                usedSlices);
+                        }
+                    }
+                    else
+                    {
+                        CopyStagesToMappedUpload(
                             mappedUpload,
                             allStages);
+                        if (exactVerification)
+                        {
+                            VerifyMappedUpload(
+                                mappedUpload,
+                                allStages);
+                        }
                     }
 
                     lastStage = VoxelPipelineStage.GpuUpload;
@@ -647,16 +696,59 @@ internal sealed class SafePressureSession :
                                 indices,
                                 slot.IndexOffset,
                                 shape.IndexCount);
-                            GpuStageBuffers opaqueStages = allStages.Slice(
-                                shape.GpuStages,
-                                slot.Stage160Offset,
-                                slot.Stage168Offset,
-                                slot.Stage176Offset,
-                                slot.Stage192Offset,
-                                slot.Stage224Offset,
-                                opaque: true);
-                            GpuStageBuffers transparentStages =
-                                allStages.Slice(
+                            Span<FaceRecord> opaqueRecords = chunkFaces.Slice(
+                                0,
+                                shape.OpaqueRecordCount);
+                            Span<Vertex> opaqueVertices = chunkVertices.Slice(
+                                0,
+                                opaqueVertexCount);
+                            Span<int> opaqueIndices = chunkIndices.Slice(
+                                0,
+                                opaqueIndexCount);
+                            Span<PayloadSlice> opaqueSlices = Slice(
+                                slices,
+                                slot.SliceOffset,
+                                shape.OpaqueFaceCount);
+                            Span<FaceRecord> transparentRecords = chunkFaces.Slice(
+                                shape.OpaqueRecordCount,
+                                shape.TransparentRecordCount);
+                            Span<Vertex> transparentVertices = chunkVertices.Slice(
+                                opaqueVertexCount,
+                                shape.VertexCount - opaqueVertexCount);
+                            Span<int> transparentIndices = chunkIndices.Slice(
+                                opaqueIndexCount,
+                                shape.IndexCount - opaqueIndexCount);
+                            Span<PayloadSlice> transparentSlices = Slice(
+                                slices,
+                                checked(slot.SliceOffset + shape.OpaqueFaceCount),
+                                shape.TransparentFaceCount);
+                            PressureOutputEvidence output;
+                            if (_scatterLayout)
+                            {
+                                output = PressureWorkContract.VerifyRetainedScatterOutput(
+                                    slot.Output,
+                                    request.Seed,
+                                    PressureWorkContract.PayloadPatternTable,
+                                    opaqueRecords,
+                                    opaqueVertices,
+                                    opaqueIndices,
+                                    opaqueSlices,
+                                    transparentRecords,
+                                    transparentVertices,
+                                    transparentIndices,
+                                    transparentSlices);
+                            }
+                            else
+                            {
+                                GpuStageBuffers opaqueStages = allStages.Slice(
+                                    shape.GpuStages,
+                                    slot.Stage160Offset,
+                                    slot.Stage168Offset,
+                                    slot.Stage176Offset,
+                                    slot.Stage192Offset,
+                                    slot.Stage224Offset,
+                                    opaque: true);
+                                GpuStageBuffers transparentStages = allStages.Slice(
                                     shape.GpuStages,
                                     slot.Stage160Offset,
                                     slot.Stage168Offset,
@@ -664,42 +756,21 @@ internal sealed class SafePressureSession :
                                     slot.Stage192Offset,
                                     slot.Stage224Offset,
                                     opaque: false);
-                            PressureOutputEvidence output =
-                                PressureWorkContract.VerifyRetainedOutput(
+                                output = PressureWorkContract.VerifyRetainedOutput(
                                     slot.Output,
                                     request.Seed,
-                                    chunkFaces.Slice(
-                                        0,
-                                        shape.OpaqueRecordCount),
-                                    chunkVertices.Slice(
-                                        0,
-                                        opaqueVertexCount),
-                                    chunkIndices.Slice(
-                                        0,
-                                        opaqueIndexCount),
-                                    Slice(
-                                        slices,
-                                        slot.SliceOffset,
-                                        shape.OpaqueFaceCount),
-                                    chunkFaces.Slice(
-                                        shape.OpaqueRecordCount,
-                                        shape.TransparentRecordCount),
-                                    chunkVertices.Slice(
-                                        opaqueVertexCount,
-                                        shape.VertexCount
-                                        - opaqueVertexCount),
-                                    chunkIndices.Slice(
-                                        opaqueIndexCount,
-                                        shape.IndexCount
-                                        - opaqueIndexCount),
-                                    Slice(
-                                        slices,
-                                        checked(
-                                            slot.SliceOffset
-                                            + shape.OpaqueFaceCount),
-                                        shape.TransparentFaceCount),
+                                    opaqueRecords,
+                                    opaqueVertices,
+                                    opaqueIndices,
+                                    opaqueSlices,
+                                    transparentRecords,
+                                    transparentVertices,
+                                    transparentIndices,
+                                    transparentSlices,
                                     opaqueStages,
                                     transparentStages);
+                            }
+
                             _slots[batchIndex] = slot with
                             {
                                 Output = output,
@@ -996,7 +1067,8 @@ internal sealed class SafePressureSession :
         SafeCapacityPlan plan = SafeCapacityPlan.Create(
             request,
             maximumRetentionDepth: request.RetentionDepth,
-            retainedBudget);
+            retainedBudget,
+            _scatterLayout);
         _cells.Prime(plan.CellCapacity);
         _faces.Prime(plan.FaceCapacity);
         _masks.Prime(plan.MaskCapacity);
@@ -1018,6 +1090,12 @@ internal sealed class SafePressureSession :
 
         _mappedUpload = mappedUpload;
         _mappedUploadStream = mappedUploadStream;
+        if (_scatterLayout)
+        {
+            mappedUploadStream.Write(
+                PressureWorkContract.PayloadPatternTable);
+        }
+
         _fixedRetainedBytes = checked(
             _cells.RetainedBytes
             + _faces.RetainedBytes
@@ -1112,6 +1190,32 @@ internal sealed class SafePressureSession :
             throw new InvalidDataException(
                 "The mapped GPU verification did not read its exact range.");
         }
+    }
+
+    private static void VerifyScatterMappedUpload(
+        UnmanagedMemoryStream source,
+        ReadOnlySpan<Vertex> vertices,
+        ReadOnlySpan<int> indices,
+        ReadOnlySpan<PayloadSlice> slices)
+    {
+        source.Position = 0;
+        byte[] scratch = new byte[64 * 1024];
+        VerifyMappedRange(
+            source,
+            PressureWorkContract.PayloadPatternTable,
+            scratch);
+        VerifyMappedRange(
+            source,
+            MemoryMarshal.AsBytes(vertices),
+            scratch);
+        VerifyMappedRange(
+            source,
+            MemoryMarshal.AsBytes(indices),
+            scratch);
+        VerifyMappedRange(
+            source,
+            MemoryMarshal.AsBytes(slices),
+            scratch);
     }
 
     private static void VerifyMappedRange(
@@ -1395,7 +1499,8 @@ internal sealed class SafePressureSession :
         internal static SafeCapacityPlan Create(
             PressureProfileRequest request,
             int maximumRetentionDepth,
-            long retainedBudgetBytes)
+            long retainedBudgetBytes,
+            bool scatterLayout)
         {
             for (int retentionDepth = maximumRetentionDepth;
                 retentionDepth >= 1;
@@ -1404,7 +1509,8 @@ internal sealed class SafePressureSession :
                 SafeCapacityPlan plan = CreateForDepth(
                     request,
                     retentionDepth,
-                    retainedBudgetBytes);
+                    retainedBudgetBytes,
+                    scatterLayout);
                 if (plan.PreferredResidentBytes
                     <= retainedBudgetBytes)
                 {
@@ -1421,7 +1527,8 @@ internal sealed class SafePressureSession :
         private static SafeCapacityPlan CreateForDepth(
             PressureProfileRequest request,
             int retentionDepth,
-            long retainedBudgetBytes)
+            long retainedBudgetBytes,
+            bool scatterLayout)
         {
             SafeCapacityPlan plan = new(
                 request,
@@ -1493,6 +1600,8 @@ internal sealed class SafePressureSession :
                             cells,
                             sections);
                     }
+                    GpuStageShape stages =
+                        scatterLayout ? default : shape.GpuStages;
                     records = checked(
                         records + Math.Max(1, shape.RecordCount));
                     masks = checked(
@@ -1517,19 +1626,19 @@ internal sealed class SafePressureSession :
                         slices + Math.Max(1, shape.FaceCount));
                     stage160 = checked(
                         stage160
-                        + shape.GpuStages.Stage160Count);
+                        + stages.Stage160Count);
                     stage168 = checked(
                         stage168
-                        + shape.GpuStages.Stage168Count);
+                        + stages.Stage168Count);
                     stage176 = checked(
                         stage176
-                        + shape.GpuStages.Stage176Count);
+                        + stages.Stage176Count);
                     stage192 = checked(
                         stage192
-                        + shape.GpuStages.Stage192Count);
+                        + stages.Stage192Count);
                     stage224 = checked(
                         stage224
-                        + shape.GpuStages.Stage224Count);
+                        + stages.Stage224Count);
                     realizedDemand = checked(
                         realizedDemand
                         + PressureWorkContract.CalculateLogicalDemand(
@@ -1613,19 +1722,25 @@ internal sealed class SafePressureSession :
             plan.Stage176Capacity = maximumStage176;
             plan.Stage192Capacity = maximumStage192;
             plan.Stage224Capacity = maximumStage224;
-            plan.MappedUploadCapacityBytes = Math.Max(
-                1,
-                checked(
-                    BufferBytes<GpuStage160>(
-                        maximumStage160)
-                    + BufferBytes<GpuStage168>(
-                        maximumStage168)
-                    + BufferBytes<GpuStage176>(
-                        maximumStage176)
-                    + BufferBytes<GpuStage192>(
-                        maximumStage192)
-                    + BufferBytes<GpuStage224>(
-                        maximumStage224)));
+            plan.MappedUploadCapacityBytes = scatterLayout
+                ? checked(
+                    PressureWorkContract.PayloadPatternTableBytes
+                    + BufferBytes<Vertex>(maximumVertices)
+                    + BufferBytes<int>(maximumIndices)
+                    + BufferBytes<PayloadSlice>(maximumSlices))
+                : Math.Max(
+                    1,
+                    checked(
+                        BufferBytes<GpuStage160>(
+                            maximumStage160)
+                        + BufferBytes<GpuStage168>(
+                            maximumStage168)
+                        + BufferBytes<GpuStage176>(
+                            maximumStage176)
+                        + BufferBytes<GpuStage192>(
+                            maximumStage192)
+                        + BufferBytes<GpuStage224>(
+                            maximumStage224)));
             plan.CoreResidentBytes =
                 plan.CalculateCoreResidentBytes();
             plan.MinimumResidentBytes = checked(
@@ -1651,16 +1766,19 @@ internal sealed class SafePressureSession :
 
         internal static PressureWorkerCapacity EstimateWorkerCapacity(
             PressureProfileRequest request,
-            int preferredRetentionDepth)
+            int preferredRetentionDepth,
+            bool scatterLayout)
         {
             SafeCapacityPlan minimum = CreateForDepth(
                 request,
                 retentionDepth: 1,
-                long.MaxValue);
+                long.MaxValue,
+                scatterLayout);
             SafeCapacityPlan preferred = CreateForDepth(
                 request,
                 preferredRetentionDepth,
-                long.MaxValue);
+                long.MaxValue,
+                scatterLayout);
             long safety = Math.Max(
                 10L * 1024 * 1024,
                 minimum.MinimumResidentBytes / 16);
