@@ -295,6 +295,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
     private sealed class MethodFlowAnalyzer : OperationWalker
     {
+        private const int LeadingParameter = 0;
         private readonly IFlowAnalysisContext _context;
         private readonly NativeSymbols _symbols;
         private Dictionary<ISymbol, OwnerState> _owners = new(SymbolEqualityComparer.Default);
@@ -2951,7 +2952,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 bool consumedByChannelSend = operation.Parent is IInvocationOperation channelSend
                     && (IsChannelSendInvocation(channelSend) || IsChannelTryWriteInvocation(channelSend))
-                    && operation.Parameter?.Ordinal == 0;
+                    && operation.Parameter?.Ordinal == LeadingParameter;
                 if (!consumedByChannelSend
                     && !IsChannelLeaseAcquisition(value)
                     && GetTransfer(value) is TransferState transfer)
@@ -3909,12 +3910,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private void ProcessChannelSend(IInvocationOperation operation, bool isTryWrite)
         {
-            if (operation.Arguments.Length == 0)
+            // The lease leads the parameter list; named arguments can list the cancellation token before it.
+            if (operation.Arguments.FirstOrDefault(static argument => argument.Parameter?.Ordinal == LeadingParameter) is not { } lease)
             {
                 return;
             }
 
-            IOperation? sourceOperation = ResolveFlowCapturedOperation(operation.Arguments[0].Value);
+            IOperation? sourceOperation = ResolveFlowCapturedOperation(lease.Value);
             IOperation? receiverOperation = ResolveFlowCapturedOperation(operation.Instance);
             if (!isTryWrite
                 && string.Equals(operation.TargetMethod.Name, "WriteAsync", StringComparison.Ordinal)
