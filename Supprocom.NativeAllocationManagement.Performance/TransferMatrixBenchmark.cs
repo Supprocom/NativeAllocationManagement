@@ -339,6 +339,7 @@ internal static class TransferMatrixBenchmark
             row = new SampleMetric[samples];
         }
 
+        int primeOps = Math.Min(ops, 8);
         for (int s = 0; s < samples; s++)
         {
             int layout = s & 3;
@@ -353,7 +354,7 @@ internal static class TransferMatrixBenchmark
                 bool isBlk = arm is P1Arm.BlkArrayPool or P1Arm.BlkNewArray;
                 if (size >= 65536 && !isNewArray)
                 {
-                    _ = await DispatchP1Async(pipes, arm, layout, size, touched, Math.Min(ops, 8)).ConfigureAwait(false);
+                    _ = await DispatchP1Async(pipes, arm, layout, size, touched, primeOps).ConfigureAwait(false);
                 }
 
                 int armOps = isNewArray ? NewArrayOpsForCell(size, ops) : ops;
