@@ -541,6 +541,8 @@ public sealed class NativeObjectStressTests
     [InlineData("using NativeArena a = new(); using NativeArena b = new(); NativeRef<Order> r = a.New<Order>(); _ = b.Get(r);", "NAM1057")]
     [InlineData("using NativePool<byte> a = new(); using NativePool<byte> b = new(); NativeText t = NativeText.Create(a, \"x\"); _ = t.AsSpan(b); t.Free(a);", "NAM1057")]
     [InlineData("using NativePool<byte> a = new(); using NativePool<byte> b = new(); NativeList<int> l = NativeList<int>.Create(a); l.Add(b, 1); l.Free(a);", "NAM1057")]
+    [InlineData("using NativePool<byte> a = new(); using NativePool<byte> b = new(); NativeList<int> l = NativeList<int>.Create(a); l.Add(item: 1, pool: b); l.Free(a);", "NAM1057")]
+    [InlineData("using NativePool<byte> a = new(); using NativePool<byte> b = new(); NativeList<int> l = NativeList<int>.Create(initialCapacity: 4, pool: a); l.Add(b, 1); l.Free(a);", "NAM1057")]
     [InlineData("using NativePool<OrderData> p = new(); NativeRef<Order> r = p.New(); OrderView v = p.Get(r); p.Free(r); _ = v.Id;", "NAM1051")]
     [InlineData("NativePool<OrderData> p = new(); NativeRef<Order> r = p.New(); OrderView v = p.Get(r); p.Free(r); p.Dispose(); _ = v.Id;", "NAM1051")]
     [InlineData("using NativeArena a = new(); NativeRef<Order> r = a.New<Order>(); OrderView v = a.Get(r); a.Reset(); _ = v.Id;", "NAM1051")]

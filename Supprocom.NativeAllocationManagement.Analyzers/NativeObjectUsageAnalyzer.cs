@@ -11,6 +11,11 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
 {
     private const string Category = "Supprocom.NativeAllocationManagement";
 
+    // Positions in the called member's parameter list: the allocator, handle or key leads it, and a static call that
+    // takes the allocator first takes the handle next.
+    private const int LeadingParameter = 0;
+    private const int ParameterAfterAllocator = 1;
+
     private static readonly DiagnosticDescriptor HandleBoxed = new(
         "NAM1056",
         "Native object handle cannot be boxed or cast to object",
@@ -200,9 +205,9 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
                 return SymbolOf(invocation.Instance);
             }
 
-            if (invocation.Arguments.Length >= 1 && symbols.IsAllocator(invocation.Arguments[0].Parameter?.Type))
+            if (ArgumentFor(invocation.Arguments, LeadingParameter) is { } allocator && symbols.IsAllocator(allocator.Parameter?.Type))
             {
-                return SymbolOf(invocation.Arguments[0].Value);
+                return SymbolOf(allocator.Value);
             }
         }
 
@@ -220,9 +225,9 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
             && symbols.IsTextOrList(invocation.TargetMethod.ContainingType)
             && Unwrap(invocation.Instance) is ILocalReferenceOperation textOrListLocal
             && origins.TryGetValue(textOrListLocal.Local, out ISymbol? tlOrigin)
-            && invocation.Arguments.Length >= 1
-            && symbols.IsAllocator(invocation.Arguments[0].Parameter?.Type)
-            && SymbolOf(invocation.Arguments[0].Value) is ISymbol tlTarget
+            && ArgumentFor(invocation.Arguments, LeadingParameter) is { } allocator
+            && symbols.IsAllocator(allocator.Parameter?.Type)
+            && SymbolOf(allocator.Value) is ISymbol tlTarget
             && !SymbolEqualityComparer.Default.Equals(tlOrigin, tlTarget))
         {
             context.ReportDiagnostic(Diagnostic.Create(
@@ -239,15 +244,15 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
             && symbols.IsNativeMap(invocation.Instance.Type)
             && Unwrap(invocation.Instance) is ILocalReferenceOperation mapLocal
             && origins.TryGetValue(mapLocal.Local, out ISymbol? expectedTable)
-            && invocation.Arguments.Length >= 1
-            && symbols.IsUtf8Id(invocation.Arguments[0].Parameter?.Type)
-            && Unwrap(invocation.Arguments[0].Value) is ILocalReferenceOperation keyLocal
+            && ArgumentFor(invocation.Arguments, LeadingParameter) is { } key
+            && symbols.IsUtf8Id(key.Parameter?.Type)
+            && Unwrap(key.Value) is ILocalReferenceOperation keyLocal
             && origins.TryGetValue(keyLocal.Local, out ISymbol? actualTable)
             && !SymbolEqualityComparer.Default.Equals(actualTable, expectedTable))
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 CrossAllocatorHandle,
-                invocation.Arguments[0].Value.Syntax.GetLocation(),
+                key.Value.Syntax.GetLocation(),
                 keyLocal.Local.Name,
                 actualTable.Name,
                 expectedTable.Name));
@@ -266,18 +271,19 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
         if (invocation.Instance is not null && symbols.IsAllocator(invocation.Instance.Type))
         {
             ownerOp = invocation.Instance;
-            if (invocation.Arguments.Length >= 1 && symbols.IsDirectAllocatorHandle(invocation.Arguments[0].Parameter?.Type))
+            if (ArgumentFor(invocation.Arguments, LeadingParameter) is { } handle && symbols.IsDirectAllocatorHandle(handle.Parameter?.Type))
             {
-                handleOp = invocation.Arguments[0].Value;
+                handleOp = handle.Value;
             }
         }
         else if (invocation.Instance is null
-            && invocation.Arguments.Length >= 2
-            && symbols.IsAllocator(invocation.Arguments[0].Parameter?.Type)
-            && symbols.IsDirectAllocatorHandle(invocation.Arguments[1].Parameter?.Type))
+            && ArgumentFor(invocation.Arguments, LeadingParameter) is { } allocatorArgument
+            && ArgumentFor(invocation.Arguments, ParameterAfterAllocator) is { } handleArgument
+            && symbols.IsAllocator(allocatorArgument.Parameter?.Type)
+            && symbols.IsDirectAllocatorHandle(handleArgument.Parameter?.Type))
         {
-            ownerOp = invocation.Arguments[0].Value;
-            handleOp = invocation.Arguments[1].Value;
+            ownerOp = allocatorArgument.Value;
+            handleOp = handleArgument.Value;
         }
 
         if (ownerOp is not null
@@ -337,15 +343,15 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
             && symbols.IsNativeMap(propRef.Instance.Type)
             && Unwrap(propRef.Instance) is ILocalReferenceOperation mapPropLocal
             && origins.TryGetValue(mapPropLocal.Local, out ISymbol? expectedMapTable)
-            && propRef.Arguments.Length >= 1
-            && symbols.IsUtf8Id(propRef.Arguments[0].Parameter?.Type)
-            && Unwrap(propRef.Arguments[0].Value) is ILocalReferenceOperation mapKeyLocal
+            && ArgumentFor(propRef.Arguments, LeadingParameter) is { } mapKey
+            && symbols.IsUtf8Id(mapKey.Parameter?.Type)
+            && Unwrap(mapKey.Value) is ILocalReferenceOperation mapKeyLocal
             && origins.TryGetValue(mapKeyLocal.Local, out ISymbol? actualMapTable)
             && !SymbolEqualityComparer.Default.Equals(actualMapTable, expectedMapTable))
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 CrossAllocatorHandle,
-                propRef.Arguments[0].Value.Syntax.GetLocation(),
+                mapKey.Value.Syntax.GetLocation(),
                 mapKeyLocal.Local.Name,
                 actualMapTable.Name,
                 expectedMapTable.Name));
@@ -354,13 +360,13 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
 
         if (propRef.Instance is null
             || !symbols.IsAllocator(propRef.Instance.Type)
-            || propRef.Arguments.Length < 1
-            || !symbols.IsDirectAllocatorHandle(propRef.Arguments[0].Parameter?.Type))
+            || ArgumentFor(propRef.Arguments, LeadingParameter) is not { } index
+            || !symbols.IsDirectAllocatorHandle(index.Parameter?.Type))
         {
             return;
         }
 
-        IOperation handleOp = propRef.Arguments[0].Value;
+        IOperation handleOp = index.Value;
         if (Unwrap(handleOp) is ILocalReferenceOperation idLocal
             && origins.TryGetValue(idLocal.Local, out ISymbol? idOrigin)
             && SymbolOf(propRef.Instance) is ISymbol targetOwner
@@ -374,6 +380,10 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
                 targetOwner.Name));
         }
     }
+
+    // Operation arguments are listed in evaluation order, which named arguments change.
+    private static IArgumentOperation? ArgumentFor(ImmutableArray<IArgumentOperation> arguments, int parameterOrdinal) =>
+        arguments.FirstOrDefault(argument => argument.Parameter?.Ordinal == parameterOrdinal);
 
     private static IOperation Unwrap(IOperation operation)
     {
