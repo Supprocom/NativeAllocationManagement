@@ -2059,7 +2059,7 @@ public sealed class VoxelSharedContractTests
             "PressureWorkContract.PackStream(",
             safeSource,
             StringComparison.Ordinal);
-        Assert.DoesNotContain(
+        Assert.Contains(
             "PackAliasedScatterStream(",
             safeSource,
             StringComparison.Ordinal);

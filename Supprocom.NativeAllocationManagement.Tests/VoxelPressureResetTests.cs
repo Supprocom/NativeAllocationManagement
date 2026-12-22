@@ -13,6 +13,8 @@ public sealed class VoxelPressureResetTests
     {
         using SafeSession session = new();
         VerifyResetSequence(session);
+        using SafeSession scatter = new(scatterLayout: true);
+        VerifyResetSequence(scatter);
     }
 
     [VoxelDemonstrationFact]
@@ -31,11 +33,30 @@ public sealed class VoxelPressureResetTests
             maximumWorkerCount: 1);
         VerifyResetSequence(safe);
 
+        using WorkerLocalPressureSession scatter = new(
+            "SafeCSharpScatter",
+            static () => new SafeSession(scatterLayout: true),
+            maximumWorkerCount: 1);
+        VerifyResetSequence(scatter);
+
         using WorkerLocalPressureSession native = new(
             "NAM",
             static () => new NativeSession(),
             maximumWorkerCount: 1);
         VerifyResetSequence(native);
+    }
+
+    [VoxelDemonstrationFact]
+    public void AllThreeSidesReturnTheSameCanonicalEvidence()
+    {
+        using SafeSession safe = new();
+        using SafeSession scatter = new(scatterLayout: true);
+        using NativeSession native = new();
+
+        string expected = VerifiedEvidenceHash(safe);
+
+        Assert.Equal(expected, VerifiedEvidenceHash(scatter));
+        Assert.Equal(expected, VerifiedEvidenceHash(native));
     }
 
     [VoxelDemonstrationFact]
@@ -179,6 +200,39 @@ public sealed class VoxelPressureResetTests
                 0,
                 worker.AllocatorAfterReset.ReferenceRoots);
         }
+    }
+
+    private static string VerifiedEvidenceHash(
+        IPressureProfileSession session)
+    {
+        const long capBytes = 64L * 1024 * 1024;
+        PressureProfileRequest request = new(
+            1,
+            capBytes,
+            1,
+            20_000,
+            0x4E414D,
+            1,
+            int.MaxValue,
+            ExecutionMode: PressureExecutionMode.Measurement);
+        _ = session.Run(
+            request with
+            {
+                Warmup = true,
+                RequestOrdinal = 1
+            },
+            IgnoreProgress);
+        PressureProfileResult result = session.Run(
+            request with
+            {
+                ExecutionMode = PressureExecutionMode.Verification,
+                RequestOrdinal = 2
+            },
+            IgnoreProgress);
+
+        Assert.True(result.CorrectnessPassed);
+        Assert.NotEmpty(result.CanonicalEvidenceHash);
+        return result.CanonicalEvidenceHash;
     }
 
     private static void VerifyResetSequence(
