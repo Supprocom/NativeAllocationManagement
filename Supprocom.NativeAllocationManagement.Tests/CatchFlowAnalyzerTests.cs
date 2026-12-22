@@ -42,6 +42,33 @@ public sealed class CatchFlowAnalyzerTests
         }
         """,
         "NAM1003")]
+    [InlineData(
+        """
+        try
+        {
+            lease.Dispose();
+            Log();
+        }
+        catch (InvalidOperationException)
+        {
+            lease.Dispose();
+        }
+        """,
+        "NAM1004")]
+    [InlineData(
+        """
+        try
+        {
+            lease.Dispose();
+            Log();
+        }
+        catch (InvalidOperationException)
+        {
+            _ = lease.Capacity;
+            throw;
+        }
+        """,
+        "NAM1004")]
     public async Task FaultOnTheExceptionPathIsReported(string body, string id) =>
         Assert.Contains(id, await FlowGapTestSource.DiagnosticsAsync(Rent + body), StringComparer.Ordinal);
 
@@ -115,6 +142,54 @@ public sealed class CatchFlowAnalyzerTests
         catch (InvalidOperationException)
         {
             Log();
+        }
+
+        lease.Dispose();
+        """)]
+    [InlineData(
+        """
+        try
+        {
+            lease.Dispose();
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        """)]
+    [InlineData(
+        """
+        try
+        {
+            lease?.Dispose();
+        }
+        catch (InvalidOperationException)
+        {
+            Log();
+        }
+        """)]
+    [InlineData(
+        """
+        try
+        {
+            _ = lease.Length;
+        }
+        catch (InvalidOperationException)
+        {
+            Log();
+            throw;
+        }
+
+        lease.Dispose();
+        """)]
+    [InlineData(
+        """
+        try
+        {
+            _ = lease.Length;
+        }
+        catch (InvalidOperationException error)
+        {
+            throw new ArgumentException("rent", error);
         }
 
         lease.Dispose();

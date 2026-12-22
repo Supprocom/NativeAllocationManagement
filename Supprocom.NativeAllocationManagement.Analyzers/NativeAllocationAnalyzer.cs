@@ -685,7 +685,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 entryStates[block] = incoming;
                 FlowSnapshot outgoing;
-                List<FlowSnapshot> operationStarts = [];
+                // Only a block of a try region with handlers records the states an exception can leave it in.
+                List<FlowSnapshot>? operationStarts =
+                    handlers.Any(handler => ContainsBlock(handler.Try, block.Ordinal)) ? [] : null;
                 if (_ownershipRelevantBlocks.Contains(block.Ordinal))
                 {
                     RestoreSnapshot(incoming);
@@ -699,11 +701,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     outgoing = incoming;
                     if (!block.Operations.IsEmpty || block.BranchValue is not null)
                     {
-                        operationStarts.Add(incoming);
+                        operationStarts?.Add(incoming);
                     }
                 }
 
-                NoteThrowingStates(graph, block, operationStarts, handlers, throwingStates, work);
+                if (operationStarts is not null)
+                {
+                    NoteThrowingStates(graph, block, operationStarts, handlers, throwingStates, work);
+                }
+
                 bool changed = !exitStates.TryGetValue(block, out FlowSnapshot? oldExit)
                     || !SnapshotEquivalent(oldExit, outgoing);
                 exitStates[block] = outgoing;
@@ -774,7 +780,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             Dictionary<BasicBlock, FlowSnapshot> throwingStates,
             Queue<BasicBlock> work)
         {
-            if (operationStarts.Count == 0 || !handlers.Any(handler => ContainsBlock(handler.Try, block.Ordinal)))
+            if (operationStarts.Count == 0)
             {
                 return;
             }
@@ -826,11 +832,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        private static bool IsInFilter(BasicBlock block)
+        private static bool IsInRegion(BasicBlock block, ControlFlowRegionKind kind)
         {
             for (ControlFlowRegion? region = block.EnclosingRegion; region is not null; region = region.EnclosingRegion)
             {
-                if (region.Kind == ControlFlowRegionKind.Filter)
+                if (region.Kind == kind)
                 {
                     return true;
                 }
@@ -1043,13 +1049,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             foreach (IOperation operation in block.Operations)
             {
-                _operationStarts?.Add(CaptureSnapshot());
+                NoteOperationStart(operation);
                 Visit(operation);
             }
 
             if (block.BranchValue is not null)
             {
-                _operationStarts?.Add(CaptureSnapshot());
+                NoteOperationStart(block.BranchValue);
                 Visit(block.BranchValue);
                 ReportOwnerBranchReturn(
                     block,
@@ -1058,6 +1064,50 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     block,
                     block.BranchValue);
             }
+        }
+
+        private void NoteOperationStart(IOperation operation)
+        {
+            if (_operationStarts is not null && !IsReleaseStatement(operation))
+            {
+                _operationStarts.Add(CaptureSnapshot());
+            }
+        }
+
+        // A release does not throw: "lease.Dispose();", "lease?.Dispose();", "owner.Reset();" on a local, parameter or field.
+        private bool IsReleaseStatement(IOperation operation)
+        {
+            if (operation.Syntax.AncestorsAndSelf().OfType<StatementSyntax>().FirstOrDefault()
+                is not ExpressionStatementSyntax statement)
+            {
+                return false;
+            }
+
+            IOperation? call = _context.Compilation.GetSemanticModel(statement.SyntaxTree)
+                .GetOperation(statement.Expression, _context.CancellationToken);
+            (IInvocationOperation? invocation, IOperation? receiver) = call switch
+            {
+                IConditionalAccessOperation { WhenNotNull: IInvocationOperation conditional } access => (conditional, access.Operation),
+                IInvocationOperation direct => (direct, direct.Instance),
+                _ => ((IInvocationOperation?)null, (IOperation?)null)
+            };
+            IOperation? value = Unwrap(receiver);
+            if (invocation is null
+                || !invocation.Arguments.IsEmpty
+                || value is not (ILocalReferenceOperation
+                    or IParameterReferenceOperation
+                    or IFieldReferenceOperation { Instance: null or IInstanceReferenceOperation }))
+            {
+                return false;
+            }
+
+            return invocation.TargetMethod.Name switch
+            {
+                "Dispose" => IsHandleType(value.Type) || IsNativeTransfer(value.Type)
+                    || IsNativeWorkspace(value.Type) || IsOwnerType(value.Type),
+                "Reset" or "RecycleScoped" => IsOwnerType(value.Type),
+                _ => false
+            };
         }
 
         private void ReportOwnerBranchReturn(
@@ -1145,7 +1195,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             if (branch.Destination is null
                 && branch.Semantics == ControlFlowBranchSemantics.StructuredExceptionHandling
                 && branch.Source is { } filter
-                && IsInFilter(filter))
+                && IsInRegion(filter, ControlFlowRegionKind.Filter))
             {
                 // A filter that rejects the exception leaves the handlers, not the member.
                 return result;
@@ -1161,7 +1211,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             RefinePreparedAcquisition(branch, result);
             RefineChannelTryWrite(branch, result);
             result = ApplyFinallyRegions(graph, branch, result, emitDiagnostics, out bool hasFinallyRegions);
+            // An exception that leaves the member reports no leak without a try, so rethrowing from a handler does not either.
             return branch.Source is null
+                    || branch.Semantics is ControlFlowBranchSemantics.Throw or ControlFlowBranchSemantics.Rethrow
+                        && IsInRegion(branch.Source, ControlFlowRegionKind.Catch)
                 ? result
                 : ApplyLexicalScopeExit(
                     branch.Source,
