@@ -331,18 +331,22 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             new DelegateFlowState?[graph.Blocks.Length];
         DelegateFlowState?[] outputs =
             new DelegateFlowState?[graph.Blocks.Length];
-        int maximumPasses = graph.Blocks.Length > 64
-            ? 4096
-            : Math.Max(8, graph.Blocks.Length * graph.Blocks.Length);
-        bool changed = true;
-        for (int pass = 0; pass < maximumPasses && changed; pass++)
+        bool changed;
+        do
         {
+            cancellationToken.ThrowIfCancellationRequested();
             changed = false;
             foreach (BasicBlock block in graph.Blocks)
             {
                 DelegateFlowState? input = block.Ordinal == 0
                     ? DelegateFlowState.Unknown()
                     : MergePredecessors(block, outputs);
+                // A block's input only gains sources, so the passes end: the sources are the methods of this compilation.
+                if (inputs[block.Ordinal] is { } previous)
+                {
+                    (input ??= previous.Clone()).Merge(previous);
+                }
+
                 if (!DelegateFlowState.AreEqual(
                     inputs[block.Ordinal],
                     input))
@@ -366,8 +370,9 @@ internal sealed class NativeRegionManagedAllocationAnalysis
                 }
             }
         }
+        while (changed);
 
-        if (changed || inputs[useBlock.Ordinal] is not DelegateFlowState state)
+        if (inputs[useBlock.Ordinal] is not DelegateFlowState state)
         {
             return [];
         }
