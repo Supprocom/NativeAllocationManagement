@@ -538,7 +538,8 @@ public sealed unsafe class NativeSharedRing : IDisposable
             && Volatile.Read(ref h->Version) == ExpectedVersion
             && Volatile.Read(ref h->CapacityBytes) == _capacity)
         {
-            if (!_isProducer && _hasPendingRead)
+            // A reset since the read restarted the cursors: the pending position belongs to the old stream.
+            if (!_isProducer && _hasPendingRead && Volatile.Read(ref h->Epoch) == _observedEpoch)
             {
                 ulong wp = Volatile.Read(ref h->WritePos);
                 ulong rp = Volatile.Read(ref h->ReadPos);
@@ -546,9 +547,9 @@ public sealed unsafe class NativeSharedRing : IDisposable
                 {
                     Volatile.Write(ref h->ReadPos, _pendingReadNext);
                 }
-
-                _hasPendingRead = false;
             }
+
+            _hasPendingRead = false;
 
             if (_isProducer)
             {

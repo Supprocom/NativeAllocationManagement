@@ -33,6 +33,17 @@ public sealed class NativeSharedRingTests
         }
     }
 
+    private static void Poke(string name, long offset, long value, int bytes)
+    {
+        string baseDir = Directory.Exists("/dev/shm") ? "/dev/shm" : Path.GetTempPath();
+        string path = Path.Combine(baseDir, $"nam.ring.{GetEuid().ToString(CultureInfo.InvariantCulture)}.{name}");
+        using FileStream raw = new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        Span<byte> little = stackalloc byte[sizeof(long)];
+        BinaryPrimitives.WriteInt64LittleEndian(little, value);
+        raw.Position = offset;
+        raw.Write(little[..bytes]);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData(".")]
@@ -130,6 +141,39 @@ public sealed class NativeSharedRingTests
             Assert.False(consumer.TryRead(out _));
 
             Assert.True(producer.TryWrite(new byte[producer.MaxMessageBytes]));
+        }
+        finally
+        {
+            _ = NativeSharedRing.Delete(name);
+        }
+    }
+
+    [Fact]
+    public void DisposingAConsumerAfterAResetKeepsTheNewMessages()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        string name = UniqueRingName("stale");
+        try
+        {
+            using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
+            using NativeSharedRing consumer = NativeSharedRing.Open(name);
+            producer.Write("first"u8);
+            Assert.True(consumer.TryRead(out _));
+
+            // ConsumerHeartbeatMs = 0: the consumer looks hung, so the producer may reset.
+            Poke(name, offset: 136, value: 0, bytes: 8);
+            producer.ResetAfterPeerCrash(TimeSpan.FromMilliseconds(1));
+            producer.Write("AAAA"u8);
+            producer.Write("BBBB"u8);
+            consumer.Dispose();
+
+            using NativeSharedRing next = NativeSharedRing.Open(name);
+            Assert.True(next.TryRead(out ReadOnlySpan<byte> message));
+            Assert.True(message.SequenceEqual("AAAA"u8));
         }
         finally
         {
