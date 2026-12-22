@@ -155,9 +155,9 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (unwrapped is IInvocationOperation invocation && TryGetAllocationOwner(invocation, symbols, out ISymbol? owner))
+        if (unwrapped is IInvocationOperation invocation && GetAllocationOwner(invocation, symbols) is { } owner)
         {
-            origins[local] = owner!;
+            origins[local] = owner;
             return;
         }
 
@@ -185,12 +185,11 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
         origins.Remove(mapLocal);
     }
 
-    private static bool TryGetAllocationOwner(IInvocationOperation invocation, Symbols symbols, out ISymbol? owner)
+    private static ISymbol? GetAllocationOwner(IInvocationOperation invocation, Symbols symbols)
     {
-        owner = null;
         if (!symbols.IsHandle(invocation.Type))
         {
-            return false;
+            return null;
         }
 
         IMethodSymbol method = invocation.TargetMethod;
@@ -198,18 +197,16 @@ public sealed class NativeObjectUsageAnalyzer : DiagnosticAnalyzer
         {
             if (invocation.Instance is not null && symbols.IsAllocator(invocation.Instance.Type))
             {
-                owner = SymbolOf(invocation.Instance);
-                return owner is not null;
+                return SymbolOf(invocation.Instance);
             }
 
             if (invocation.Arguments.Length >= 1 && symbols.IsAllocator(invocation.Arguments[0].Parameter?.Type))
             {
-                owner = SymbolOf(invocation.Arguments[0].Value);
-                return owner is not null;
+                return SymbolOf(invocation.Arguments[0].Value);
             }
         }
 
-        return false;
+        return null;
     }
 
     private static void CheckCrossAllocatorInvocation(

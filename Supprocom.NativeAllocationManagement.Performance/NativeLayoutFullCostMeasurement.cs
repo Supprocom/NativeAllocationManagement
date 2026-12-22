@@ -94,7 +94,7 @@ internal static class NativeLayoutFullCostMeasurement
         if (original.MetricsEpoch != terminal.MetricsEpoch) throw new InvalidOperationException("Accounting epoch changed during the measured workload.");
         bool native = implementation == LayoutFullCostImplementation.NativeLayout;
         int allCycles = checked(cycles + WarmupCycles);
-        long sourceBacking = native ? layout!.BackingBytes : PayloadBytes;
+        long sourceBacking = layout?.BackingBytes ?? PayloadBytes;
         bool cleanup = !native || terminalBudget is { CommittedBytes: 0, ReservedBytes: 0 }
             && terminalLayout is { LogicalInitializedBytes: 0, InitializedRegionCount: 0, Reservation.OwnedBackingBytes: 0 };
         bool accounting = !native || terminalBudget is { } observed
@@ -116,7 +116,7 @@ internal static class NativeLayoutFullCostMeasurement
             PayloadBytes, sourceBacking, sourceBacking,
             native ? 1 : implementation == LayoutFullCostImplementation.ManagedContiguous ? 1 : 3,
             native ? allCycles : null,
-            native ? layout!.MetadataFieldBytes : null,
+            layout?.MetadataFieldBytes,
             original, terminal, terminalBudget, terminalLayout,
             checksum == ExpectedChecksum(cycles) && warmChecksum == ExpectedChecksum(WarmupCycles), cleanup, accounting,
             native
@@ -133,6 +133,8 @@ internal static class NativeLayoutFullCostMeasurement
         observedOwner = null;
         if (implementation == LayoutFullCostImplementation.NativeLayout)
         {
+            // UGG override: UGG4003
+            // Why: Run sets `layout = builder.Build()` and `budget = new NativeMemoryBudget(...)` for the NativeLayout implementation, the one this branch tests.
             return VisitNative(layout!, fields, budget!, out observedOwner);
         }
         return implementation == LayoutFullCostImplementation.ManagedContiguous ? VisitContiguous() : VisitSeparate();
@@ -171,7 +173,7 @@ internal static class NativeLayoutFullCostMeasurement
         MemoryMarshal.Cast<byte, long>(source.AsSpan(ByteCount + IntegerCount * sizeof(int))).Fill(11);
         for (int move = 0; move < MoveCount; move++)
         {
-            byte[] moved = source!;
+            byte[] moved = source;
             source = null;
             source = moved;
         }

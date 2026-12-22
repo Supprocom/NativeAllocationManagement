@@ -80,7 +80,7 @@ internal static class NativeObjectsBenchmark
     {
         public long Id;
         public double Price;
-        public ManagedCustomer? Owner;
+        public required ManagedCustomer Owner;
         public string Symbol = string.Empty;
     }
 
@@ -90,7 +90,7 @@ internal static class NativeObjectsBenchmark
         public int Quantity;
         public int Flags;
         public double Price;
-        public ManagedOrder? Order;
+        public required ManagedOrder Order;
     }
 
     [InlineArray(8)]
@@ -213,8 +213,8 @@ internal static class NativeObjectsBenchmark
         for (int i = 0; i < fillArr.Length; i++)
         {
             ManagedFill f = fillArr[i];
-            ManagedOrder o = f.Order!;
-            ManagedCustomer c = o.Owner!;
+            ManagedOrder o = f.Order;
+            ManagedCustomer c = o.Owner;
             checksum += f.Quantity * c.Tier + (long)(f.Price * 4.0) + (long)(o.Price * 4.0) + o.Symbol[0] + c.RegionCode;
         }
 

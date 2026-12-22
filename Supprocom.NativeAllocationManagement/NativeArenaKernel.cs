@@ -109,7 +109,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
                     thread.ReusableArena = null;
                 }
 
-                reusable = thread.MoreReusableArenas is null ? null : TakeMoreReusable(thread);
+                reusable = thread.MoreReusableArenas is { } more ? TakeMoreReusable(more) : null;
             }
 
             if (reusable is not null)
@@ -161,8 +161,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
 
     // A nested scope: the slot is in use, so a kernel behind it serves.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeArenaKernel? TakeMoreReusable(NativeThreadState thread) =>
-        thread.MoreReusableArenas!.Pop();
+    private static NativeArenaKernel? TakeMoreReusable(NativeReuseStack<NativeArenaKernel> more) =>
+        more.Pop();
 
     // Starts the next lifetime, unless the kernel is from an older reuse or
     // measurement epoch or its segment is too short for the reservation; such
@@ -687,9 +687,9 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             return false;
         }
 
-        if (_budget is not null)
+        if (_budget is { } budget)
         {
-            return TryKeepBudgeted(thread);
+            return TryKeepBudgeted(thread, budget);
         }
 
         ArenaSegmentHeader* keep = null;
@@ -725,6 +725,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         }
         else
         {
+            // UGG override: UGG4003
+            // Why: `thread.MoreReusableArenas ??= new()` in the HasRoom condition above ran, because this branch needs the same `!inSlot` and occupied slot.
             thread.MoreReusableArenas!.Push(this, keptBytes);
         }
 
@@ -737,9 +739,9 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     // stays charged to the budget until reused or taken back for it. The
     // slot is shared with other threads, so the disposed lifetime ends here
     // for its arena and leases.
-    private bool TryKeepBudgeted(NativeThreadState thread)
+    private bool TryKeepBudgeted(NativeThreadState thread, NativeMemoryBudget budget)
     {
-        if (_budget!.TraceEnabled || Lifetime >= int.MaxValue - 1)
+        if (budget.TraceEnabled || Lifetime >= int.MaxValue - 1)
         {
             return false;
         }

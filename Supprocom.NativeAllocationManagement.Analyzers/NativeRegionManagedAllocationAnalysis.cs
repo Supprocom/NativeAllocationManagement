@@ -320,10 +320,9 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             useSyntax,
             cancellationToken);
         if (graph is null
-            || !TryGetContainingBlock(
+            || FindContainingBlock(
                 graph,
-                useSyntax,
-                out BasicBlock useBlock))
+                useSyntax) is not { } useBlock)
         {
             return [];
         }
@@ -424,10 +423,9 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         return null;
     }
 
-    private static bool TryGetContainingBlock(
+    private static BasicBlock? FindContainingBlock(
         ControlFlowGraph graph,
-        SyntaxNode useSyntax,
-        out BasicBlock result)
+        SyntaxNode useSyntax)
     {
         foreach (BasicBlock block in graph.Blocks)
         {
@@ -437,13 +435,11 @@ internal sealed class NativeRegionManagedAllocationAnalysis
                 || block.BranchValue is not null
                     && ContainsUse(block.BranchValue, useSyntax))
             {
-                result = block;
-                return true;
+                return block;
             }
         }
 
-        result = null!;
-        return false;
+        return null;
     }
 
     private static bool ContainsUse(

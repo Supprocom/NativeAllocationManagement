@@ -102,6 +102,8 @@ public static unsafe class NativeObjectRuntime
     {
         if (kind == KindArena)
         {
+            // UGG override: UGG4003
+            // Why: kind != 0 only in a view built by the generated `internal ...View(object owner, ...)` constructor, which sets `_owner = owner` with `_kind`; default views carry kind 0.
             if (Unsafe.As<NativeArenaKernel>(owner!)._viewStamp == stamp)
             {
                 return;
@@ -109,6 +111,8 @@ public static unsafe class NativeObjectRuntime
         }
         else if (kind == KindPool)
         {
+            // UGG override: UGG4003
+            // Why: kind != 0 only in a view built by the generated `internal ...View(object owner, ...)` constructor, which sets `_owner = owner` with `_kind`; default views carry kind 0.
             if (Unsafe.As<NativePool<TData>>(owner!).TryValidateObjectViewFast((nint)Unsafe.AsPointer(ref data), (uint)stamp))
             {
                 return;
@@ -116,6 +120,8 @@ public static unsafe class NativeObjectRuntime
         }
         else if (kind == KindRegion)
         {
+            // UGG override: UGG4003
+            // Why: kind != 0 only in a view built by the generated `internal ...View(object owner, ...)` constructor, which sets `_owner = owner` with `_kind`; default views carry kind 0.
             if (Unsafe.As<NativeRegionKernel>(owner!).TryValidateObjectViewFast((int)(uint)stamp))
             {
                 return;

@@ -22,7 +22,7 @@ internal static class NativePoolRetirementRegression
     {
         NativePoolRetirementReport report = Run();
         string fullPath = Path.GetFullPath(outputPath);
-        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath) ?? throw new InvalidOperationException("A full output file path has a directory."));
         string json = JsonSerializer.Serialize(report, JsonOptions);
         await File.WriteAllTextAsync(fullPath, json).ConfigureAwait(false);
         Console.WriteLine(json);
@@ -360,7 +360,7 @@ internal static class NativePoolRetirementRegression
         {
             if (_persistent.IsValueCreated)
             {
-                _persistent.Value!.Retire();
+                (_persistent.Value ?? throw new InvalidOperationException("A persistent worker is made by the thread-local factory.")).Retire();
                 _persistent.Value.Dispose();
             }
         }
@@ -373,6 +373,8 @@ internal static class NativePoolRetirementRegression
         }
 
         private void RunPersistent(int workerIndex, int mapIndex) =>
+            // UGG override: UGG4003
+            // Why: `_persistent` is a ThreadLocal field initialized with `new(() => new PersistentPoolWorker(...))`, so Value is never null.
             _checksums[mapIndex] = _persistent.Value!.Build();
 
         private void RunTransient(int workerIndex, int mapIndex)
@@ -392,7 +394,7 @@ internal static class NativePoolRetirementRegression
         }
 
         private void HashPersistent(int workerIndex, int mapIndex) =>
-            _persistent.Value!.Hash(_digests, mapIndex);
+            (_persistent.Value ?? throw new InvalidOperationException("A persistent worker is made by the thread-local factory.")).Hash(_digests, mapIndex);
 
         private void HashTransient(int workerIndex, int mapIndex)
         {

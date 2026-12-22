@@ -100,7 +100,6 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
             context.ReportDiagnostic(Diagnostic.Create(HolderMustBeMarked, loc, type.Name, type.Name));
         }
 
-        bool hasConfinedInstanceField = false;
         IFieldSymbol? firstConfinedField = null;
         foreach (IFieldSymbol field in type.GetMembers().OfType<IFieldSymbol>())
         {
@@ -121,7 +120,6 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
 
             if (symbols.IsOwnerOrHolder(field.Type))
             {
-                hasConfinedInstanceField = true;
                 firstConfinedField ??= field;
                 if (!type.IsRefLikeType && (!field.IsReadOnly || IsPrimaryConstructorCaptureField(field)))
                 {
@@ -133,13 +131,13 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        if (hasConfinedInstanceField && !type.IsRefLikeType)
+        if (firstConfinedField is not null && !type.IsRefLikeType)
         {
             bool sealedOk = type.IsValueType || type.IsSealed;
             if (!sealedOk || !hasAttr)
             {
                 Location loc = type.Locations.FirstOrDefault() ?? Location.None;
-                ISymbol reportedField = (ISymbol?)firstConfinedField!.AssociatedSymbol ?? firstConfinedField;
+                ISymbol reportedField = (ISymbol?)firstConfinedField.AssociatedSymbol ?? firstConfinedField;
                 context.ReportDiagnostic(Diagnostic.Create(HolderMustBeMarked, loc, type.Name, CleanMemberName(reportedField.Name)));
             }
         }
@@ -769,16 +767,16 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
 
             ImmutableHashSet<INamedTypeSymbol>.Builder builder =
                 ImmutableHashSet.CreateBuilder<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-            AddOwner(builder, "NativePool`1");
-            AddOwner(builder, "NativePreparedPool`1");
-            AddOwner(builder, "NativeArena");
-            AddOwner(builder, "NativeRegion");
-            AddOwner(builder, "NativeWorkspace`1");
-            AddOwner(builder, "NativeUtf8Table");
-            AddOwner(builder, "NativeMap`2");
-            AddOwner(builder, "NativeMappedFile");
-            AddOwner(builder, "MappedView`1");
-            AddOwner(builder, "NativeSharedRing");
+            AddOwner(builder, _runtime, "NativePool`1");
+            AddOwner(builder, _runtime, "NativePreparedPool`1");
+            AddOwner(builder, _runtime, "NativeArena");
+            AddOwner(builder, _runtime, "NativeRegion");
+            AddOwner(builder, _runtime, "NativeWorkspace`1");
+            AddOwner(builder, _runtime, "NativeUtf8Table");
+            AddOwner(builder, _runtime, "NativeMap`2");
+            AddOwner(builder, _runtime, "NativeMappedFile");
+            AddOwner(builder, _runtime, "MappedView`1");
+            AddOwner(builder, _runtime, "NativeSharedRing");
             _confinedOwners = builder.ToImmutable();
         }
 
@@ -870,9 +868,9 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
             return result;
         }
 
-        private void AddOwner(ImmutableHashSet<INamedTypeSymbol>.Builder builder, string metadataName)
+        private static void AddOwner(ImmutableHashSet<INamedTypeSymbol>.Builder builder, IAssemblySymbol runtime, string metadataName)
         {
-            INamedTypeSymbol? symbol = _runtime!.GetTypeByMetadataName(Namespace + metadataName);
+            INamedTypeSymbol? symbol = runtime.GetTypeByMetadataName(Namespace + metadataName);
             if (symbol is not null)
             {
                 builder.Add(symbol);

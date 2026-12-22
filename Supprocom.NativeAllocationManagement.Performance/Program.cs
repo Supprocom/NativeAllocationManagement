@@ -687,9 +687,9 @@ internal static class Program
         {
             for (int iteration = 0; iteration < WorkloadIterations; iteration++)
             {
-                Pooled<Coordinate> coordinates = coordinatePool.Rent(CoordinateElements, static writer => writer.Fill(default!));
-                Pooled<Voxel> voxels = voxelPool.Rent(VoxelElements, static writer => writer.Fill(default!));
-                Pooled<byte> upload = uploadPool.Rent(UploadElements, static writer => writer.Fill(default!));
+                Pooled<Coordinate> coordinates = coordinatePool.Rent(CoordinateElements, static writer => writer.Fill(default));
+                Pooled<Voxel> voxels = voxelPool.Rent(VoxelElements, static writer => writer.Fill(default));
+                Pooled<byte> upload = uploadPool.Rent(UploadElements, static writer => writer.Fill(default));
                 callback.Run(coordinates);
                 callback.Run(voxels);
                 callback.Run(upload);
@@ -716,9 +716,9 @@ internal static class Program
                     + UploadElements * sizeof(byte)));
             using (NativeRegion region = new(reservation, NativeMemoryReturn.Free))
             {
-                Local<Coordinate> coordinates = region.Lease<Coordinate>(CoordinateElements, static writer => writer.Fill(default!));
-                Local<Voxel> voxels = region.Lease<Voxel>(VoxelElements, static writer => writer.Fill(default!));
-                Local<byte> upload = region.Lease<byte>(UploadElements, static writer => writer.Fill(default!));
+                Local<Coordinate> coordinates = region.Lease<Coordinate>(CoordinateElements, static writer => writer.Fill(default));
+                Local<Voxel> voxels = region.Lease<Voxel>(VoxelElements, static writer => writer.Fill(default));
+                Local<byte> upload = region.Lease<byte>(UploadElements, static writer => writer.Fill(default));
                 callback.Run(coordinates);
                 callback.Run(voxels);
                 callback.Run(upload);
@@ -734,9 +734,9 @@ internal static class Program
         {
             for (int iteration = 0; iteration < WorkloadIterations; iteration++)
             {
-                ArenaLease<Coordinate> coordinates = arena.Scratch<Coordinate>(CoordinateElements, static writer => writer.Fill(default!));
-                ArenaLease<Voxel> voxels = arena.Scratch<Voxel>(VoxelElements, static writer => writer.Fill(default!));
-                ArenaLease<byte> upload = arena.Scratch<byte>(UploadElements, static writer => writer.Fill(default!));
+                ArenaLease<Coordinate> coordinates = arena.Scratch<Coordinate>(CoordinateElements, static writer => writer.Fill(default));
+                ArenaLease<Voxel> voxels = arena.Scratch<Voxel>(VoxelElements, static writer => writer.Fill(default));
+                ArenaLease<byte> upload = arena.Scratch<byte>(UploadElements, static writer => writer.Fill(default));
                 callback.Run(coordinates);
                 callback.Run(voxels);
                 callback.Run(upload);
@@ -754,13 +754,13 @@ internal static class Program
         NativeArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         try
         {
-            ArenaLease<byte> firstSpike = arena.Scratch<byte>(3 * 1024 * 1024, static writer => writer.Fill(default!));
+            ArenaLease<byte> firstSpike = arena.Scratch<byte>(3 * 1024 * 1024, static writer => writer.Fill(default));
             _ = firstSpike.Length;
             callback.SampleResources();
             arena.Reset();
             nuint trimmedByBytes = arena.TrimRetainedMemoryByBytes(1);
 
-            ArenaLease<byte> secondSpike = arena.Scratch<byte>(5 * 1024 * 1024, static writer => writer.Fill(default!));
+            ArenaLease<byte> secondSpike = arena.Scratch<byte>(5 * 1024 * 1024, static writer => writer.Fill(default));
             _ = secondSpike.Length;
             callback.SampleResources();
             arena.Reset();

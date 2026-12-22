@@ -838,6 +838,8 @@ internal static class TransferMatrixBenchmark
                     return;
                 }
 
+                // UGG override: UGG4003
+                // Why: Run sets `_pipes = pipes` before the start barrier releases this thread.
                 DispatchP1Producer(_pipes!, _arm, _layout, _size, _touched, _ops);
                 _endBarrier.SignalAndWait();
             }

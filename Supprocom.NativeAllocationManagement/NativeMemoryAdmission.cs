@@ -59,7 +59,7 @@ public sealed partial class NativeMemoryBudget
         try
         {
             using CancellationTokenRegistration registration = cancellationToken.Register(
-                static budget => ((NativeMemoryBudget)budget!).SignalWaiters(), this);
+                static budget => ((NativeMemoryBudget)(budget ?? throw new InvalidOperationException("A cancellation registration carries its budget."))).SignalWaiters(), this);
             while (true)
             {
                 long seen = Volatile.Read(ref _releaseVersion);
@@ -195,6 +195,8 @@ public sealed partial class NativeMemoryBudget
     {
         lock (_gate)
         {
+            // UGG override: UGG4003
+            // Why: TryReserveCore stores the ledger with `_applicationAdmission = ledger;` before it publishes any reservation, and this call comes from a published reservation.
             NativeAdmissionLedger ledger = _applicationAdmission!;
             long bytes = checked((long)byteLength);
             ValidateReservation(bytes);
@@ -224,10 +226,11 @@ public sealed partial class NativeMemoryBudget
     {
         lock (_gate)
         {
-            IncrementHistory(ref _applicationAdmission!.PreparationFailures);
+            NativeAdmissionLedger ledger = _applicationAdmission ?? throw new InvalidOperationException("A published reservation has an admission ledger.");
+            IncrementHistory(ref ledger.PreparationFailures);
             if (backendFailure)
             {
-                IncrementHistory(ref _applicationAdmission.BackendFailures);
+                IncrementHistory(ref ledger.BackendFailures);
                 IncrementHistory(ref _failedAllocationCount);
             }
             RecordTrace(NativeMemoryTraceKind.ReservationBackingFailed, ownerId, bytes,
@@ -239,6 +242,8 @@ public sealed partial class NativeMemoryBudget
     {
         lock (_gate)
         {
+            // UGG override: UGG4003
+            // Why: TryReserveCore stores the ledger with `_applicationAdmission = ledger;` before it publishes any reservation, and this call comes from a published reservation.
             NativeAdmissionLedger ledger = _applicationAdmission!;
             long bytes = checked((long)byteLength);
             if (ledger.Outstanding == 0 || bytes > ledger.PreparedBytes)
@@ -255,7 +260,8 @@ public sealed partial class NativeMemoryBudget
     {
         lock (_gate)
         {
-            IncrementHistory(ref _applicationAdmission!.InitializationFailures);
+            NativeAdmissionLedger ledger = _applicationAdmission ?? throw new InvalidOperationException("A published reservation has an admission ledger.");
+            IncrementHistory(ref ledger.InitializationFailures);
             RecordTrace(NativeMemoryTraceKind.ReservationInitializationFailed, ownerId, bytes,
                 allocationOrdinal: bytes == 0 ? 0 : 1, correlationId: ownerId);
         }
@@ -265,7 +271,8 @@ public sealed partial class NativeMemoryBudget
     {
         lock (_gate)
         {
-            IncrementHistory(ref _applicationAdmission!.ReturnFailures);
+            NativeAdmissionLedger ledger = _applicationAdmission ?? throw new InvalidOperationException("A published reservation has an admission ledger.");
+            IncrementHistory(ref ledger.ReturnFailures);
             RecordTrace(NativeMemoryTraceKind.ReservationReturnFailed, ownerId, bytes,
                 allocationOrdinal: allocationOrdinal, correlationId: ownerId);
         }
@@ -276,6 +283,8 @@ public sealed partial class NativeMemoryBudget
     {
         lock (_gate)
         {
+            // UGG override: UGG4003
+            // Why: TryReserveCore stores the ledger with `_applicationAdmission = ledger;` before it publishes any reservation, and this call comes from a published reservation.
             NativeAdmissionLedger ledger = _applicationAdmission!;
             long bytes = checked((long)byteLength);
             if (ledger.Outstanding == 0 || bytes > (prepared ? ledger.PreparedBytes : ledger.PendingBytes))

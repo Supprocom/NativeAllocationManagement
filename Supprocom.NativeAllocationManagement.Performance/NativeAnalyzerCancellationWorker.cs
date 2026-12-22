@@ -75,7 +75,7 @@ internal static class NativeAnalyzerCancellationWorker
         ImmutableArray<Diagnostic> followUp = await compilation.WithAnalyzers(
             ImmutableArray.Create<DiagnosticAnalyzer>(new NativeAllocationAnalyzer()))
             .GetAnalyzerDiagnosticsAsync(CancellationToken.None).ConfigureAwait(false);
-        return new(typeof(CSharpCompilation).Assembly.GetName().Version!.ToString(),
+        return new(typeof(CSharpCompilation).Assembly.GetName().Version?.ToString() ?? throw new InvalidOperationException("The compiler assembly carries a version."),
             compilation.SyntaxTrees.Length, probe.NativeOperationBlocks,
             operation, true, cancelled, latency,
             followUp.Select(static diagnostic => diagnostic.Id).Order(StringComparer.Ordinal).ToArray(),

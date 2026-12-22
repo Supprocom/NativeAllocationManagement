@@ -830,8 +830,8 @@ internal static class PooledPerformanceRegression
         private void ThrowWorkerFailure()
         {
             Exception[] failures = _workers
-                .Where(static worker => worker.Failure is not null)
-                .Select(static worker => worker.Failure!)
+                .Select(static worker => worker.Failure)
+                .OfType<Exception>()
                 .ToArray();
             if (failures.Length != 0)
             {
@@ -906,11 +906,15 @@ internal static class PooledPerformanceRegression
 
         internal long RunPooled(int iterations)
         {
+            // UGG override: UGG4003
+            // Why: InitializePooledOwners sets `_opaquePool = CreateOpaquePool()` and `_transparentPool = CreateTransparentPool()` before any pooled run.
             Pooled<ulong> opaque = _opaquePool!.Rent(
                 _workload.MaximumOpaqueLength,
                 static writer => writer.Fill(default));
             try
             {
+                // UGG override: UGG4003
+                // Why: InitializePooledOwners sets `_opaquePool = CreateOpaquePool()` and `_transparentPool = CreateTransparentPool()` before any pooled run.
                 Pooled<ushort> transparent = _transparentPool!.Rent(
                     _workload.MaximumTransparentLength,
                     static writer => writer.Fill(default));
@@ -1195,7 +1199,7 @@ internal static class PooledPerformanceRegression
             }
 
             _opaqueInitializer.PlaneCount = planeCount;
-            Pooled<ulong> lease = pool!.Rent(
+            Pooled<ulong> lease = (pool ?? throw new InvalidOperationException("Pooled verification receives its pool.")).Rent(
                 length,
                 _opaqueInitializer.Action);
             try
@@ -1260,7 +1264,7 @@ internal static class PooledPerformanceRegression
             }
 
             _transparentInitializer.PlaneCount = planeCount;
-            Pooled<ushort> lease = pool!.Rent(
+            Pooled<ushort> lease = (pool ?? throw new InvalidOperationException("Pooled verification receives its pool.")).Rent(
                 length,
                 _transparentInitializer.Action);
             try

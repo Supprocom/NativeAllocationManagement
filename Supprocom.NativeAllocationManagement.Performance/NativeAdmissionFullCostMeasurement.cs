@@ -57,14 +57,18 @@ internal static class NativeAdmissionFullCostMeasurement
             long warmChecksum = 0;
             clock = AdmissionClock.Start(process);
             for (int cycle = 0; cycle < WarmupCycles; cycle++)
-                warmChecksum += native ? nativeSchedule!.Visit() : managedSchedule!.Visit();
+                // UGG override: UGG4003
+                // Why: `ManagedSchedule? managedSchedule = native ? null : new(...)` above sets it whenever nativeSchedule is null.
+                warmChecksum += nativeSchedule is not null ? nativeSchedule.Visit() : managedSchedule!.Visit();
             phases[1] = clock.End("warm-up full lifecycle", WarmupCycles, warmChecksum, process);
             long checksum = 0;
             clock = AdmissionClock.Start(process);
             foreach (ref long cycleTicks in ticks.AsSpan())
             {
                 long start = Stopwatch.GetTimestamp();
-                checksum += native ? nativeSchedule!.Visit() : managedSchedule!.Visit();
+                // UGG override: UGG4003
+                // Why: `ManagedSchedule? managedSchedule = native ? null : new(...)` above sets it whenever nativeSchedule is null.
+                checksum += nativeSchedule is not null ? nativeSchedule.Visit() : managedSchedule!.Visit();
                 cycleTicks = Stopwatch.GetTimestamp() - start;
             }
             phases[2] = clock.End("complete admission lifecycle", cycles, checksum, process);
@@ -76,8 +80,8 @@ internal static class NativeAdmissionFullCostMeasurement
             NativeMemoryTraceEvent[]? trace = null;
             if (native)
             {
-                trace = new NativeMemoryTraceEvent[budget!.Value.TraceCount];
-                if (nativeSchedule!.Budget.CopyTraceTo(trace) != trace.Length)
+                trace = new NativeMemoryTraceEvent[(budget ?? throw new InvalidOperationException("A native run captures its budget statistics.")).TraceCount];
+                if ((nativeSchedule ?? throw new InvalidOperationException("A native run has its schedule.")).Budget.CopyTraceTo(trace) != trace.Length)
                     throw new InvalidDataException("Retained trace count differs from the actual copy.");
             }
             ManagedAdmissionObservation? managed = managedSchedule?.Capture();
@@ -187,6 +191,8 @@ internal static class NativeAdmissionFullCostMeasurement
                     Refuse(1);
                 }
 
+                // UGG override: UGG4003
+                // Why: the loop above sets every entry with `_permissions[index] = AdmitLayout(_layouts[index])`.
                 foreach (NativeLayoutReservation? permission in _permissions) permission!.Value.PrepareBacking();
                 using (NativeMemoryReservation<byte> probe = Admit(ProbeBytes))
                 {
@@ -199,6 +205,8 @@ internal static class NativeAdmissionFullCostMeasurement
                 {
                     _owners[index] = NativeLayoutReservation.Activate(ref _permissions[index], _fields[index], Fill);
                     _owners[index] = NativeLayoutOwner.Move(ref _owners[index]);
+                    // UGG override: UGG4003
+                    // Why: set two lines above by `_owners[index] = NativeLayoutOwner.Move(ref _owners[index])`.
                     checksum += _owners[index]!.Value.Read(_fields[index], Check);
                 }
                 Refuse(16_384);
@@ -209,6 +217,8 @@ internal static class NativeAdmissionFullCostMeasurement
                 replacement = NativeLayoutOwner.Move(ref replacement);
                 LastOwner = replacement;
                 checksum += replacement.Value.Read(_fields[0], Check);
+                // UGG override: UGG4003
+                // Why: the activation loop set it at index 0 with `_owners[index] = NativeLayoutOwner.Move(ref _owners[index])`, and the Return loop starts at index 1.
                 checksum += _owners[0]!.Value.Read(_fields[0], Check);
                 Return(ref _owners[0]);
                 Return(ref replacement);
@@ -244,6 +254,8 @@ internal static class NativeAdmissionFullCostMeasurement
 
         private static void Return(ref NativeLayoutOwner? owner)
         {
+            // UGG override: UGG4003
+            // Why: every caller passes a slot it filled: `_owners[index] = NativeLayoutOwner.Move(...)`, `replacement = NativeLayoutOwner.Move(...)`, or one Dispose tested with `is not null`.
             owner!.Value.Dispose();
             owner = null;
         }

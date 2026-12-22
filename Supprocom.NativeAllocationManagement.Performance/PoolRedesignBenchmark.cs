@@ -830,14 +830,14 @@ internal static class PoolRedesignBenchmark
         NativePool<int> singleHeld,
         GateWorkerPool? workerPool)
     {
-        if (threads == 1)
+        if (workerPool is null)
         {
             long s = DispatchGateWorker(arm, layout, len, filled, opsPerThread, singleHeld);
             Interlocked.Add(ref s_gateSink, s);
             return opsPerThread;
         }
 
-        workerPool!.Run(arm, layout, len, filled, opsPerThread, singleHeld);
+        workerPool.Run(arm, layout, len, filled, opsPerThread, singleHeld);
         return (long)opsPerThread * threads;
     }
 

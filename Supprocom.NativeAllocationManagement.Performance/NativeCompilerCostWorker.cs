@@ -55,9 +55,10 @@ internal static class NativeCompilerCostWorker
         long allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
         process.Refresh();
         double cpuMilliseconds = (process.TotalProcessorTime - cpuBefore).TotalMilliseconds;
-        int exitCode = (int)result!;
+        int exitCode = (int)(result ?? throw new InvalidOperationException("An Int32 entry point returns a value."));
         NativeCompilerCostEvidence evidence = new(compilerIdentity, responseIdentity,
-            assembly.FullName!, entry.ToString()!, Environment.Version.ToString(),
+            assembly.FullName ?? throw new InvalidOperationException("A loaded assembly has a full name."),
+            entry.ToString() ?? throw new InvalidOperationException("A method has a signature text."), Environment.Version.ToString(),
             Environment.CurrentDirectory,
             Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "unset",
             Environment.GetEnvironmentVariable("DOTNET_TieredPGO") ?? "unset",

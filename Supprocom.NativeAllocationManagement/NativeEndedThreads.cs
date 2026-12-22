@@ -122,6 +122,8 @@ internal static class NativeEndedThreads
 
             // The last entry, not yet checked, takes this one's place.
             s_states[s_next] = s_states[--s_count];
+            // UGG override: UGG4003
+            // Why: the slot is now at index s_count, set two lines above by `--s_count`, and every reader stops before s_count; clearing it releases the weak reference.
             s_states[s_count] = null!;
         }
     }

@@ -44,7 +44,7 @@ internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
         nuint mask = (nuint)(_layout.Alignment - 1);
         _payloadOffset = OwnedBlock.Pointer == IntPtr.Zero ? 0 : (int)(unchecked(0 - (nuint)OwnedBlock.Pointer) & mask);
         _layoutPrepared = true;
-        NativeMemoryBudget budget = OwnedBlock.Budget!;
+        NativeMemoryBudget budget = Budget;
         if (budget.TraceEnabled)
             budget.RecordOwnershipTransition(NativeMemoryTraceKind.LayoutPrepared, Id, _layout.Id, (nuint)_layout.ExtentBytes,
                 BackingOrdinal);
@@ -90,7 +90,7 @@ internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
         }
         ClearPadding(backing);
         _initializationCompleted = true;
-        NativeMemoryBudget budget = OwnedBlock.Budget!;
+        NativeMemoryBudget budget = Budget;
         if (budget.TraceEnabled)
             budget.RecordOwnershipTransition(NativeMemoryTraceKind.LayoutInitialized, Id, _layout.Id, (nuint)_layout.LogicalBytes,
                 BackingOrdinal);

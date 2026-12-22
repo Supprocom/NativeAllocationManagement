@@ -126,11 +126,11 @@ internal static class CompilationGateHarness
                 measuredCompleted);
         double? safeMean = measuredCompleted
             ? safeSamples.Average(
-                sample => sample.CompilerElapsedMilliseconds!.Value)
+                sample => CompilerElapsed(sample))
             : null;
         double? namMean = measuredCompleted
             ? namSamples.Average(
-                sample => sample.CompilerElapsedMilliseconds!.Value)
+                sample => CompilerElapsed(sample))
             : null;
         double? safeWallMean = measuredCompleted
             ? safeSamples.Average(sample => sample.WallElapsedMilliseconds)
@@ -438,6 +438,10 @@ internal static class CompilationGateHarness
             : value[^maximumCharacters..];
     }
 
+    private static double CompilerElapsed(CompilationSample sample) =>
+        sample.CompilerElapsedMilliseconds
+        ?? throw new InvalidOperationException("A completed compilation sample records its compiler time.");
+
     private static double? SampleStandardDeviation(
         CompilationSample[] samples)
     {
@@ -451,11 +455,11 @@ internal static class CompilationGateHarness
 
         double mean = samples.Average(
             static sample =>
-                sample.CompilerElapsedMilliseconds!.Value);
+                CompilerElapsed(sample));
         double sum = samples.Sum(sample =>
         {
             double delta =
-                sample.CompilerElapsedMilliseconds!.Value - mean;
+                CompilerElapsed(sample) - mean;
             return delta * delta;
         });
         return Math.Sqrt(sum / (samples.Length - 1));
@@ -474,7 +478,7 @@ internal static class CompilationGateHarness
                     sample.CompilerElapsedMilliseconds.HasValue)
             ? positionSamples.Average(
                 static sample =>
-                    sample.CompilerElapsedMilliseconds!.Value)
+                    CompilerElapsed(sample))
             : null;
     }
 

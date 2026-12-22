@@ -124,8 +124,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             Disposable = compilation.GetSpecialType(SpecialType.System_IDisposable);
             Pool = compilation.GetTypeByMetadataName(Namespace + "NativePool`1");
-            IAssemblySymbol? runtimeAssembly = Pool?.ContainingAssembly;
-            if (runtimeAssembly is null)
+            if (Pool?.ContainingAssembly is not { } runtimeAssembly)
             {
                 return;
             }
@@ -141,7 +140,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return symbol;
             }
 
-            _roles[Pool!] = TypeRole.PoolLike;
+            _roles[Pool] = TypeRole.PoolLike;
             Region = T("NativeRegion", TypeRole.Region);
             Arena = T("NativeArena", TypeRole.Arena);
             Pooled = T("Pooled`1", TypeRole.PooledHandle);
@@ -635,7 +634,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         .Select(branch => ApplyBranchTransfer(
                             graph,
                             branch,
-                            exitStates[branch.Source!],
+                            exitStates[branch.Source],
                             emitDiagnostics: false))
                         .ToArray();
                     if (predecessorStates.Length == 0)
@@ -1303,7 +1302,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                     foreach (ControlFlowBranch branch in PartitionBranches(block).Inside)
                     {
-                        BasicBlock successor = branch.Destination!;
+                        BasicBlock successor = branch.Destination ?? throw new InvalidOperationException("A branch inside its region has a destination.");
                         FlowSnapshot candidate = ApplyBranchTransfer(
                             graph,
                             branch,
@@ -1520,8 +1519,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 foreach (KeyValuePair<int, ControlFlowBranch[]> pair in _branchesBySource)
                 {
                     _successorsBySource[pair.Key] = pair.Value
-                        .Where(static branch => branch.Destination is not null)
-                        .Select(static branch => branch.Destination!)
+                        .Select(static branch => branch.Destination)
+                        .OfType<BasicBlock>()
                         .Where(destination => !_finallyBlocks.Contains(destination.Ordinal))
                         .Distinct()
                         .ToArray();
@@ -2070,7 +2069,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             HandleState? existing = IsHandleType(resource?.Type) ? GetHandle(resource) : null;
             if (existing is not null)
             {
-                ReportUsingCopy(existing, resource!.Syntax);
+                ReportUsingCopy(existing, (resource ?? throw new InvalidOperationException("A handle was found for this resource, so it exists.")).Syntax);
             }
 
             base.VisitUsing(operation);
@@ -2945,7 +2944,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             IOperation? value = Unwrap(rawValue);
             if (IsDefaultHandleValue(value))
             {
-                RegisterDefaultHandle(target, value!.Type!);
+                RegisterDefaultHandle(target, value?.Type ?? throw new InvalidOperationException("A default handle value has a type."));
                 return;
             }
 
@@ -4657,7 +4656,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             _sourceTransferDestinationArguments ??=
-                BuildSourceTransferDestinationArguments();
+                BuildSourceTransferDestinationArguments(_analysisRootOperation);
             return _sourceTransferDestinationArguments.TryGetValue(
                 move.Syntax.Span,
                 out IArgumentOperation? sourceArgument)
@@ -4666,10 +4665,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         }
 
         private Dictionary<TextSpan, IArgumentOperation>
-            BuildSourceTransferDestinationArguments()
+            BuildSourceTransferDestinationArguments(IOperation analysisRoot)
         {
             Dictionary<TextSpan, IArgumentOperation> arguments = [];
-            foreach (IArgumentOperation argument in _analysisRootOperation!
+            foreach (IArgumentOperation argument in analysisRoot
                 .DescendantsAndSelf()
                 .OfType<IArgumentOperation>())
             {
@@ -4808,14 +4807,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     initializer,
                     _context.CancellationToken) is IInvocationOperation factory
                 && IsBoundedTransferChannelFactory(factory)
-                && !HasWritableReference(local);
+                && !HasWritableReference(local, _analysisRootOperation);
             _boundedTransferChannelProvenance[local] = proven;
             return proven;
         }
 
-        private bool HasWritableReference(ILocalSymbol local)
+        private bool HasWritableReference(ILocalSymbol local, IOperation analysisRoot)
         {
-            return _analysisRootOperation!.DescendantsAndSelf()
+            return analysisRoot.DescendantsAndSelf()
                 .OfType<ILocalReferenceOperation>()
                 .Where(reference => SymbolEqualityComparer.Default.Equals(
                     reference.Local,
@@ -5227,7 +5226,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             OwnerState owner = new(
                 target.Symbol,
-                operation.Type!,
+                operation.Type ?? throw new InvalidOperationException("An owner creation has a type."),
                 isRegion,
                 IsNativeArena(operation.Type),
                 isUsing,
@@ -5417,7 +5416,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 CheckHandleUse(
                     source,
-                    sourceArgument!.Syntax,
+                    (sourceArgument ?? throw new InvalidOperationException("A source handle comes from the source argument.")).Syntax,
                     operation.TargetMethod.Name);
             }
 
@@ -6167,16 +6166,16 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             ITypeSymbol? type = operation.Type
                 ?? (symbol as ILocalSymbol)?.Type
                 ?? model.GetTypeInfo(operation.Syntax, _context.CancellationToken).Type;
-            if (!IsOwnerType(type))
+            if (type is not { } ownerType || !IsOwnerType(ownerType))
             {
                 return null;
             }
 
             OwnerState owner = new(
                 symbol,
-                type!,
-                IsNativeRegion(type),
-                IsNativeArena(type),
+                ownerType,
+                IsNativeRegion(ownerType),
+                IsNativeArena(ownerType),
                 isUsing: false,
                 symbol is IFieldSymbol,
                 requiresDeterministicReturn: false,
@@ -6292,7 +6291,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private HandleState? GetHandle(IOperation? operation)
         {
-            if (operation is null || !IsHandleType(operation.Type))
+            if (operation?.Type is not { } handleType || !IsHandleType(handleType))
             {
                 return null;
             }
@@ -6310,8 +6309,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             OwnerState owner = new(
                 symbol: null,
-                operation.Type!,
-                IsNativeLocal(operation.Type),
+                handleType,
+                IsNativeLocal(handleType),
                 isArena: false,
                 isUsing: false,
                 isField: false,
@@ -6342,7 +6341,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 Report(
                     NativeAllocationDiagnosticDescriptors.HandleAlias,
                     designation,
-                    FindPatternInputSyntaxText(designation, operation.Type!),
+                    FindPatternInputSyntaxText(designation, handleType),
                     designation.Identifier.ValueText);
             }
 
@@ -6548,14 +6547,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         bool[] predecessors = block.Predecessors
                             .Where(branch => branch.Source is not null
                                 && outStates.ContainsKey(branch.Source)
-                                && FieldSuccessors(graph, branch.Source!, method, knownBoolean).Contains(block))
+                                && FieldSuccessors(graph, branch.Source, method, knownBoolean).Contains(block))
                             .Select(branch => ApplyFieldFinalizers(
                                 graph,
-                                branch.Source!,
+                                branch.Source,
                                 block,
-                                outStates[branch.Source!]
+                                outStates[branch.Source]
                                     || BranchProvesFieldNull(
-                                        branch.Source!,
+                                        branch.Source,
                                         block,
                                         field),
                                 field,
@@ -6786,9 +6785,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         .Where(branch => branch.Source is not null
                             && members.Contains(branch.Source)
                             && outgoing.ContainsKey(branch.Source)
-                            && GetSuccessors(branch.Source!).Contains(block))
-                        .Select(branch => outgoing[branch.Source!]
-                            || BranchProvesFieldNull(branch.Source!, block, field))
+                            && GetSuccessors(branch.Source).Contains(block))
+                        .Select(branch => outgoing[branch.Source]
+                            || BranchProvesFieldNull(branch.Source, block, field))
                         .DefaultIfEmpty(false)
                         .All(static value => value);
                 bool changed = !incoming.TryGetValue(block, out bool previousIncoming) || previousIncoming != state;
@@ -7132,7 +7131,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 {
                     LifecycleSummaryState[] predecessorStates = block.Predecessors
                         .Where(branch => branch.Source is not null && exitStates.ContainsKey(branch.Source))
-                        .Select(branch => exitStates[branch.Source!])
+                        .Select(branch => exitStates[branch.Source])
                         .ToArray();
                     if (predecessorStates.Length == 0)
                     {

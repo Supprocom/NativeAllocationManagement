@@ -115,6 +115,8 @@ public sealed class NativeLayout
             reservation = null;
             return false;
         }
+        // UGG override: UGG4003
+        // Why: a successful TryReserveLayout builds the permission in NativeMemoryBudget.TryReserveCore with `new NativeMemoryReservation<T>(control, authorityVersion: 1)`, a non-null control.
         reservation = new((NativeLayoutControl)permission.Value.Control!, authorityVersion: 1);
         return true;
     }

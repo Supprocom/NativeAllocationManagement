@@ -725,7 +725,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     safeBaseline.AddRange(
                         allRequests.Select(
                             static observation =>
-                                observation.ChildResult!.Value));
+                                observation.ChildResult ?? throw new InvalidOperationException("A baseline request carries its child result.")));
                     exactParityByOrdinal.AddRange(
                         Enumerable.Repeat(
                             true,
@@ -1817,8 +1817,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     && observation.StructuralParityPassed)
             .Select(
                 static observation =>
-                    observation.Safe.ProfileElapsedMilliseconds!.Value
-                    / observation.Nam.ProfileElapsedMilliseconds!.Value)
+                    (observation.Safe.ProfileElapsedMilliseconds ?? throw new InvalidOperationException("A completed observation records its profile time."))
+                    / (observation.Nam.ProfileElapsedMilliseconds ?? throw new InvalidOperationException("A completed observation records its profile time.")))
             .Where(double.IsFinite)
             .ToArray();
         int sampleCount = speedups.Length;
@@ -1959,7 +1959,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
     private static double MillisecondsPerGiB(
         PressureImplementationObservation observation) =>
-        observation.ProfileElapsedMilliseconds!.Value
+        (observation.ProfileElapsedMilliseconds ?? throw new InvalidOperationException("A completed observation records its profile time."))
         / (observation.RealizedCumulativeDemandBytes
             / (double)(1L << 30));
 
@@ -2676,7 +2676,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                         initialCgroup).ConfigureAwait(false)
                     : default;
             long sentTick = Stopwatch.GetTimestamp();
-            await _process!.StandardInput.WriteLineAsync(
+            await (_process ?? throw new InvalidOperationException("The worker process is started before its pipes are used.")).StandardInput.WriteLineAsync(
                 JsonSerializer.Serialize(command, VoxelJson.Options)).ConfigureAwait(false);
             await _process.StandardInput.FlushAsync().ConfigureAwait(false);
 
@@ -2764,7 +2764,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     if (current.Kind == PressureProgressKind.ProcessingReady)
                     {
                         startTick = tick;
-                        await _process!.StandardInput.WriteLineAsync(
+                        await (_process ?? throw new InvalidOperationException("The worker process is started before its pipes are used.")).StandardInput.WriteLineAsync(
                             beginProcessing).ConfigureAwait(false);
                         await _process.StandardInput.FlushAsync().ConfigureAwait(false);
                     }
@@ -2946,7 +2946,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             string? line;
             try
             {
-                line = await _process!.StandardOutput.ReadLineAsync(cancellation.Token).ConfigureAwait(false);
+                line = await (_process ?? throw new InvalidOperationException("The worker process is started before its pipes are used.")).StandardOutput.ReadLineAsync(cancellation.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException exception)
             {

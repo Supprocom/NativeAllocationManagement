@@ -793,7 +793,8 @@ internal static class PoolBinaryComparison
                     PerformancePath);
             }
 
-            string directory = Path.GetDirectoryName(PerformancePath)!;
+            string directory = Path.GetDirectoryName(PerformancePath)
+                ?? throw new InvalidOperationException("An existing assembly file path has a directory.");
             string runtimePath = Path.Combine(
                 directory,
                 "Supprocom.NativeAllocationManagement.dll");
@@ -813,7 +814,7 @@ internal static class PoolBinaryComparison
             // Why: another build of Supprocom.NativeAllocationManagement.Performance is loaded from disk into its own load context, so its probe type is not this build's compile-time type.
             Type probeType = assembly.GetType(
                     ProbeTypeName,
-                    throwOnError: true)!
+                    throwOnError: true)
                 ?? throw new TypeLoadException(
                     "The Pool probe type is missing.");
             // UGG override: UGG4001
@@ -877,7 +878,8 @@ internal static class PoolBinaryComparison
                 // Why: another build of Supprocom.NativeAllocationManagement.Performance is loaded from disk into its own load context; its Run method cannot be called through a type of this build.
                 result = _run.Invoke(
                     null,
-                    [warmupIterations, measuredIterations])!;
+                    [warmupIterations, measuredIterations])
+                    ?? throw new InvalidOperationException("The loaded Pool probe returns a report.");
             }
             catch (TargetInvocationException exception)
                 when (exception.InnerException is not null)
@@ -915,7 +917,8 @@ internal static class PoolBinaryComparison
             object instance) =>
             // UGG override: UGG4001
             // Why: another build of Supprocom.NativeAllocationManagement.Performance is loaded from disk into its own load context, so its report type is not this build's compile-time report type.
-            (TValue)property.GetValue(instance)!;
+            (TValue)(property.GetValue(instance)
+                ?? throw new InvalidOperationException("A probe report property has a value."));
 
         private static string HashFile(string path) =>
             Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));

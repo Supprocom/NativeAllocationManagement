@@ -1029,7 +1029,7 @@ public static class VoxelMath
         AddCanonicalInputPreamble(strong, options);
         long cellCount = 0;
         bool complete = ordered.Length != 0;
-        List<CanonicalInputCell>? cells = [];
+        List<CanonicalInputCell> cells = [];
         long cellValueHash = 17;
         long chunkOrderHash = 17;
         long legacyHash = 17;
@@ -1048,7 +1048,7 @@ public static class VoxelMath
 
             foreach (CanonicalInputCell value in observed)
             {
-                cells!.Add(value);
+                cells.Add(value);
                 cellValueHash = DigestCanonicalInputCell(cellValueHash, value);
                 chunkOrderHash = DigestInt32(chunkOrderHash, value.ChunkId);
                 chunkOrderHash = DigestInt32(chunkOrderHash, value.CellIndex);
@@ -1063,7 +1063,7 @@ public static class VoxelMath
             complete ? cellValueHash : 0,
             legacyHash,
             chunkOrderHash,
-            complete ? cells!.ToArray() : null,
+            complete ? cells.ToArray() : null,
             strong.Complete(),
             observed: true);
     }

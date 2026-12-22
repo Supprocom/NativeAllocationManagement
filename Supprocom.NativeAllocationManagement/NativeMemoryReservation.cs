@@ -105,7 +105,9 @@ internal class NativeMemoryReservationControl<T> where T : unmanaged
     private protected bool ReservationHistoryOverflowed => Volatile.Read(ref _historyOverflowed);
 
     private nuint RequiredBytes => checked((nuint)_declaredLength * (nuint)Unsafe.SizeOf<T>());
-    private NativeMemoryBudget Budget => _block.Budget!;
+    // UGG override: UGG4003
+    // Why: the constructor sets it with `_block.Set(new NativeBlock(IntPtr.Zero, 0, 0, budget, ownerId))`, and CommitApplicationBacking returns a block with that same budget.
+    private protected NativeMemoryBudget Budget => _block.Budget!;
 
     internal virtual long ControlFieldBytes =>
         Unsafe.SizeOf<NativeBlockSlot>() + 6L * sizeof(long) + 6L * sizeof(int) + 2L * sizeof(bool);

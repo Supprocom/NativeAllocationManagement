@@ -503,12 +503,10 @@ public sealed class WorkerLocalPressureSession : IPressureProfileSession
                 static execution =>
                     execution.Failure is not null);
         PressureProfileResult[] results = executions
-            .Where(
-                static execution =>
-                    execution.Result is not null)
             .Select(
                 static execution =>
-                    execution.Result!.Value)
+                    execution.Result)
+            .OfType<PressureProfileResult>()
             .ToArray();
         PressureProfileResult? failedResult = null;
         foreach (PressureProfileResult result in results)

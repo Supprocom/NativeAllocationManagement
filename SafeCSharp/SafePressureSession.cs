@@ -708,9 +708,9 @@ internal sealed class SafePressureSession :
                             slot = _slots[batchIndex];
                         }
 
-                        if (exactVerification)
+                        if (evidence is not null)
                         {
-                            evidence!.Add(slot.Evidence);
+                            evidence.Add(slot.Evidence);
                         }
 
                         completedLogicalBytes = checked(
@@ -1189,7 +1189,7 @@ internal sealed class SafePressureSession :
         int length) =>
         length == 0
             ? Span<T>.Empty
-            : values!.AsSpan(start, length);
+            : values.AsSpan(start, length);
 
     private string VerifyAndHashSections(
         BatchSlot slot,
@@ -1427,13 +1427,13 @@ internal sealed class SafePressureSession :
                 request,
                 retentionDepth,
                 retainedBudgetBytes);
-            VoxelCell[]? cells = request.HasPlannedChunks
-                ? null
+            VoxelCell[] cells = request.HasPlannedChunks
+                ? []
                 : GC.AllocateUninitializedArray<VoxelCell>(
                     VoxelMath.CellsPerChunk);
-            SectionSummary[]? sections =
+            SectionSummary[] sections =
                 request.HasPlannedChunks
-                    ? null
+                    ? []
                     : GC.AllocateUninitializedArray<SectionSummary>(
                         VoxelMath.SectionsPerChunk);
             int maximumValues = 0;
@@ -1490,8 +1490,8 @@ internal sealed class SafePressureSession :
                         shape = PressureWorkContract.GenerateChunk(
                             request.Seed,
                             request.GetChunkId(builtChunks),
-                            cells!,
-                            sections!);
+                            cells,
+                            sections);
                     }
                     records = checked(
                         records + Math.Max(1, shape.RecordCount));

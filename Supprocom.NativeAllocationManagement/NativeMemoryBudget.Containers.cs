@@ -113,7 +113,7 @@ public sealed partial class NativeMemoryBudget
                 string? cur = startDir;
                 while (IsWithinOrEqualDirectory(cur, rootFull, pathComparison))
                 {
-                    TryUpdateMinLimitFromFile(Path.Combine(cur!, "memory.max"), ref best);
+                    TryUpdateMinLimitFromFile(Path.Combine(cur, "memory.max"), ref best);
                     if (string.Equals(cur, rootFull, pathComparison))
                     {
                         break;
@@ -137,8 +137,8 @@ public sealed partial class NativeMemoryBudget
                     string? v1Cur = v1Start;
                     while (IsWithinOrEqualDirectory(v1Cur, v1Root, pathComparison))
                     {
-                        TryUpdateMinLimitFromFile(Path.Combine(v1Cur!, "memory.limit_in_bytes"), ref best);
-                        TryUpdateV1HierarchicalStatLimit(Path.Combine(v1Cur!, "memory.stat"), ref best);
+                        TryUpdateMinLimitFromFile(Path.Combine(v1Cur, "memory.limit_in_bytes"), ref best);
+                        TryUpdateV1HierarchicalStatLimit(Path.Combine(v1Cur, "memory.stat"), ref best);
                         if (string.Equals(v1Cur, v1Root, pathComparison))
                         {
                             break;
@@ -165,7 +165,7 @@ public sealed partial class NativeMemoryBudget
         return false;
     }
 
-    private static bool IsWithinOrEqualDirectory(string? candidate, string rootFull, StringComparison comparison)
+    private static bool IsWithinOrEqualDirectory([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? candidate, string rootFull, StringComparison comparison)
     {
         if (string.IsNullOrEmpty(candidate))
         {

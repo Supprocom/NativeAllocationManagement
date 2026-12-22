@@ -940,9 +940,9 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
                 }
             }
         }
-        else if (_backingKind == BackingArena)
+        else if (_arenaKernel is { } arenaKernel)
         {
-            byte* mem = _arenaKernel!.AllocateRawBytes(newBytes, 8u, out _, out _);
+            byte* mem = arenaKernel.AllocateRawBytes(newBytes, 8u, out _, out _);
             NativeMemory.Clear(mem, newBytes);
             RehashInto(oldSlots, oldCapacity, (Slot*)mem, newSlotCapacity);
             _slots = (Slot*)mem;
@@ -955,12 +955,13 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
             }
 
             int intBytes = (int)newBytes;
-            byte* mem = _pool!.AllocateRawBytes(intBytes, out ulong newA, out ulong newB);
+            NativePool<byte> pool = _pool ?? throw new InvalidOperationException("A pool-backed map holds its pool.");
+            byte* mem = pool.AllocateRawBytes(intBytes, out ulong newA, out ulong newB);
             NativeMemory.Clear(mem, newBytes);
             RehashInto(oldSlots, oldCapacity, (Slot*)mem, newSlotCapacity);
             if (oldSlots != null)
             {
-                _pool.FreeRawBytes(_poolHandleA, _poolHandleB, _poolByteLength, operation);
+                pool.FreeRawBytes(_poolHandleA, _poolHandleB, _poolByteLength, operation);
             }
 
             _slots = (Slot*)mem;
@@ -1098,16 +1099,16 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
                 _lifecycle);
         }
 
-        if (_backingKind == BackingArena)
+        if (_arenaKernel is { } arenaKernel)
         {
-            if (_arenaKernel!._viewStamp != _arenaStamp)
+            if (arenaKernel._viewStamp != _arenaStamp)
             {
-                _arenaKernel.ValidateHandle(_arenaStamp & ~(3UL << 62), scopeEpoch: 0, scoped: false, operation);
+                arenaKernel.ValidateHandle(_arenaStamp & ~(3UL << 62), scopeEpoch: 0, scoped: false, operation);
             }
         }
-        else if (_backingKind == BackingPool)
+        else if (_pool is { } pool)
         {
-            _pool!.ValidateOwnerForObject(operation);
+            pool.ValidateOwnerForObject(operation);
         }
     }
 

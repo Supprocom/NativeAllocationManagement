@@ -577,7 +577,8 @@ internal static unsafe class SharedRingBenchmark
                 using Socket listener = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
                 listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
                 listener.Listen(1);
-                int port = ((IPEndPoint)listener.LocalEndPoint!).Port;
+                int port = ((IPEndPoint)(listener.LocalEndPoint
+                    ?? throw new InvalidOperationException("A listening socket has a local end point."))).Port;
                 using Process child = StartChild(
                     dllPath,
                     transport,

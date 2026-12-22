@@ -90,7 +90,9 @@ internal static class NativePreparedPageMeasurement
             clock = PageClock.Start(process);
             for (int round = 0; round < WarmupRounds; round++)
             {
-                long warm = managed ? VisitManaged(pages!, 0)
+                long warm = pages is not null ? VisitManaged(pages, 0)
+                    // UGG override: UGG4003
+                    // Why: the preparation phase sets `pool = new(0, NativeMemoryReturn.Free)` whenever pages and preparedPool are null.
                     : preparedPool is not null ? VisitPrepared(preparedPool, 0) : VisitNative(pool!, 0);
                 if (warm != ExpectedChecksum(1)) throw new InvalidDataException("Warm-up output differs.");
             }
@@ -101,7 +103,9 @@ internal static class NativePreparedPageMeasurement
             foreach (ref long ticks in roundTicks.AsSpan())
             {
                 long start = Stopwatch.GetTimestamp();
-                checksum += managed ? VisitManaged(pages!, 0)
+                checksum += pages is not null ? VisitManaged(pages, 0)
+                    // UGG override: UGG4003
+                    // Why: the preparation phase sets `pool = new(0, NativeMemoryReturn.Free)` whenever pages and preparedPool are null.
                     : preparedPool is not null ? VisitPrepared(preparedPool, 0) : VisitNative(pool!, 0);
                 ticks = Stopwatch.GetTimestamp() - start;
             }
@@ -109,14 +113,14 @@ internal static class NativePreparedPageMeasurement
             NativeMemoryStatistics afterReuse = NativeMemoryDiagnostics.Snapshot();
             if (beforeReuse.MetricsEpoch != afterReuse.MetricsEpoch) throw new InvalidOperationException("The process accounting epoch changed during measurement.");
 
-            if (managed)
+            if (pages is not null)
             {
                 ownedAcquisitions = 0;
                 metadataBytes = checked((long)pageCount * IntPtr.Size);
                 retainedBeforeTrim = SlotCount * SlotBytes;
                 expectedSparseBytes = SlotsPerPage * SlotBytes;
                 clock = PageClock.Start(process);
-                Span<byte> survivor = pages![0].AsSpan(0, SlotBytes);
+                Span<byte> survivor = pages[0].AsSpan(0, SlotBytes);
                 survivor.Fill(Payload);
                 foreach (ref byte[] page in pages.AsSpan(1)) page = [];
                 retainedAfterTrim = SlotBytes * SlotsPerPage;
@@ -146,7 +150,7 @@ internal static class NativePreparedPageMeasurement
             }
             else
             {
-                ownedAcquisitions = pool!.GetStatistics().FreshSegmentAllocationCount;
+                ownedAcquisitions = (pool ?? throw new InvalidOperationException("An ordinary native run has its pool.")).GetStatistics().FreshSegmentAllocationCount;
                 metadataBytes = null;
                 retainedBeforeTrim = pool.GetStatistics().RetainedBytes;
                 expectedSparseBytes = NativePool<byte>.ChunkBytes;
@@ -163,7 +167,7 @@ internal static class NativePreparedPageMeasurement
             }
 
             clock = PageClock.Start(process);
-            if (managed) Array.Clear(pages!);
+            if (pages is not null) Array.Clear(pages);
             else if (preparedPool is not null)
             {
                 NativePreparedPool<byte> terminalPool = preparedPool;
@@ -173,7 +177,7 @@ internal static class NativePreparedPageMeasurement
             }
             else
             {
-                pool!.Dispose();
+                (pool ?? throw new InvalidOperationException("An ordinary native run has its pool.")).Dispose();
                 pool = null;
             }
             terminalBudget = budget?.CaptureStatistics();

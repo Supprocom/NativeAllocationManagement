@@ -126,7 +126,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
                 thread.ReusableRegion = null;
             }
 
-            reusable = thread.MoreReusableRegions is null ? null : TakeMoreReusable(thread);
+            reusable = thread.MoreReusableRegions is { } more ? TakeMoreReusable(more) : null;
         }
 
         if (reusable is not null)
@@ -177,8 +177,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
 
     // A nested scope: the slot is in use, so a region behind it serves.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeRegionKernel? TakeMoreReusable(NativeThreadState thread) =>
-        thread.MoreReusableRegions!.Pop();
+    private static NativeRegionKernel? TakeMoreReusable(NativeReuseStack<NativeRegionKernel> more) =>
+        more.Pop();
 
     // The slot kernel's common case: it kept its first segment, which still
     // serves. False leaves everything to AcquireReusable.
@@ -245,9 +245,9 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         // Disposal already proved no initializer or borrow is entered, and no
         // other thread can reach this storage, so detaching it buys no safety.
         NativeThreadState thread = _ownerThread;
-        if (_budget is not null)
+        if (_budget is { } budget)
         {
-            return TryKeepBudgeted(thread);
+            return TryKeepBudgeted(thread, budget);
         }
 
         // A region that never leased, or grew only past the limit, is kept
@@ -289,6 +289,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         }
         else
         {
+            // UGG override: UGG4003
+            // Why: `thread.MoreReusableRegions ??= new()` in the HasRoom condition above ran, because this branch needs the same `!inSlot` and occupied slot.
             thread.MoreReusableRegions!.Push(this, keptBytes);
         }
 
@@ -308,9 +310,9 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     // it never refuses while kept storage holds its bytes. The slot is shared
     // with those threads (NativeKeptStorage), so the disposed lifetime's
     // handles end here: none can reach storage another thread may free.
-    private bool TryKeepBudgeted(NativeThreadState thread)
+    private bool TryKeepBudgeted(NativeThreadState thread, NativeMemoryBudget budget)
     {
-        if (_budget!.TraceEnabled || _generation >= int.MaxValue - 1)
+        if (budget.TraceEnabled || _generation >= int.MaxValue - 1)
         {
             return false;
         }

@@ -125,11 +125,11 @@ internal sealed class NativePressureSession :
                 ArenaLease<VoxelCell> persistentCells =
                     phaseArena.Scratch<VoxelCell>(
                         outputCapacity.CellCapacity,
-                        static writer => writer.Fill(default!));
+                        static writer => writer.Fill(default));
                 ArenaLease<FaceRecord> persistentFaces =
                     phaseArena.Scratch<FaceRecord>(
                         outputCapacity.FaceCapacity,
-                        static writer => writer.Fill(default!));
+                        static writer => writer.Fill(default));
                 ArenaLease<byte> persistentPayloadPatterns =
                     phaseArena.Scratch<byte>(
                         PressureWorkContract.PayloadPatternTableBytes,
@@ -912,7 +912,7 @@ internal sealed class NativePressureSession :
         private readonly SectionSummary[] _sections;
         private readonly BatchSlot[] _slots;
         private PressureProfileRequest _request;
-        private Action<PressureProgress> _reportProgress = null!;
+        private Action<PressureProgress> _reportProgress = static _ => { };
         private List<PressureChunkEvidence>? _evidence;
         private int _startingChunkId;
         private long _startingDemand;
@@ -1644,6 +1644,8 @@ internal sealed class NativePressureSession :
 
         private void PublishScatterHandoff(BatchSlot retained)
         {
+            // UGG override: UGG4003
+            // Why: BeginBatch sets `_evidence = evidence`, a list whenever the request requires exact verification, and only the exact-verification pack path reaches this hand-off.
             _evidence!.Add(retained.Evidence);
             CompletedLogicalBytes = checked(
                 CompletedLogicalBytes + retained.Demand);
@@ -1738,13 +1740,13 @@ internal sealed class NativePressureSession :
             plan.CellCapacity = checked(
                 retentionDepth
                 * VoxelMath.CellsPerChunk);
-            VoxelCell[]? cells = request.HasPlannedChunks
-                ? null
+            VoxelCell[] cells = request.HasPlannedChunks
+                ? []
                 : GC.AllocateUninitializedArray<VoxelCell>(
                     VoxelMath.CellsPerChunk);
-            SectionSummary[]? sections =
+            SectionSummary[] sections =
                 request.HasPlannedChunks
-                    ? null
+                    ? []
                     : GC.AllocateUninitializedArray<SectionSummary>(
                         VoxelMath.SectionsPerChunk);
             long realizedDemand = 0;
@@ -1786,8 +1788,8 @@ internal sealed class NativePressureSession :
                         shape = PressureWorkContract.GenerateChunk(
                             request.Seed,
                             request.GetChunkId(builtChunks),
-                            cells!,
-                            sections!);
+                            cells,
+                            sections);
                     }
                     int candidateSlices = checked(
                         batchSlices + Math.Max(1, shape.FaceCount));

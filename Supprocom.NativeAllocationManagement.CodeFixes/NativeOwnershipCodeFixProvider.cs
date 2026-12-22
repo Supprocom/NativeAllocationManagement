@@ -36,8 +36,8 @@ public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
             if (string.Equals(diagnostic.Id, "NAM1058", StringComparison.Ordinal))
             {
                 TypeDeclarationSyntax? typeDeclaration = node.FirstAncestorOrSelf<TypeDeclarationSyntax>();
-                if (typeDeclaration is null || !TryBuildThreadConfinedDeclaration(root, typeDeclaration, model, cancellationToken, out TypeDeclarationSyntax? annotatedType)) continue;
-                Document annotatedCandidate = context.Document.WithSyntaxRoot(root.ReplaceNode(typeDeclaration, annotatedType!));
+                if (typeDeclaration is null || BuildThreadConfinedDeclaration(root, typeDeclaration, model, cancellationToken) is not { } annotatedType) continue;
+                Document annotatedCandidate = context.Document.WithSyntaxRoot(root.ReplaceNode(typeDeclaration, annotatedType));
                 if (!await ProvesCorrectionAsync(context.Document, annotatedCandidate, diagnostic.Id, cancellationToken).ConfigureAwait(false)) continue;
                 context.RegisterCodeFix(CodeAction.Create("Mark [NativeThreadConfined]", _ => Task.FromResult(annotatedCandidate),
                     equivalenceKey: "NAM.MarkThreadConfined"), diagnostic);
@@ -120,27 +120,25 @@ public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
 
     private static string Key(Diagnostic diagnostic) => diagnostic.Id + ":" + diagnostic.GetMessage(CultureInfo.InvariantCulture);
 
-    private static bool TryBuildThreadConfinedDeclaration(
+    private static TypeDeclarationSyntax? BuildThreadConfinedDeclaration(
         SyntaxNode root,
         TypeDeclarationSyntax typeDeclaration,
         SemanticModel model,
-        CancellationToken cancellationToken,
-        out TypeDeclarationSyntax? replacement)
+        CancellationToken cancellationToken)
     {
-        replacement = null;
-        if (typeDeclaration is InterfaceDeclarationSyntax) return false;
+        if (typeDeclaration is InterfaceDeclarationSyntax) return null;
         INamedTypeSymbol? attrType = model.Compilation.GetTypeByMetadataName("Supprocom.NativeAllocationManagement.NativeThreadConfinedAttribute");
         IAssemblySymbol? runtime = model.Compilation.GetTypeByMetadataName("Supprocom.NativeAllocationManagement.NativePool`1")?.ContainingAssembly;
         if (attrType is null || runtime is null
             || !SymbolEqualityComparer.Default.Equals(attrType.ContainingAssembly, runtime)
             || SymbolEqualityComparer.Default.Equals(runtime, model.Compilation.Assembly))
         {
-            return false;
+            return null;
         }
 
-        if (model.GetDeclaredSymbol(typeDeclaration, cancellationToken) is not INamedTypeSymbol symbol || symbol.IsRefLikeType) return false;
-        if (typeDeclaration.Modifiers.Any(SyntaxKind.AbstractKeyword) || typeDeclaration.Modifiers.Any(SyntaxKind.StaticKeyword)) return false;
-        if (typeDeclaration.Members.OfType<DestructorDeclarationSyntax>().Any()) return false;
+        if (model.GetDeclaredSymbol(typeDeclaration, cancellationToken) is not INamedTypeSymbol symbol || symbol.IsRefLikeType) return null;
+        if (typeDeclaration.Modifiers.Any(SyntaxKind.AbstractKeyword) || typeDeclaration.Modifiers.Any(SyntaxKind.StaticKeyword)) return null;
+        if (typeDeclaration.Members.OfType<DestructorDeclarationSyntax>().Any()) return null;
 
         bool hasUsing = root.DescendantNodes().OfType<UsingDirectiveSyntax>()
             .Any(static u => u.Alias is null && u.StaticKeyword.IsKind(SyntaxKind.None)
@@ -168,9 +166,8 @@ public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
             updated = updated.WithModifiers(modifiers);
         }
 
-        if (updated == typeDeclaration) return false;
-        replacement = updated.WithAdditionalAnnotations(Formatter.Annotation);
-        return true;
+        if (updated == typeDeclaration) return null;
+        return updated.WithAdditionalAnnotations(Formatter.Annotation);
     }
 
     private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(Compilation compilation, CancellationToken cancellationToken) =>

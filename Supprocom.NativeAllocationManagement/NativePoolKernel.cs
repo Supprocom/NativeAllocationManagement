@@ -129,7 +129,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     // Indexed in O(1) by per-class free lists (_standaloneHeads) and an open-addressed
     // power-of-two pointer table (_standaloneBuckets) with a 1-slot MRU front cache.
     private StandaloneFreeHeads _standaloneHeads;
-    private StandaloneSlot[]? _standalone;
+    private StandaloneSlot[] _standalone = [];
     private int[]? _standaloneBuckets;
     private int _standaloneCount;
     private int _lastStandaloneIndex;
@@ -379,7 +379,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             if (idxPlusOne != 0)
             {
                 int idx = idxPlusOne - 1;
-                ref StandaloneSlot slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_standalone!), idx);
+                ref StandaloneSlot slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_standalone), idx);
                 sHead = slot.NextFreePlusOne;
                 nint ptr = slot.Pointer;
                 MemoryMarshal.CreateSpan(ref Unsafe.AsRef<T>((void*)ptr), length).Fill(value);
@@ -430,7 +430,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             if (idxPlusOne != 0)
             {
                 int idx = idxPlusOne - 1;
-                ref StandaloneSlot slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_standalone!), idx);
+                ref StandaloneSlot slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_standalone), idx);
                 sHead = slot.NextFreePlusOne;
                 nint ptr = slot.Pointer;
                 _requestedBytes += (long)(uint)length * Unsafe.SizeOf<T>();
@@ -450,7 +450,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         if (length == 0)
         {
             int zeroIndex = TakeOrAddZeroLengthSlot();
-            ref StandaloneSlot zeroSlot = ref _standalone![zeroIndex];
+            ref StandaloneSlot zeroSlot = ref _standalone[zeroIndex];
             uint zeroGen = (zeroSlot.Gen | LeasedBit) | StandaloneBit;
             zeroSlot.Gen = zeroGen;
             return new Pooled<T>(this, ZeroSlotPointer(zeroIndex), zeroGen, 0);
@@ -459,7 +459,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         int standaloneIndex = TryTakeFreeStandalone(length);
         if (standaloneIndex >= 0)
         {
-            ref StandaloneSlot slot = ref _standalone![standaloneIndex];
+            ref StandaloneSlot slot = ref _standalone[standaloneIndex];
             uint gen = (slot.Gen | LeasedBit) | StandaloneBit;
             slot.Gen = gen;
             if (slot.FastClass >= 0)
@@ -488,7 +488,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         nuint preferredBytes = CalculateByteLength(roundedCapacity);
         nuint minBytes = CalculateByteLength(length);
         int addedIndex = AddStandaloneBlock(roundedCapacity, preferredBytes, "rent growth", allowBudgetFallback: true, minCapacity: length, minBytes: minBytes, preReservedBackingBytes: preReservedBytes);
-        ref StandaloneSlot added = ref _standalone![addedIndex];
+        ref StandaloneSlot added = ref _standalone[addedIndex];
         uint addedGen = (added.Gen | LeasedBit) | StandaloneBit;
         added.Gen = addedGen;
         if (added.FastClass >= 0)
@@ -509,7 +509,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             int zeroIndex = TakeOrAddZeroLengthSlot();
             _initializingCount++;
             _activeBorrowCount++;
-            _standalone![zeroIndex].Gen |= BorrowBit;
+            _standalone[zeroIndex].Gen |= BorrowBit;
             int zeroInitialized = 0;
             try
             {
@@ -517,7 +517,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
                 initializer(writer);
                 _initializingCount--;
                 _activeBorrowCount--;
-                ref StandaloneSlot zeroSlot = ref _standalone![zeroIndex];
+                ref StandaloneSlot zeroSlot = ref _standalone[zeroIndex];
                 uint zeroGen = ((zeroSlot.Gen & ~BorrowBit) | LeasedBit) | StandaloneBit;
                 zeroSlot.Gen = zeroGen;
                 return new Pooled<T>(this, ZeroSlotPointer(zeroIndex), zeroGen, 0);
@@ -526,7 +526,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             {
                 _initializingCount--;
                 _activeBorrowCount--;
-                _standalone![zeroIndex].Gen &= ~BorrowBit;
+                _standalone[zeroIndex].Gen &= ~BorrowBit;
                 _freeZeroSlotPlusOne = zeroIndex + 1;
                 throw;
             }
@@ -601,7 +601,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
         else
         {
-            nint ptr = _standalone![standaloneIndex].Pointer;
+            nint ptr = _standalone[standaloneIndex].Pointer;
             _standalone[standaloneIndex].Gen |= BorrowBit;
             _initializingCount++;
             _activeBorrowCount++;
@@ -617,7 +617,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
                 _initializingCount--;
                 _activeBorrowCount--;
-                ref StandaloneSlot slot = ref _standalone![standaloneIndex];
+                ref StandaloneSlot slot = ref _standalone[standaloneIndex];
                 uint gen = ((slot.Gen & ~BorrowBit) | LeasedBit) | StandaloneBit;
                 slot.Gen = gen;
                 _requestedBytes += (long)CalculateByteLength(length);
@@ -627,7 +627,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             {
                 _initializingCount--;
                 _activeBorrowCount--;
-                ref StandaloneSlot slot = ref _standalone![standaloneIndex];
+                ref StandaloneSlot slot = ref _standalone[standaloneIndex];
                 slot.Gen &= ~BorrowBit;
                 PushStandaloneFree(standaloneIndex, ref slot);
                 throw;
@@ -707,7 +707,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         if (length == 0)
         {
             standaloneIndex = TakeOrAddZeroLengthSlot();
-            _standalone![standaloneIndex].Gen |= BorrowBit;
+            _standalone[standaloneIndex].Gen |= BorrowBit;
             payloadPtr = 0;
             _activeBorrowCount++;
             return;
@@ -749,7 +749,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
         else
         {
-            _standalone![standaloneIndex].Gen |= BorrowBit;
+            _standalone[standaloneIndex].Gen |= BorrowBit;
             payloadPtr = _standalone[standaloneIndex].Pointer;
         }
 
@@ -773,7 +773,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             *(nint*)chunkPtr = head;
             head = chunkPtr;
         }
-        else if (standaloneIndex >= 0 && _standalone is not null)
+        else if (standaloneIndex >= 0 && _standalone.Length != 0)
         {
             ref StandaloneSlot slot = ref _standalone[standaloneIndex];
             slot.Gen &= ~BorrowBit;
@@ -812,7 +812,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         if (_fastGate == 0 && pointer == _mruStandalonePtr && pointer != 0)
         {
             int idx = _mruStandaloneIdx;
-            ref StandaloneSlot mruSlot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_standalone!), idx);
+            ref StandaloneSlot mruSlot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_standalone), idx);
             if (mruSlot.Gen == gen && gen < (StandaloneBit | (RetireGen - 1)))
             {
                 mruSlot.Gen = gen + 1;
@@ -880,7 +880,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             ThrowStaleGen(gen, 0, nameof(Pooled<T>.Dispose));
         }
 
-        ref StandaloneSlot slot = ref _standalone![index];
+        ref StandaloneSlot slot = ref _standalone[index];
         uint cur = slot.Gen;
         if (cur != gen)
         {
@@ -944,7 +944,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         if (_fastGate == 0
             && pointer == _mruStandalonePtr
             && pointer != 0
-            && (Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_standalone!), _mruStandaloneIdx).Gen & ~BorrowBit) == gen)
+            && (Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_standalone), _mruStandaloneIdx).Gen & ~BorrowBit) == gen)
         {
             return;
         }
@@ -974,7 +974,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             ThrowStaleGen(gen, 0, operation);
         }
 
-        uint sCur = _standalone![index].Gen;
+        uint sCur = _standalone[index].Gen;
         if ((sCur & ~BorrowBit) != gen)
         {
             ThrowStaleGen(gen, sCur, operation);
@@ -993,7 +993,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
 
         int index = FindStandaloneSlotByPointer(pointer);
-        return _standalone![index].ElementCapacity;
+        return _standalone[index].ElementCapacity;
     }
 
     internal nint EnterBorrow(nint pointer, uint gen, string operation)
@@ -1040,7 +1040,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             ThrowStaleGen(gen, 0, operation);
         }
 
-        ref StandaloneSlot slot = ref _standalone![index];
+        ref StandaloneSlot slot = ref _standalone[index];
         uint sCur = slot.Gen;
         if ((sCur & ~BorrowBit) != gen)
         {
@@ -1066,7 +1066,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         _activeBorrowCount--;
         if ((gen & StandaloneBit) == 0)
         {
-            if (_nestedBorrows is not null && DecrementNestedBorrow(pointer))
+            if (_nestedBorrows is { } nested && DecrementNestedBorrow(nested, pointer))
             {
                 GC.KeepAlive(this);
                 return;
@@ -1087,7 +1087,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         int index = FindStandaloneSlotByPointer(pointer);
         if (index >= 0)
         {
-            ref StandaloneSlot slot = ref _standalone![index];
+            ref StandaloneSlot slot = ref _standalone[index];
             if (slot.ExtraBorrows > 0)
             {
                 slot.ExtraBorrows--;
@@ -1150,7 +1150,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             ThrowStaleGen(gen, 0, nameof(Pooled<T>.Move));
         }
 
-        ref StandaloneSlot slot = ref _standalone![index];
+        ref StandaloneSlot slot = ref _standalone[index];
         uint sCur = slot.Gen;
         if (sCur != gen)
         {
@@ -1472,7 +1472,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             _budget?.Commit(backingBytes, Id, allocationOrdinal: ordinal);
             acquired = true;
 
-            _standalone![slotIndex] = new StandaloneSlot
+            _standalone[slotIndex] = new StandaloneSlot
             {
                 Pointer = slotPointer,
                 AllocationBytes = backingBytes,
@@ -1526,8 +1526,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     private int ReserveStandaloneSlot()
     {
-        StandaloneSlot[]? table = _standalone;
-        if (table is null)
+        StandaloneSlot[] table = _standalone;
+        if (table.Length == 0)
         {
             _standalone = new StandaloneSlot[8];
             _standalone[0].Retired = true;
@@ -1550,14 +1550,14 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
 
         int index = _standaloneCount++;
-        _standalone![index].Retired = true;
+        _standalone[index].Retired = true;
         return index;
     }
 
     private int TakeOrAddZeroLengthSlot()
     {
-        StandaloneSlot[]? table = _standalone;
-        if (table is not null)
+        StandaloneSlot[] table = _standalone;
+        if (table.Length != 0)
         {
             int cached = _freeZeroSlotPlusOne - 1;
             if ((uint)cached < (uint)_standaloneCount)
@@ -1594,7 +1594,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         int slotIndex = ReserveStandaloneSlot();
         uint initialGen = (_genFloor & ~LeasedBit) | StandaloneBit;
         nint zeroPtr = ZeroSlotPointer(slotIndex);
-        _standalone![slotIndex] = new StandaloneSlot
+        _standalone[slotIndex] = new StandaloneSlot
         {
             Pointer = zeroPtr,
             AllocationBytes = 0,
@@ -1626,7 +1626,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     private void InsertStandaloneBucket(nint pointer, int slotIndex)
     {
         int[]? buckets = _standaloneBuckets;
-        int needed = Math.Max(8, (int)BitOperations.RoundUpToPowerOf2((uint)(_standalone!.Length * 2)));
+        int needed = Math.Max(8, (int)BitOperations.RoundUpToPowerOf2((uint)(_standalone.Length * 2)));
         if (buckets is null || buckets.Length < needed)
         {
             RehashStandaloneBuckets(needed);
@@ -1655,8 +1655,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             buckets.AsSpan().Clear();
         }
 
-        StandaloneSlot[]? table = _standalone;
-        if (table is null || _standaloneCount == 0)
+        StandaloneSlot[] table = _standalone;
+        if (table.Length == 0 || _standaloneCount == 0)
         {
             return;
         }
@@ -1685,8 +1685,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     {
         _standaloneHeads = default;
         _mruStandalonePtr = 0;
-        StandaloneSlot[]? table = _standalone;
-        if (table is null)
+        StandaloneSlot[] table = _standalone;
+        if (table.Length == 0)
         {
             return;
         }
@@ -1705,8 +1705,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         _mruStandalonePtr = 0;
         _lastStandaloneIndex = 0;
         _freeZeroSlotPlusOne = 0;
-        StandaloneSlot[]? table = _standalone;
-        if (table is null || _standaloneCount == 0)
+        StandaloneSlot[] table = _standalone;
+        if (table.Length == 0 || _standaloneCount == 0)
         {
             _standaloneBuckets?.AsSpan().Clear();
             return;
@@ -1779,8 +1779,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     private int TryTakeFreeStandalone(int length)
     {
-        StandaloneSlot[]? table = _standalone;
-        if (table is null)
+        StandaloneSlot[] table = _standalone;
+        if (table.Length == 0)
         {
             return -1;
         }
@@ -1844,7 +1844,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         if (length == 0 && pointer > 0)
         {
             int idx = (int)(pointer >> 6) - 1;
-            return (uint)idx < (uint)_standaloneCount && _standalone![idx].Pointer == pointer ? idx : -1;
+            return (uint)idx < (uint)_standaloneCount && _standalone[idx].Pointer == pointer ? idx : -1;
         }
 
         return FindStandaloneSlotByPointer(pointer);
@@ -1853,8 +1853,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int FindStandaloneSlotByPointer(nint pointer)
     {
-        StandaloneSlot[]? table = _standalone;
-        if (table is null || pointer == 0)
+        StandaloneSlot[] table = _standalone;
+        if (table.Length == 0 || pointer == 0)
         {
             return -1;
         }
@@ -2234,14 +2234,11 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             }
         }
 
-        if (_standalone is not null)
+        foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
         {
-            foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            if (!s.Retired && s.Pointer != 0 && (s.Gen & (LeasedBit | BorrowBit)) != 0)
             {
-                if (!s.Retired && s.Pointer != 0 && (s.Gen & (LeasedBit | BorrowBit)) != 0)
-                {
-                    live++;
-                }
+                live++;
             }
         }
 
@@ -2258,14 +2255,11 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             }
         }
 
-        if (_standalone is not null)
+        foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
         {
-            foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            if (!s.Retired && s.Pointer != 0 && (s.Gen & (LeasedBit | BorrowBit)) != 0)
             {
-                if (!s.Retired && s.Pointer != 0 && (s.Gen & (LeasedBit | BorrowBit)) != 0)
-                {
-                    return true;
-                }
+                return true;
             }
         }
 
@@ -2307,23 +2301,20 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             usableBytes = checked(usableBytes + (h->BlockCount - h->Retired) * perBlockUsable);
         }
 
-        if (_standalone is not null)
+        foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
         {
-            foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            if (s.Retired || s.AllocationBytes == 0)
             {
-                if (s.Retired || s.AllocationBytes == 0)
-                {
-                    continue;
-                }
-
-                retained++;
-                if ((s.Gen & (LeasedBit | BorrowBit)) == 0)
-                {
-                    available++;
-                }
-
-                usableBytes = checked(usableBytes + (long)s.ElementCapacity * elemSize);
+                continue;
             }
+
+            retained++;
+            if ((s.Gen & (LeasedBit | BorrowBit)) == 0)
+            {
+                available++;
+            }
+
+            usableBytes = checked(usableBytes + (long)s.ElementCapacity * elemSize);
         }
 
         return (retained, available, usableBytes);
@@ -2338,14 +2329,11 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             slots += h->BlockCount - h->Retired;
         }
 
-        if (_standalone is not null)
+        foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
         {
-            foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            if (!s.Retired && s.AllocationBytes != 0)
             {
-                if (!s.Retired && s.AllocationBytes != 0)
-                {
-                    slots++;
-                }
+                slots++;
             }
         }
 
@@ -2359,14 +2347,11 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             return _chunks;
         }
 
-        if (_standalone is not null)
+        foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
         {
-            foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            if (!s.Retired && s.AllocationBytes != 0)
             {
-                if (!s.Retired && s.AllocationBytes != 0)
-                {
-                    return s.Pointer;
-                }
+                return s.Pointer;
             }
         }
 
@@ -2417,31 +2402,28 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             }
         }
 
-        if (_standalone is not null)
+        bool freedStandalone = false;
+        foreach (ref StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
         {
-            bool freedStandalone = false;
-            foreach (ref StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            if (released >= byteBudget)
             {
-                if (released >= byteBudget)
-                {
-                    break;
-                }
-
-                if (!s.Retired
-                    && s.AllocationBytes != 0
-                    && (s.Gen & (LeasedBit | BorrowBit)) == 0)
-                {
-                    nuint bytes = s.AllocationBytes;
-                    FreeStandaloneSlot(ref s);
-                    released = checked(released + bytes);
-                    freedStandalone = true;
-                }
+                break;
             }
 
-            if (freedStandalone)
+            if (!s.Retired
+                && s.AllocationBytes != 0
+                && (s.Gen & (LeasedBit | BorrowBit)) == 0)
             {
-                RebuildStandaloneIndices();
+                nuint bytes = s.AllocationBytes;
+                FreeStandaloneSlot(ref s);
+                released = checked(released + bytes);
+                freedStandalone = true;
             }
+        }
+
+        if (freedStandalone)
+        {
+            RebuildStandaloneIndices();
         }
 
         NativeOwnerHistory.Add(ref _trimmedBytes, checked((long)released), ref _historyOverflowed);
@@ -2554,7 +2536,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     private void KeepLargeStandaloneBlocks()
     {
-        if (_standalone is null)
+        if (_standalone.Length == 0)
         {
             return;
         }
@@ -2590,9 +2572,9 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
     private bool TryRetainForReuse(NativeThreadState thread)
     {
-        if (_budget is not null)
+        if (_budget is { } budget)
         {
-            return TryKeepBudgeted(thread);
+            return TryKeepBudgeted(thread, budget);
         }
 
         if (_retainedBytes > ReuseLimitBytes)
@@ -2619,9 +2601,9 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         return true;
     }
 
-    private bool TryKeepBudgeted(NativeThreadState thread)
+    private bool TryKeepBudgeted(NativeThreadState thread, NativeMemoryBudget budget)
     {
-        if (_budget!.TraceEnabled)
+        if (budget.TraceEnabled)
         {
             return false;
         }
@@ -2646,23 +2628,20 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         {
             int largestStandalone = -1;
             nuint largestBytes = 0;
-            if (_standalone is not null)
+            Span<StandaloneSlot> active = _standalone.AsSpan(0, _standaloneCount);
+            for (int i = 0; i < active.Length; i++)
             {
-                Span<StandaloneSlot> active = _standalone.AsSpan(0, _standaloneCount);
-                for (int i = 0; i < active.Length; i++)
+                ref readonly StandaloneSlot s = ref active[i];
+                if (!s.Retired && s.AllocationBytes > largestBytes && (s.Gen & (LeasedBit | BorrowBit)) == 0)
                 {
-                    ref readonly StandaloneSlot s = ref active[i];
-                    if (!s.Retired && s.AllocationBytes > largestBytes && (s.Gen & (LeasedBit | BorrowBit)) == 0)
-                    {
-                        largestBytes = s.AllocationBytes;
-                        largestStandalone = i;
-                    }
+                    largestBytes = s.AllocationBytes;
+                    largestStandalone = i;
                 }
             }
 
             if (largestStandalone >= 0 && (largestBytes >= ChunkBytes || _chunks == 0))
             {
-                FreeStandaloneSlot(ref _standalone![largestStandalone]);
+                FreeStandaloneSlot(ref _standalone[largestStandalone]);
                 RebuildStandaloneIndices();
                 targetRetained = _retainedBytes;
                 continue;
@@ -2789,7 +2768,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         donor._entryCount = 0;
         donor._entryFree = NoEntry;
         donor._standaloneHeads = default;
-        donor._standalone = null;
+        donor._standalone = [];
         donor._standaloneBuckets = null;
         donor._standaloneCount = 0;
         donor._mruStandalonePtr = 0;
@@ -2800,6 +2779,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
 
         _guard = donor._guard;
         donor._guard = null;
+        // UGG override: UGG4003
+        // Why: a kept donor still holds the guard its constructor set with `_guard = NativeFinalizationGuard.Rent(thread, this)`; only ReleaseKeptStorage and ReleaseGuard clear it, and neither leaves the donor kept.
         _guard!.Target = this;
     }
 
@@ -2814,14 +2795,11 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             }
         }
 
-        if (_standalone is not null)
+        foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
         {
-            foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            if (!s.Retired && s.AllocationBytes != 0 && s.MetricsEpoch != epoch)
             {
-                if (!s.Retired && s.AllocationBytes != 0 && s.MetricsEpoch != epoch)
-                {
-                    return false;
-                }
+                return false;
             }
         }
 
@@ -2870,24 +2848,21 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         _entryCount = 0;
         _entryFree = NoEntry;
 
-        if (_standalone is not null)
+        foreach (ref StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
         {
-            foreach (ref StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            if (!s.Retired && s.AllocationBytes != 0 && s.Pointer != 0)
             {
-                if (!s.Retired && s.AllocationBytes != 0 && s.Pointer != 0)
-                {
-                    nuint bytes = s.AllocationBytes;
-                    long epoch = s.MetricsEpoch;
-                    long ordinal = s.Ordinal;
-                    NativeMemory.AlignedFree((void*)s.Pointer);
-                    _budget?.Release(bytes, Id, allocationOrdinal: ordinal);
-                    NativeMemoryAccounting.RecordFree(bytes, detached: false, epoch);
-                }
-
-                s = default;
-                s.FastClass = -1;
-                s.Retired = true;
+                nuint bytes = s.AllocationBytes;
+                long epoch = s.MetricsEpoch;
+                long ordinal = s.Ordinal;
+                NativeMemory.AlignedFree((void*)s.Pointer);
+                _budget?.Release(bytes, Id, allocationOrdinal: ordinal);
+                NativeMemoryAccounting.RecordFree(bytes, detached: false, epoch);
             }
+
+            s = default;
+            s.FastClass = -1;
+            s.Retired = true;
         }
 
         _standaloneHeads = default;
@@ -2910,14 +2885,11 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             result[index++] = ((NativeBlockChunkHeader*)c)->Ordinal;
         }
 
-        if (_standalone is not null)
+        foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
         {
-            foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+            if (!s.Retired && s.AllocationBytes != 0)
             {
-                if (!s.Retired && s.AllocationBytes != 0)
-                {
-                    result[index++] = s.Ordinal;
-                }
+                result[index++] = s.Ordinal;
             }
         }
 
@@ -2935,9 +2907,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool DecrementNestedBorrow(nint pointer)
+    private static bool DecrementNestedBorrow(Dictionary<nint, int> map, nint pointer)
     {
-        Dictionary<nint, int> map = _nestedBorrows!;
         if (!map.TryGetValue(pointer, out int extra) || extra <= 0)
         {
             return false;
@@ -3264,7 +3235,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
 
         uint idx = (uint)a;
-        if (_standalone is null || idx >= (uint)_standaloneCount)
+        if (idx >= (uint)_standaloneCount)
         {
             ThrowStaleGen(gen, 0, operation);
         }

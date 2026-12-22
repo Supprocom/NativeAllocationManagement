@@ -221,7 +221,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             if (cancellationToken.CanBeCanceled)
             {
                 _registration = cancellationToken.UnsafeRegister(
-                    static (state, token) => ((SignalWaiter)state!).TryCancel(token),
+                    static (state, token) => ((SignalWaiter)(state ?? throw new InvalidOperationException("A cancellation registration carries its waiter."))).TryCancel(token),
                     this);
             }
         }
@@ -1017,7 +1017,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                             ctr = cancellationToken.UnsafeRegister(
                                 static state =>
                                 {
-                                    object gate = state!;
+                                    object gate = state ?? throw new InvalidOperationException("A cancellation registration carries its wait gate.");
                                     lock (gate)
                                     {
                                         Monitor.PulseAll(gate);
@@ -1221,7 +1221,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                         ctr = cancellationToken.UnsafeRegister(
                             static state =>
                             {
-                                object gate = state!;
+                                object gate = state ?? throw new InvalidOperationException("A cancellation registration carries its wait gate.");
                                 lock (gate)
                                 {
                                     Monitor.PulseAll(gate);

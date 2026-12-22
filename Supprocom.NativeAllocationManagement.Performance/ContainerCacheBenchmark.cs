@@ -892,6 +892,8 @@ internal static unsafe partial class ContainerCacheBenchmark
             head = node;
         }
 
+        // UGG override: UGG4003
+        // Why: the loop sets `head = node` at least once, because PagesForKey returns 1 or 16.
         return head!;
 
         static long k31(int k) => k * 31L;

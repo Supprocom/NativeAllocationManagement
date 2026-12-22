@@ -144,7 +144,7 @@ internal static partial class MappedFileBenchmark
     private static string ReadLoadAvg() =>
         File.Exists("/proc/loadavg") ? File.ReadAllText("/proc/loadavg").Trim() : "n/a";
 
-    private static bool TryParse(string[] args, out Options options, out string error)
+    private static bool TryParse(string[] args, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Options? options, out string error)
     {
         bool quick = false;
         string? dir = null;
@@ -152,7 +152,7 @@ internal static partial class MappedFileBenchmark
         int reads = 0;
         int reps = 0;
         error = string.Empty;
-        options = null!;
+        options = null;
         for (int i = 1; i < args.Length; i++)
         {
             switch (args[i])

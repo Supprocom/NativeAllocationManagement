@@ -270,14 +270,14 @@ internal static unsafe class NativeMapBenchmark
                 // Build FrozenDictionary once for 10M (or once before reps for 10K lookup comparison), timing build as Insert and lookup across reps.
                 TimeSpan c0 = proc.TotalProcessorTime;
                 long w0 = Stopwatch.GetTimestamp();
-                Dictionary<long, long> seed = new(capacity: count);
+                Dictionary<long, long>? seed = new(capacity: count);
                 for (int i = 0; i < count; i++)
                 {
                     seed[keys[i]] = (i * 3L) + 1L;
                 }
 
                 FrozenDictionary<long, long> frozen = seed.ToFrozenDictionary();
-                seed = null!;
+                seed = null;
                 insertWallMs = Stopwatch.GetElapsedTime(w0).TotalMilliseconds;
                 insertCpuMs = (proc.TotalProcessorTime - c0).TotalMilliseconds;
                 peakGcBytes = GC.GetTotalMemory(forceFullCollection: false);
@@ -571,7 +571,7 @@ internal static unsafe class NativeMapBenchmark
                 Span<char> charBuf = stackalloc char[TextKeyWidth];
                 TimeSpan c0 = proc.TotalProcessorTime;
                 long w0 = Stopwatch.GetTimestamp();
-                Dictionary<string, int> seed = new(capacity: count, StringComparer.Ordinal);
+                Dictionary<string, int>? seed = new(capacity: count, StringComparer.Ordinal);
                 for (int i = 0; i < count; i++)
                 {
                     ReadOnlySpan<byte> utf8 = new(rawKeys + ((long)i * TextKeyWidth), TextKeyWidth);
@@ -579,7 +579,7 @@ internal static unsafe class NativeMapBenchmark
                 }
 
                 FrozenDictionary<string, int> frozen = seed.ToFrozenDictionary(StringComparer.Ordinal);
-                seed = null!;
+                seed = null;
                 insertWallMs = Stopwatch.GetElapsedTime(w0).TotalMilliseconds;
                 insertCpuMs = (proc.TotalProcessorTime - c0).TotalMilliseconds;
                 peakGcBytes = GC.GetTotalMemory(forceFullCollection: false);

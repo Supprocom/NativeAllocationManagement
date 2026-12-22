@@ -20,7 +20,7 @@ internal static class NativeWorkspaceWorkerRegression
     {
         NativeWorkspaceWorkerReport report = Run();
         string fullPath = Path.GetFullPath(outputPath);
-        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath) ?? throw new InvalidOperationException("A full output file path has a directory."));
         await File.WriteAllTextAsync(
             fullPath,
             JsonSerializer.Serialize(report, JsonOptions)).ConfigureAwait(false);
