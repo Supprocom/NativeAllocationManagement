@@ -575,6 +575,11 @@ internal sealed class NativePressureSession :
         }
     }
 
+    private static int RecordSlots(PressureChunkShape shape) =>
+        // UGG override: UGG7001
+        // Why: PopulateFaceRecords refuses a buffer of length zero, so a chunk without records still holds one slot.
+        Math.Max(1, shape.RecordCount);
+
     private void RecordCompletedBatch(NativeProfileState state)
     {
         state.RecordPack(_context);
@@ -700,9 +705,7 @@ internal sealed class NativePressureSession :
         PressureProfileRequest request,
         out int retentionDepth)
     {
-        long retainedBudgetBytes = Math.Max(
-            1,
-            request.CgroupCapBytes);
+        long retainedBudgetBytes = request.CgroupCapBytes;
         for (int candidate = request.RetentionDepth;
             candidate >= 1;
             candidate--)
@@ -1124,14 +1127,14 @@ internal sealed class NativePressureSession :
                 long demand =
                     PressureWorkContract.CalculateLogicalDemand(shape);
                 int candidateRecords = checked(
-                    TotalRecords + Math.Max(1, shape.RecordCount));
+                    TotalRecords + RecordSlots(shape));
                 int candidateMaskWords = checked(
                     TotalMaskWords
                     + shape.TransparentMaskWords);
                 int candidateFaces = checked(
-                    TotalFaces + Math.Max(1, shape.FaceCount));
+                    TotalFaces + shape.FaceCount);
                 int candidateUploadBytes = checked(
-                    TotalUploadBytes + Math.Max(1, shape.UploadBytes));
+                    TotalUploadBytes + shape.UploadBytes);
                 int candidateSectionDescriptors = checked(
                     TotalSectionDescriptors
                     + shape.SectionDescriptorCount);
@@ -1396,7 +1399,7 @@ internal sealed class NativePressureSession :
                     slot.Shape,
                     allFaces.Slice(
                         slot.RecordOffset,
-                        Math.Max(1, slot.Shape.RecordCount)));
+                        RecordSlots(slot.Shape)));
             }
         }
 
@@ -1443,7 +1446,7 @@ internal sealed class NativePressureSession :
                 PressureChunkShape shape = slot.Shape;
                 Span<FaceRecord> chunkFaces = allFaces.Slice(
                     slot.RecordOffset,
-                    Math.Max(1, shape.RecordCount));
+                    shape.RecordCount);
                 Span<Vertex> chunkVertices = allVertices.Slice(
                     slot.VertexOffset,
                     shape.VertexCount);
@@ -1501,7 +1504,7 @@ internal sealed class NativePressureSession :
                 PressureChunkShape shape = slot.Shape;
                 Span<FaceRecord> chunkFaces = allFaces.Slice(
                     slot.RecordOffset,
-                    Math.Max(1, shape.RecordCount));
+                    shape.RecordCount);
                 Span<Vertex> chunkVertices = allVertices.Slice(
                     slot.VertexOffset,
                     shape.VertexCount);
@@ -1560,7 +1563,7 @@ internal sealed class NativePressureSession :
                 PressureChunkShape retainedShape = retained.Shape;
                 Span<FaceRecord> retainedFaces = allFaces.Slice(
                     retained.RecordOffset,
-                    Math.Max(1, retainedShape.RecordCount));
+                    retainedShape.RecordCount);
                 int opaqueVertexCount = checked(
                     retainedShape.OpaqueFaceCount
                         * VoxelMath.VerticesPerFace);
@@ -1792,10 +1795,10 @@ internal sealed class NativePressureSession :
                             sections!);
                     }
                     int candidateSlices = checked(
-                        batchSlices + Math.Max(1, shape.FaceCount));
+                        batchSlices + shape.FaceCount);
                     int candidateRecords = checked(
                         batchRecords
-                        + Math.Max(1, shape.RecordCount));
+                        + RecordSlots(shape));
                     int candidateMasks = checked(
                         batchMasks
                         + shape.TransparentMaskWords);

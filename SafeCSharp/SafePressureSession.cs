@@ -202,15 +202,14 @@ internal sealed class SafePressureSession :
                         long demand =
                             PressureWorkContract.CalculateLogicalDemand(shape);
                         int candidateRecords = checked(
-                            totalRecords + Math.Max(1, shape.RecordCount));
+                            totalRecords + RecordSlots(shape));
                         int candidateMaskWords = checked(
                             totalMaskWords
-                            + Math.Max(1, shape.TransparentMaskWords));
+                            + shape.TransparentMaskWords);
                         int candidateFaces = checked(
-                            totalFaces + Math.Max(1, shape.FaceCount));
+                            totalFaces + shape.FaceCount);
                         int candidateUploadBytes = checked(
-                            totalUploadBytes
-                            + Math.Max(1, shape.UploadBytes));
+                            totalUploadBytes + shape.UploadBytes);
                         int candidateSectionDescriptors = checked(
                             totalSectionDescriptors
                             + shape.SectionDescriptorCount);
@@ -331,7 +330,7 @@ internal sealed class SafePressureSession :
                     sectionStates = RentBuffer(
                         _sectionStates,
                         totalSectionStateWords);
-                    masks = _masks.Rent(Math.Max(1, totalMaskWords));
+                    masks = _masks.Rent(totalMaskWords);
                     _transientBudget.CompletePhase();
                     for (int batchIndex = 0;
                         batchIndex < batchCount;
@@ -379,7 +378,7 @@ internal sealed class SafePressureSession :
                         phaseStart);
                     phaseStart =
                         phaseRecorder?.Start() ?? 0;
-                    faces = _faces.Rent(Math.Max(1, totalRecords));
+                    faces = _faces.Rent(totalRecords);
                     for (int batchIndex = 0; batchIndex < batchCount; batchIndex++)
                     {
                         BatchSlot slot = _slots[batchIndex];
@@ -394,7 +393,7 @@ internal sealed class SafePressureSession :
                             slot.Shape,
                             faces.AsSpan(
                                 slot.RecordOffset,
-                                Math.Max(1, slot.Shape.RecordCount)));
+                                RecordSlots(slot.Shape)));
                     }
 
                     peakLiveLogicalBytes = Math.Max(
@@ -508,7 +507,7 @@ internal sealed class SafePressureSession :
                         PressureChunkShape shape = slot.Shape;
                         Span<FaceRecord> chunkFaces = faces.AsSpan(
                             slot.RecordOffset,
-                            Math.Max(1, shape.RecordCount));
+                            shape.RecordCount);
                         Span<Vertex> chunkVertices = Slice(
                             vertices,
                             slot.VertexOffset,
@@ -632,7 +631,7 @@ internal sealed class SafePressureSession :
                             Span<FaceRecord> chunkFaces = Slice(
                                 faces,
                                 slot.RecordOffset,
-                                Math.Max(1, shape.RecordCount));
+                                shape.RecordCount);
                             int opaqueVertexCount = checked(
                                 shape.OpaqueFaceCount
                                 * VoxelMath.VerticesPerFace);
@@ -990,9 +989,7 @@ internal sealed class SafePressureSession :
                 "The managed worker requires a warmup capacity plan.");
         }
 
-        long retainedBudget = Math.Max(
-            1,
-            request.CgroupCapBytes);
+        long retainedBudget = request.CgroupCapBytes;
         SafeCapacityPlan plan = SafeCapacityPlan.Create(
             request,
             maximumRetentionDepth: request.RetentionDepth,
@@ -1047,6 +1044,11 @@ internal sealed class SafePressureSession :
             plan.RetentionDepth,
             plan.RetentionBudgetBytes);
     }
+
+    private static int RecordSlots(PressureChunkShape shape) =>
+        // UGG override: UGG7001
+        // Why: PopulateFaceRecords refuses a buffer of length zero, so a chunk without records still holds one slot.
+        Math.Max(1, shape.RecordCount);
 
     private bool CanAdmitBatch(
         long retainedBudgetBytes,
@@ -1494,12 +1496,9 @@ internal sealed class SafePressureSession :
                             sections!);
                     }
                     records = checked(
-                        records + Math.Max(1, shape.RecordCount));
+                        records + RecordSlots(shape));
                     masks = checked(
-                        masks
-                        + Math.Max(
-                            1,
-                            shape.TransparentMaskWords));
+                        masks + shape.TransparentMaskWords);
                     descriptors = checked(
                         descriptors
                         + shape.SectionDescriptorCount);
@@ -1514,7 +1513,7 @@ internal sealed class SafePressureSession :
                     indices = checked(
                         indices + shape.IndexCount);
                     slices = checked(
-                        slices + Math.Max(1, shape.FaceCount));
+                        slices + shape.FaceCount);
                     stage160 = checked(
                         stage160
                         + shape.GpuStages.Stage160Count);
@@ -2105,7 +2104,7 @@ internal sealed class SafePressureSession :
                     * Unsafe.SizeOf<T>());
 
         internal static int PlannedLength(int minimumLength) =>
-            PoolLength(Math.Max(1, minimumLength));
+            PoolLength(minimumLength);
 
         internal T[] Rent(int minimumLength)
         {
