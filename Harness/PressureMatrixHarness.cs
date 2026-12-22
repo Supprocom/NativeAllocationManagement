@@ -2067,26 +2067,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
         return Math.Sqrt(sum / (values.Length - 1));
     }
 
-    private static double StudentT95Critical(int degreesOfFreedom) => degreesOfFreedom switch
-    {
-        <= 0 => double.PositiveInfinity,
-        1 => 12.706,
-        2 => 4.303,
-        3 => 3.182,
-        4 => 2.776,
-        5 => 2.571,
-        6 => 2.447,
-        7 => 2.365,
-        8 => 2.306,
-        9 => 2.262,
-        10 => 2.228,
-        <= 12 => 2.201,
-        <= 15 => 2.131,
-        <= 20 => 2.086,
-        <= 30 => 2.042,
-        <= 60 => 2.000,
-        _ => 1.960
-    };
+    private static double StudentT95Critical(int degreesOfFreedom) =>
+        Supprocom.NativeAllocationManagement.Performance.StudentT.Critical95(degreesOfFreedom);
 
     private static double? Percentile(double[] values, double percentile)
     {
