@@ -17,6 +17,11 @@ internal static unsafe class FeatureGateMatrixBenchmark
     private const int DefaultSamples = 9;
     private static volatile int s_seed = 23;
     private static long s_sink;
+    private static readonly string[] SuiteNames =
+    [
+        "all", "budgeted-pool", "prepared-pool", "region", "arena", "lease-ops",
+        "workspace", "mapped-files", "native-objects", "utf8-table", "native-map",
+    ];
 
     private interface ILayoutPad
     {
@@ -75,7 +80,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
         public long Id;
         public int Tier;
         public int RegionCode;
-        public string Code = string.Empty;
+        public byte[] Code = [];
     }
 
     private sealed class ManagedOrder
@@ -83,7 +88,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
         public long Id;
         public double Price;
         public ManagedCustomer? Owner;
-        public string Symbol = string.Empty;
+        public byte[] Symbol = [];
     }
 
     private sealed class ManagedFill
@@ -113,8 +118,32 @@ internal static unsafe class FeatureGateMatrixBenchmark
         public long Value;
     }
 
+    private sealed class Utf8BytesComparer : IEqualityComparer<byte[]>, IAlternateEqualityComparer<ReadOnlySpan<byte>, byte[]>
+    {
+        public bool Equals(byte[]? x, byte[]? y) => new ReadOnlySpan<byte>(x).SequenceEqual(y);
+
+        public int GetHashCode(byte[] obj) => GetHashCode(new ReadOnlySpan<byte>(obj));
+
+        public bool Equals(ReadOnlySpan<byte> alternate, byte[] other) => alternate.SequenceEqual(other);
+
+        public int GetHashCode(ReadOnlySpan<byte> alternate)
+        {
+            HashCode hash = default;
+            hash.AddBytes(alternate);
+            return hash.ToHashCode();
+        }
+
+        public byte[] Create(ReadOnlySpan<byte> alternate) => alternate.ToArray();
+    }
+
     internal static int Run(string[] args)
     {
+        if (NativeMemoryDiagnostics.DetailedCountersEnabled)
+        {
+            Console.Error.WriteLine("Set NAM_DETAILED_COUNTERS=0: the counters slow only the NAM side.");
+            return 2;
+        }
+
         string suite = "all";
         int samples = DefaultSamples;
         int? filterThreads = null;
@@ -143,6 +172,12 @@ internal static unsafe class FeatureGateMatrixBenchmark
             {
                 tempDir = args[++i];
             }
+        }
+
+        if (!Array.Exists(SuiteNames, name => string.Equals(name, suite, StringComparison.OrdinalIgnoreCase)))
+        {
+            Console.Error.WriteLine($"Unknown suite '{suite}'. Suites: {string.Join(", ", SuiteNames)}.");
+            return 2;
         }
 
         Console.WriteLine(string.Create(
@@ -373,7 +408,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
         "LeaseOps_InitScoped4" => ["NAM_InitScoped4", "ArrayPool.Shared4"],
         "LeaseOps_Access2" => ["NAM_LeaseOpsAccess2", "ArrayPool.Shared2"],
         "Workspace_Held" => ["NAM_WorkspaceHeld", "ArrayPool.Shared", "HeldManagedArray"],
-        "Workspace_Batch64" => ["NAM_WorkspaceBatch64", "ArrayPool.Shared64", "NewArrayBatch64"],
+        "Workspace_Batch64" => ["NAM_WorkspaceBatch64", "ArrayPool.SharedBatch64", "NewArrayBatch64"],
         _ => throw new ArgumentOutOfRangeException(nameof(feature), feature, "Unknown micro feature."),
     };
 
@@ -567,6 +602,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
             "FeatureGateMatrixBenchmark:RunUtf8Arm",
             "FeatureGateMatrixBenchmark:RunUtf8WorkerNam",
             "FeatureGateMatrixBenchmark:RunUtf8WorkerManaged",
+            "FeatureGateMatrixBenchmark:RunUtf8WorkerBytesKeyed",
         ],
         "NativeMap_MutableLifecycle" =>
         [
@@ -1583,14 +1619,15 @@ internal static unsafe class FeatureGateMatrixBenchmark
         {
             for (int i = 0; i < ops; i++)
             {
+                int[] a = ArrayPool<int>.Shared.Rent(len);
                 for (int b = 0; b < 64; b++)
                 {
-                    int[] a = ArrayPool<int>.Shared.Rent(len);
                     Span<int> s = a.AsSpan(0, len);
                     s.Fill(7);
                     sum += s[0] + s[s.Length - 1];
-                    ArrayPool<int>.Shared.Return(a);
                 }
+
+                ArrayPool<int>.Shared.Return(a);
             }
         }
         else
@@ -1824,11 +1861,11 @@ internal static unsafe class FeatureGateMatrixBenchmark
     private static long ScanMappedSequentialAccessorWorker(MemoryMappedFile mmf, long tickCount, int passes)
     {
         long s = 0;
-        for (int p = 0; p < passes; p++)
+        using MemoryMappedViewAccessor acc = mmf.CreateViewAccessor(0, tickCount * sizeof(GateTick), MemoryMappedFileAccess.Read);
+        GateTick[] buf = ArrayPool<GateTick>.Shared.Rent(4096);
+        try
         {
-            using MemoryMappedViewAccessor acc = mmf.CreateViewAccessor(0, tickCount * sizeof(GateTick), MemoryMappedFileAccess.Read);
-            GateTick[] buf = ArrayPool<GateTick>.Shared.Rent(4096);
-            try
+            for (int p = 0; p < passes; p++)
             {
                 long pos = 0;
                 long rem = tickCount;
@@ -1845,10 +1882,10 @@ internal static unsafe class FeatureGateMatrixBenchmark
                     rem -= read;
                 }
             }
-            finally
-            {
-                ArrayPool<GateTick>.Shared.Return(buf);
-            }
+        }
+        finally
+        {
+            ArrayPool<GateTick>.Shared.Return(buf);
         }
 
         return s;
@@ -1864,10 +1901,10 @@ internal static unsafe class FeatureGateMatrixBenchmark
     private static long ScanMappedSequentialRandomAccessWorker(Microsoft.Win32.SafeHandles.SafeFileHandle handle, long tickCount, int passes)
     {
         long s = 0;
-        for (int p = 0; p < passes; p++)
+        byte[] buf = ArrayPool<byte>.Shared.Rent(4096 * sizeof(GateTick));
+        try
         {
-            byte[] buf = ArrayPool<byte>.Shared.Rent(4096 * sizeof(GateTick));
-            try
+            for (int p = 0; p < passes; p++)
             {
                 long bytePos = 0;
                 long remBytes = tickCount * sizeof(GateTick);
@@ -1885,10 +1922,10 @@ internal static unsafe class FeatureGateMatrixBenchmark
                     remBytes -= got;
                 }
             }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(buf);
-            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buf);
         }
 
         return s;
@@ -2172,7 +2209,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
                 Id = i + 1,
                 Tier = (i & 3) + 1,
                 RegionCode = i % 7,
-                Code = Encoding.UTF8.GetString(SymbolUtf8[i & 7]),
+                Code = SymbolUtf8[i & 7].AsSpan().ToArray(),
             };
         }
 
@@ -2184,7 +2221,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
                 Id = 10_000_000L + i,
                 Price = 100.0 + (i & 255) * 0.25,
                 Owner = custArr[(int)((uint)(i * 2654435761u) % (uint)customers)],
-                Symbol = Encoding.UTF8.GetString(SymbolUtf8[i & 7]),
+                Symbol = SymbolUtf8[i & 7].AsSpan().ToArray(),
             };
         }
 
@@ -2333,11 +2370,10 @@ internal static unsafe class FeatureGateMatrixBenchmark
     private static long RunNativeListWorkerNam(int listCount, int reps)
     {
         const int ItemsPerList = 64;
-        nuint arenaBytes = (nuint)((long)listCount * 640L + 65_536L);
         long totalSum = 0;
         for (int r = 0; r < reps; r++)
         {
-            using NativeArena arena = new(arenaBytes, NativeMemoryReturn.Reuse);
+            using NativeArena arena = new(preAllocateBytes: 0, NativeMemoryReturn.Reuse);
             using NativeRegion handleRegion = new(
                 (nuint)((long)listCount * Unsafe.SizeOf<NativeList<int>>() + 4096L),
                 NativeMemoryReturn.Reuse);
@@ -2421,7 +2457,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
         const int RowBytes = 64;
         long[] csvByteSizes = [4L << 20, 16L << 20, 64L << 20];
         int[] threadCounts = [1, 2, 4];
-        string[] arms = ["NAM_Utf8Table", "DictAlternateSpanLookup"];
+        string[] arms = ["NAM_Utf8Table", "DictAlternateSpanLookup", "DictUtf8BytesLookup"];
         int passed = 0;
         int total = 0;
 
@@ -2452,6 +2488,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
                         {
                             _ = RunUtf8Arm(0, csvBuf, warmRows, threads);
                             _ = RunUtf8Arm(1, csvBuf, warmRows, threads);
+                            _ = RunUtf8Arm(2, csvBuf, warmRows, threads);
                         }
 
                         SleepIfTiered(80);
@@ -2464,6 +2501,7 @@ internal static unsafe class FeatureGateMatrixBenchmark
                     double warmPrev = MeasureUtf8Once(0, csvBuf, rowCount, threads).WallNs;
                     double warmLast = MeasureUtf8Once(0, csvBuf, rowCount, threads).WallNs;
                     _ = RunUtf8Arm(1, csvBuf, warmRows, threads);
+                    _ = RunUtf8Arm(2, csvBuf, warmRows, threads);
                     SleepIfTiered(60);
 
                     double[] wallSamples = new double[arms.Length * samples];
@@ -2530,7 +2568,12 @@ internal static unsafe class FeatureGateMatrixBenchmark
             return RunParallelLong(threads, _ => RunUtf8WorkerNam(csvBuf, rowCount));
         }
 
-        return RunParallelLong(threads, _ => RunUtf8WorkerManaged(csvBuf, rowCount));
+        if (arm == 1)
+        {
+            return RunParallelLong(threads, _ => RunUtf8WorkerManaged(csvBuf, rowCount));
+        }
+
+        return RunParallelLong(threads, _ => RunUtf8WorkerBytesKeyed(csvBuf, rowCount));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2602,6 +2645,49 @@ internal static unsafe class FeatureGateMatrixBenchmark
         for (int i = 0; i < rowCount; i += 64)
         {
             sum += strings[rows[i].SymbolId][3] + strings[rows[i].TagId][11] + rows[i].Value;
+        }
+
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long RunUtf8WorkerBytesKeyed(byte* csvBuf, int rowCount)
+    {
+        Dictionary<byte[], int> dict = new(new Utf8BytesComparer());
+        Dictionary<byte[], int>.AlternateLookup<ReadOnlySpan<byte>> lookup = dict.GetAlternateLookup<ReadOnlySpan<byte>>();
+        List<byte[]> entries = new();
+        Utf8ManagedRow[] rows = new Utf8ManagedRow[rowCount];
+
+        int Intern(ReadOnlySpan<byte> utf8)
+        {
+            if (lookup.TryGetValue(utf8, out int id))
+            {
+                return id;
+            }
+
+            byte[] key = utf8.ToArray();
+            int next = entries.Count;
+            entries.Add(key);
+            dict[key] = next;
+            return next;
+        }
+
+        for (int i = 0; i < rowCount; i++)
+        {
+            byte* r = csvBuf + ((long)i * 64);
+            rows[i] = new Utf8ManagedRow
+            {
+                SymbolId = Intern(new ReadOnlySpan<byte>(r + 14, 11)),
+                VenueId = Intern(new ReadOnlySpan<byte>(r + 26, 13)),
+                TagId = Intern(new ReadOnlySpan<byte>(r + 40, 17)),
+                Value = Parse5Digits(r + 58),
+            };
+        }
+
+        long sum = 0;
+        for (int i = 0; i < rowCount; i += 64)
+        {
+            sum += entries[rows[i].SymbolId][3] + entries[rows[i].TagId][11] + rows[i].Value;
         }
 
         return sum;

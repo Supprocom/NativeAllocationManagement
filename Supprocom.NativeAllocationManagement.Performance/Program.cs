@@ -29,7 +29,6 @@ internal static class Program
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
-        _ = NativeMemoryDiagnostics.DetailedCountersEnabled;
 
         if (args.Length != 0 && string.Equals(args[0], "--compiler-cost-worker", StringComparison.Ordinal))
         {
