@@ -677,6 +677,10 @@ public sealed class NativeObjectGenerator : IIncrementalGenerator
         ImmutableArray<FieldSpec> fields,
         bool needsByteStorage)
     {
+        // A copy that fails partway (text too long for its inline field, a refused allocation)
+        // returns the pool object and whatever it had already taken from the byte pool.
+        bool canFail = fields.Any(static f => f.Kind is FieldKind.InlineText or FieldKind.VariableText or FieldKind.ManagedValueList);
+
         if (!needsByteStorage)
         {
             text.Append("\n    /// <summary>Copies a managed <see cref=\"").Append(name).Append("\"/> into native pool memory.</summary>\n")
@@ -685,7 +689,9 @@ public sealed class NativeObjectGenerator : IIncrementalGenerator
                 .Append("        global::System.ArgumentNullException.ThrowIfNull(source);\n")
                 .Append("        var handle = pool.AllocateObject<").Append(fullTypeName).Append(">();\n")
                 .Append("        ref ").Append(name).Append("Data data = ref pool.ResolveObjectRef(handle);\n");
+            text.Append(canFail ? "        try\n        {\n" : string.Empty);
             EmitFromBody(text, fields, storageExpr: null);
+            text.Append(canFail ? "        }\n        catch\n        {\n            pool.FreeObject(handle);\n            throw;\n        }\n\n" : string.Empty);
             text.Append("        return handle;\n    }\n");
         }
         else
@@ -698,7 +704,23 @@ public sealed class NativeObjectGenerator : IIncrementalGenerator
                 .Append("        global::System.ArgumentNullException.ThrowIfNull(bytes);\n")
                 .Append("        var handle = pool.AllocateObject<").Append(fullTypeName).Append(">();\n")
                 .Append("        ref ").Append(name).Append("Data data = ref pool.ResolveObjectRef(handle);\n");
+            text.Append(canFail ? "        try\n        {\n" : string.Empty);
             EmitFromBody(text, fields, storageExpr: "bytes");
+            if (canFail)
+            {
+                text.Append("        }\n        catch\n        {\n");
+                // These came from the source and still belong to the caller.
+                foreach (FieldSpec field in fields)
+                {
+                    if (field.Kind is FieldKind.ExplicitNativeText or FieldKind.ExplicitNativeList)
+                    {
+                        text.Append("            data.").Append(Id(field.Name)).Append(" = default;\n");
+                    }
+                }
+
+                text.Append("            Free(pool, handle, bytes);\n            throw;\n        }\n\n");
+            }
+
             text.Append("        return handle;\n    }\n");
         }
 

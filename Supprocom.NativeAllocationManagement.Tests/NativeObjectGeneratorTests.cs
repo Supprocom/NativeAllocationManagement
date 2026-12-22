@@ -120,6 +120,19 @@ public sealed class NativeObjectGeneratorTests
         pool.Free(handle);
     }
 
+    [Fact]
+    public void FailedPoolConversionReturnsWhatItTook()
+    {
+        using NativePool<NativeObjectTextFixtureData> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        using NativePool<byte> bytes = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        NativeObjectTextFixture source = new() { Name = "taken first", Code = "too long" };
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => { _ = pool.From(source, bytes); });
+
+        Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
+        Assert.Equal(0, bytes.CurrentAllocationRecordCountForTest);
+    }
+
     [Theory]
     [InlineData("public object Box;", "NAM1054")]
     [InlineData("public dynamic Dyn;", "NAM1054")]
