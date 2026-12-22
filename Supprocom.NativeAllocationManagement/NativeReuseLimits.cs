@@ -19,10 +19,9 @@ internal static class NativeReuseLimits
     internal static readonly long NestedReuseLimitBytes =
         (long)Read(nameof(NestedReuseLimitBytes), 512 * 1024, minimum: 0, long.MaxValue);
 
-    // The smallest block NativeLargeBlocks keeps. 0 switches it off: no block
-    // is as long as the value then used.
-    internal static readonly nuint LargeBlockMinimumBytes = NoneIfZero(
-        (nuint)Read(nameof(LargeBlockMinimumBytes), 256 * 1024, minimum: 0, nuint.MaxValue));
+    // The smallest block NativeLargeBlocks keeps.
+    internal static readonly nuint LargeBlockMinimumBytes =
+        (nuint)Read(nameof(LargeBlockMinimumBytes), 256 * 1024, minimum: 1, nuint.MaxValue);
 
     // The most NativeLargeBlocks keeps, in all. 0 keeps none.
     internal static readonly nuint LargeBlockLimitBytes =
@@ -62,6 +61,4 @@ internal static class NativeReuseLimits
 
     private static ulong Read(string name, ulong fallback, ulong minimum, ulong maximum) =>
         Parse(name, AppContext.GetData(Prefix + name), fallback, minimum, maximum);
-
-    private static nuint NoneIfZero(nuint minimumBytes) => minimumBytes == 0 ? nuint.MaxValue : minimumBytes;
 }

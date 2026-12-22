@@ -186,7 +186,7 @@ internal static unsafe class NativeLargeBlocks
     }
 
     private static bool HasRoom(nuint blockBytes) =>
-        s_count != s_entries.Length && s_bytes + blockBytes <= NativeReuseLimits.LargeBlockLimitBytes;
+        s_count != s_entries.Length && blockBytes <= NativeReuseLimits.LargeBlockLimitBytes - s_bytes;
 
     // As above for an owner's block. A budgeted block leaves its budget as it
     // is kept, so a kept block is charged to no budget and the taker reserves

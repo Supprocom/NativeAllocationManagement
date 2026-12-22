@@ -40,12 +40,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     private byte* _ordinaryFirstDataStart;
     private nuint _fastObjectUsedBytes;
 
-    // A disposed default-policy arena kernel waits in its thread's reuse slot
-    // (and nested scopes' kernels behind it) for the next NativeArena the
-    // thread creates, with its one segment if it had one: an arena made for
-    // one scope then allocates no native memory and no kernel, only the small
-    // public object. A larger segment goes to NativeLargeBlocks instead.
-
     // Each NativeArena binds one lifetime of its kernel; a reused kernel starts
     // the next. Generations keep counting across lifetimes, so a lease of an
     // earlier lifetime is never current again; reports count from the
@@ -676,7 +670,9 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     // thread's slot (or behind it, for nested scopes) for the next arena,
     // keeping its largest ordinary segment within the limit. Disposal already
     // proved no borrow or initializer is entered, so every other segment is
-    // released now: freed, or kept in NativeLargeBlocks if large.
+    // released now: freed, or kept in NativeLargeBlocks if large. An arena
+    // made for one scope then allocates no native memory and no kernel, only
+    // the small public object.
     private bool TryRetainForReuse(NativeThreadState thread)
     {
         if (_prepared

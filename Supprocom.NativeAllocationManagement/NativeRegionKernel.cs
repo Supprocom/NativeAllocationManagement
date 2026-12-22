@@ -11,11 +11,6 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         (nuint)sizeof(RegionSegmentHeader),
         NativeSegment.Alignment);
 
-    // One disposed garbage-collector-policy region per thread keeps one segment
-    // for the next region instead of detaching it for finalization: its largest
-    // segment within the limit, so a region that grew starts the next one at
-    // that size. A larger segment would be mapped fresh, page by page, for
-    // every region that needs it.
     private readonly NativeMemoryReturn _returnMemoryOnDispose;
     private NativeMemoryBudget? _budget;
     internal long Id { get; private set; } = NativeOwnerIdentity.Next();
@@ -238,6 +233,9 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         ClearObjectSlots();
     }
 
+    // A plain region's kernel waits in its thread's slot (or behind it, for
+    // nested scopes) with its largest segment within the limit, so a region
+    // that grew starts the next one at that size.
     private bool TryRetainForReuse()
     {
         // Disposal already proved no initializer or borrow is entered, and no
