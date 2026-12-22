@@ -2157,11 +2157,15 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     internal NativeOwnerDiagnosticSnapshot GetDiagnosticSnapshot()
     {
         ValidateThread(nameof(CaptureDiagnosticSnapshot));
-        var counts = GetStorageCounts();
+        // The chunks of a retired or closed pool may be freed by another thread
+        // at any time (coordinator cleanup, a budget taking kept storage back),
+        // so they are counted without reading them. Such a pool has no lease.
+        bool active = _lifecycle == NativeOwnerLifecycle.Active;
+        var counts = active ? GetStorageCounts() : (Retained: CountRetainedSegments(), Available: 0, UsableBytes: 0L);
         int traversal = _lifecycle == NativeOwnerLifecycle.Active && counts.Available > 0 ? 0 : -1;
         NativeOwnerDiagnosticSnapshot snapshot = new(
             _lifecycle, 0, 0, NativeMemoryAccounting.CurrentMetricsEpoch,
-            CountLiveLeases(), 0, 0,
+            active ? CountLiveLeases() : 0, 0, 0,
             traversal,
             -1, counts.Retained,
             _lifecycle == NativeOwnerLifecycle.Active ? counts.Available : 0,
@@ -2176,6 +2180,20 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         };
         GC.KeepAlive(this);
         return snapshot;
+    }
+
+    private int CountRetainedSegments()
+    {
+        int retained = _chunkCount;
+        foreach (ref readonly StandaloneSlot s in _standalone.AsSpan(0, _standaloneCount))
+        {
+            if (!s.Retired && s.AllocationBytes != 0)
+            {
+                retained++;
+            }
+        }
+
+        return retained;
     }
 
     internal int CountLiveLeases()

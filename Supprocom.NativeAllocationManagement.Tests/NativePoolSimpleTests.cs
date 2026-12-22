@@ -406,6 +406,27 @@ public sealed class NativePoolSimpleTests
         }
     }
 
+    [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000", Justification = "Ordinary Dispose fails on a retired pool; ReleaseRetiredStorage owns cleanup.")]
+    public unsafe void ADiagnosticSnapshotOfARetiredPoolReadsNoChunkMemory()
+    {
+        NativePool<byte> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
+        pool.Rent(16, 1).Dispose();
+        pool.Retire();
+
+        // The first block's generation word, marked as leased. A coordinator may
+        // free the chunk at any time now, so the snapshot must not look at it.
+        uint* generation = (uint*)(pool.FirstSegmentPointerForTest() + (NativePool<byte>.FirstBlockOffset >> 4));
+        uint original = *generation;
+        *generation = original | NativePool<byte>.LeasedBit;
+        NativeOwnerDiagnosticSnapshot snapshot = pool.CaptureDiagnosticSnapshot();
+        *generation = original;
+
+        Assert.Equal(0, snapshot.ActiveRecords);
+        Assert.Equal(1, snapshot.RetainedSegmentCount);
+        pool.ReleaseRetiredStorage();
+    }
+
     // Rents cycling through sizes take their own class's slab while the slab
     // returned last stays cached: one slab per size, none acquired again.
     [Fact]
