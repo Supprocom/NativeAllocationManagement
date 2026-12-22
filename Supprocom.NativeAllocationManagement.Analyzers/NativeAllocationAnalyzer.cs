@@ -85,12 +85,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         MethodFlowAnalyzer analyzer = new(context, symbols);
         // A NativeRegion parameter is reported for lambdas and members, not for local functions.
         analyzer.RegisterParameters(method, reportRegions: function is IAnonymousFunctionOperation);
-        if (body is null
-            || FindFunctionGraph(context.GetControlFlowGraph(), function.Syntax, context.CancellationToken) is not { } graph)
+        if (body is null)
         {
             return;
         }
 
+        ControlFlowGraph graph = FindFunctionGraph(context.GetControlFlowGraph(), function.Syntax, context.CancellationToken)
+            ?? throw new InvalidOperationException("No control-flow graph for the body of " + method.ToDisplayString() + ".");
         analyzer.AnalyzeFunctionBody(method, body, graph);
         analyzer.Complete();
     }
@@ -406,16 +407,16 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             RegisterParameters(method, reportRegions: true);
             RegisterWorkspaceOwnerFields(method);
 
-            if (_analyzedRoots.Add(root) && CreateGraph(root, _context.CancellationToken) is { } graph)
+            if (_analyzedRoots.Add(root))
             {
-                AnalyzeControlFlowGraph(graph);
+                AnalyzeControlFlowGraph(CreateGraph(root, _context.CancellationToken));
             }
 
             ReportLoweredPatternDesignations(operationBlock.Syntax);
         }
 
         // A constructor's initializer and body are two blocks of one root, which has one graph.
-        private static ControlFlowGraph? CreateGraph(IOperation root, CancellationToken cancellationToken) => root switch
+        private static ControlFlowGraph CreateGraph(IOperation root, CancellationToken cancellationToken) => root switch
         {
             IMethodBodyOperation body => ControlFlowGraph.Create(body, cancellationToken),
             IConstructorBodyOperation body => ControlFlowGraph.Create(body, cancellationToken),
@@ -424,7 +425,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             IPropertyInitializerOperation initializer => ControlFlowGraph.Create(initializer, cancellationToken),
             IParameterInitializerOperation initializer => ControlFlowGraph.Create(initializer, cancellationToken),
             IAttributeOperation attribute => ControlFlowGraph.Create(attribute, cancellationToken),
-            _ => null
+            _ => throw new InvalidOperationException("No control-flow graph for an operation root of kind " + root.Kind.ToString() + ".")
         };
 
         internal void AnalyzeFunctionBody(IMethodSymbol method, IBlockOperation body, ControlFlowGraph graph)
