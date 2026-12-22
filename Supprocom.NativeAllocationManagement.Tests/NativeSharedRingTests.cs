@@ -206,6 +206,41 @@ public sealed class NativeSharedRingTests
     }
 
     [Fact]
+    public void ConsumerClaimedByALiveProcessIsNeitherTakenOverNorWiped()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        string name = UniqueRingName("claim");
+        try
+        {
+            using (NativeSharedRing producer = NativeSharedRing.Create(name, 4096))
+            {
+                producer.Write("kept"u8);
+
+                // Another live process (PID 1) holds the claim and has not turned the state active yet.
+                Poke(name, offset: 144, value: 1, bytes: 4);
+                Assert.Throws<IOException>(() =>
+                {
+                    using NativeSharedRing second = NativeSharedRing.Open(name);
+                });
+            }
+
+            using NativeSharedRing restarted = NativeSharedRing.Create(name, 4096);
+            Poke(name, offset: 144, value: 0, bytes: 4);
+            using NativeSharedRing consumer = NativeSharedRing.Open(name);
+            Assert.True(consumer.TryRead(out ReadOnlySpan<byte> message));
+            Assert.True(message.SequenceEqual("kept"u8));
+        }
+        finally
+        {
+            _ = NativeSharedRing.Delete(name);
+        }
+    }
+
+    [Fact]
     public void NegativeHeartbeatTimeoutInIsPeerCrashedIsRejected()
     {
         string name = UniqueRingName("to1");

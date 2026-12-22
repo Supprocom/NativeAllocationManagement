@@ -792,9 +792,8 @@ public sealed unsafe class NativeSharedRing : IDisposable
                 throw new IOException($"Shared ring already has an active producer process (PID {existingPid}).");
             }
 
-            int consumerState = Volatile.Read(ref h->ConsumerState);
-            int consumerPid = Volatile.Read(ref h->ConsumerPid);
-            if (consumerState == StateActive && IsProcessAlive(consumerPid))
+            // A live consumer PID keeps the stream, also while that consumer is still attaching.
+            if (IsProcessAlive(Volatile.Read(ref h->ConsumerPid)))
             {
                 if (Volatile.Read(ref h->CapacityBytes) != capacity)
                 {
@@ -846,31 +845,24 @@ public sealed unsafe class NativeSharedRing : IDisposable
             ThrowCorrupted("Shared ring initial positions are out of bounds or misaligned.");
         }
 
+        // The PID is the claim: of two processes attaching at once, one wins the exchange and the
+        // other then finds a live holder. The state turns active after the PID and heartbeat.
         while (true)
         {
-            int curState = Volatile.Read(ref h->ConsumerState);
-            if (curState == StateActive)
+            int holder = Volatile.Read(ref h->ConsumerPid);
+            if (holder != Environment.ProcessId && IsProcessAlive(holder))
             {
-                int curPid = Volatile.Read(ref h->ConsumerPid);
-                if (curPid != Environment.ProcessId && IsProcessAlive(curPid))
-                {
-                    throw new IOException($"Shared ring already has an active consumer process (PID {curPid}).");
-                }
-
-                Volatile.Write(ref h->ConsumerPid, Environment.ProcessId);
-                Volatile.Write(ref h->ConsumerHeartbeatMs, Environment.TickCount64);
-                break;
+                throw new IOException($"Shared ring already has an active consumer process (PID {holder}).");
             }
 
-            // PID and heartbeat first: an active state never shows without them.
-            Volatile.Write(ref h->ConsumerPid, Environment.ProcessId);
-            Volatile.Write(ref h->ConsumerHeartbeatMs, Environment.TickCount64);
-            if (Interlocked.CompareExchange(ref h->ConsumerState, StateActive, curState) == curState)
+            if (Interlocked.CompareExchange(ref h->ConsumerPid, Environment.ProcessId, holder) == holder)
             {
                 break;
             }
         }
 
+        Volatile.Write(ref h->ConsumerHeartbeatMs, Environment.TickCount64);
+        Volatile.Write(ref h->ConsumerState, StateActive);
         return capacity;
     }
 
