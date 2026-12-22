@@ -375,6 +375,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private int _finallyProtectionDepth;
         private int _finallyDepth;
         private bool _cfgMode;
+        private List<FlowSnapshot>? _operationStarts;
         private bool _suppressDiagnostics;
         private IOperation? _analysisRootOperation;
         private bool _isStandaloneClosureAnalysis;
@@ -640,6 +641,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             FlowSnapshot initial = CaptureSnapshot();
             Dictionary<BasicBlock, FlowSnapshot> entryStates = new();
             Dictionary<BasicBlock, FlowSnapshot> exitStates = new();
+            Dictionary<BasicBlock, FlowSnapshot> throwingStates = new();
+            (ControlFlowRegion Try, int Handler)[] handlers = HandlerEntries(graph).ToArray();
             Queue<BasicBlock> work = new([entry]);
 
             _cfgMode = true;
@@ -664,6 +667,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                             branch,
                             exitStates[branch.Source],
                             emitDiagnostics: false))
+                        .Concat(ThrownStates(graph, block, handlers, throwingStates))
                         .ToArray();
                     if (predecessorStates.Length == 0)
                     {
@@ -681,16 +685,25 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 entryStates[block] = incoming;
                 FlowSnapshot outgoing;
+                List<FlowSnapshot> operationStarts = [];
                 if (_ownershipRelevantBlocks.Contains(block.Ordinal))
                 {
                     RestoreSnapshot(incoming);
+                    _operationStarts = operationStarts;
                     VisitBlock(block);
+                    _operationStarts = null;
                     outgoing = CaptureSnapshot();
                 }
                 else
                 {
                     outgoing = incoming;
+                    if (!block.Operations.IsEmpty || block.BranchValue is not null)
+                    {
+                        operationStarts.Add(incoming);
+                    }
                 }
+
+                NoteThrowingStates(graph, block, operationStarts, handlers, throwingStates, work);
                 bool changed = !exitStates.TryGetValue(block, out FlowSnapshot? oldExit)
                     || !SnapshotEquivalent(oldExit, outgoing);
                 exitStates[block] = outgoing;
@@ -727,6 +740,103 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             _cfgMode = false;
+        }
+
+        // Every catch and filter block, by the ordinal it starts at, with the try region that can throw into it.
+        private static IEnumerable<(ControlFlowRegion Try, int Handler)> HandlerEntries(ControlFlowGraph graph)
+        {
+            foreach (ControlFlowRegion region in FlattenRegions(graph.Root)
+                .Where(static region => region.Kind == ControlFlowRegionKind.TryAndCatch))
+            {
+                ControlFlowRegion tryRegion = region.NestedRegions.First(static nested => nested.Kind == ControlFlowRegionKind.Try);
+                foreach (ControlFlowRegion handler in region.NestedRegions.Where(static nested => nested.Kind != ControlFlowRegionKind.Try))
+                {
+                    if (handler.Kind != ControlFlowRegionKind.FilterAndHandler)
+                    {
+                        yield return (tryRegion, handler.FirstBlockOrdinal);
+                        continue;
+                    }
+
+                    foreach (ControlFlowRegion part in handler.NestedRegions)
+                    {
+                        yield return (tryRegion, part.FirstBlockOrdinal);
+                    }
+                }
+            }
+        }
+
+        // An exception can leave before any operation of a try block, never after the last one.
+        private static void NoteThrowingStates(
+            ControlFlowGraph graph,
+            BasicBlock block,
+            List<FlowSnapshot> operationStarts,
+            (ControlFlowRegion Try, int Handler)[] handlers,
+            Dictionary<BasicBlock, FlowSnapshot> throwingStates,
+            Queue<BasicBlock> work)
+        {
+            if (operationStarts.Count == 0 || !handlers.Any(handler => ContainsBlock(handler.Try, block.Ordinal)))
+            {
+                return;
+            }
+
+            FlowSnapshot throwing = MergeSnapshotsForResult(operationStarts);
+            if (throwingStates.TryGetValue(block, out FlowSnapshot? previous)
+                && SnapshotEquivalent(previous, throwing))
+            {
+                return;
+            }
+
+            throwingStates[block] = throwing;
+            foreach ((ControlFlowRegion _, int handler) in handlers.Where(handler => ContainsBlock(handler.Try, block.Ordinal)))
+            {
+                work.Enqueue(graph.Blocks[handler]);
+            }
+        }
+
+        // What a handler block can start from: the finally blocks inside the try have run, and the locals of the try are gone.
+        private IEnumerable<FlowSnapshot> ThrownStates(
+            ControlFlowGraph graph,
+            BasicBlock handler,
+            (ControlFlowRegion Try, int Handler)[] handlers,
+            Dictionary<BasicBlock, FlowSnapshot> throwingStates)
+        {
+            foreach ((ControlFlowRegion tryRegion, int _) in handlers.Where(candidate => candidate.Handler == handler.Ordinal))
+            {
+                foreach (KeyValuePair<BasicBlock, FlowSnapshot> pair in throwingStates
+                    .Where(pair => ContainsBlock(tryRegion, pair.Key.Ordinal))
+                    .OrderBy(static pair => pair.Key.Ordinal))
+                {
+                    FlowSnapshot state = CloneSnapshot(pair.Value);
+                    foreach (ControlFlowRegion inner in FlattenRegions(tryRegion)
+                        .Where(region => region.Kind == ControlFlowRegionKind.TryAndFinally
+                            && region.NestedRegions.Any(nested => nested.Kind == ControlFlowRegionKind.Try
+                                && ContainsBlock(nested, pair.Key.Ordinal)))
+                        .OrderBy(static region => region.LastBlockOrdinal - region.FirstBlockOrdinal))
+                    {
+                        state = AnalyzeFinallyRegion(graph, inner, state, emitDiagnostics: false);
+                    }
+
+                    yield return ApplyLexicalScopeExit(
+                        pair.Key,
+                        handler,
+                        CloneSnapshot(state),
+                        emitDiagnostics: false,
+                        enteringFinally: false);
+                }
+            }
+        }
+
+        private static bool IsInFilter(BasicBlock block)
+        {
+            for (ControlFlowRegion? region = block.EnclosingRegion; region is not null; region = region.EnclosingRegion)
+            {
+                if (region.Kind == ControlFlowRegionKind.Filter)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private void BuildLocalLifetimeRegions(ControlFlowGraph graph)
@@ -933,11 +1043,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             foreach (IOperation operation in block.Operations)
             {
+                _operationStarts?.Add(CaptureSnapshot());
                 Visit(operation);
             }
 
             if (block.BranchValue is not null)
             {
+                _operationStarts?.Add(CaptureSnapshot());
                 Visit(block.BranchValue);
                 ReportOwnerBranchReturn(
                     block,
@@ -1030,6 +1142,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             bool emitDiagnostics)
         {
             FlowSnapshot result = CloneSnapshot(state);
+            if (branch.Destination is null
+                && branch.Semantics == ControlFlowBranchSemantics.StructuredExceptionHandling
+                && branch.Source is { } filter
+                && IsInFilter(filter))
+            {
+                // A filter that rejects the exception leaves the handlers, not the member.
+                return result;
+            }
+
             if (IsExhaustiveSwitchThrow(graph, branch))
             {
                 // Roslyn keeps the implicit SwitchExpressionException branch after a `_` arm; it cannot run.
@@ -1070,7 +1191,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (branch.Destination is null
                 && branch.Source is not null
-                && (branch.Semantics == ControlFlowBranchSemantics.Throw
+                && (branch.Semantics is ControlFlowBranchSemantics.Throw or ControlFlowBranchSemantics.Rethrow
                     || (branch.Semantics == ControlFlowBranchSemantics.StructuredExceptionHandling
                         && !IsFinallyBlock(graph, branch.Source))))
             {
