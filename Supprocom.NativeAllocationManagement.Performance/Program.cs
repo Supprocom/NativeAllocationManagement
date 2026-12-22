@@ -29,6 +29,7 @@ internal static class Program
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
+        _ = NativeMemoryDiagnostics.DetailedCountersEnabled;
 
         if (args.Length != 0 && string.Equals(args[0], "--compiler-cost-worker", StringComparison.Ordinal))
         {
@@ -48,6 +49,11 @@ internal static class Program
         if (args.Length != 0 && string.Equals(args[0], "--pool-redesign-bench", StringComparison.Ordinal))
         {
             return PoolRedesignBenchmark.Run(args);
+        }
+
+        if (args.Length != 0 && string.Equals(args[0], "--feature-gate-matrix", StringComparison.Ordinal))
+        {
+            return FeatureGateMatrixBenchmark.Run(args);
         }
 
         if (args.Length != 0 && string.Equals(args[0], "--native-objects-bench", StringComparison.Ordinal))
