@@ -1752,8 +1752,8 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
 
             nuint preferredBytes = byteLength <= 64 * 1024 * 1024
                 ? BitOperations.RoundUpToPowerOf2(byteLength)
-                : (byteLength + 4095u) & ~4095u;
-            nuint minBytes = (byteLength + 63u) & ~63u;
+                : (byteLength + 4095u) & ~(nuint)4095;
+            nuint minBytes = (byteLength + 63u) & ~(nuint)63;
             void* block = AllocateBackingBlock(preferredBytes, minBytes, nameof(RentUninitialized), out nuint actualBytes, out long epoch, out long ordinal);
 
             int slotIndex = -1;

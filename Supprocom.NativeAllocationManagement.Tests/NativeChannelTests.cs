@@ -25,6 +25,22 @@ public sealed class NativeChannelTests
     }
 
     [Fact]
+    public void LargeRentPastFourGibibytesIsAdmittedAtItsFullSize()
+    {
+        if (IntPtr.Size == sizeof(int))
+        {
+            return;
+        }
+
+        NativeMemoryBudget budget = new(1L << 30);
+        using NativeChannel<long> channel = new(budget, 1, singleWriter: true, singleReader: true, NativeMemoryReturn.Free);
+
+        // 600 million longs are 4.8 billion bytes: over the budget, though their low 32 bits are under it.
+        Assert.Throws<NativeMemoryBudgetExceededException>(() => channel.RentUninitialized(600_000_000));
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+    }
+
+    [Fact]
     public void DefaultLeaseAsSpanAndClearThrowWhileDisposeIsNoOp()
     {
         NativeChannelLease<int> empty = default;
