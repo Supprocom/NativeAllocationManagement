@@ -63,33 +63,65 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 analyzer.Complete();
             });
-            startContext.RegisterOperationAction(operationContext =>
-            {
-                if (operationContext.Operation is not IAnonymousFunctionOperation anonymous)
-                {
-                    return;
-                }
-
-                if (!symbols.HasTrackedParameters(anonymous.Symbol)
-                    && !symbols.ContainsNativeOwnership(anonymous.Body))
-                {
-                    return;
-                }
-
-                MethodFlowAnalyzer analyzer = new(operationContext, symbols);
-                analyzer.AnalyzeOperationBlock(anonymous.Body);
-                analyzer.Complete();
-            }, OperationKind.AnonymousFunction);
-            startContext.RegisterOperationAction(operationContext =>
-            {
-                if (operationContext.Operation is ILocalFunctionOperation localFunction
-                    && symbols.HasTrackedParameters(localFunction.Symbol))
-                {
-                    new MethodFlowAnalyzer(operationContext, symbols)
-                        .ReportLocalFunctionParameters(localFunction.Symbol);
-                }
-            }, OperationKind.LocalFunction);
+            startContext.RegisterOperationAction(
+                operationContext => AnalyzeFunction(operationContext, symbols),
+                OperationKind.AnonymousFunction,
+                OperationKind.LocalFunction);
         });
+    }
+
+    // A lambda or local function body is analyzed by itself, over its own graph inside the enclosing member's graph.
+    private static void AnalyzeFunction(OperationAnalysisContext context, NativeSymbols symbols)
+    {
+        IOperation function = context.Operation;
+        (IMethodSymbol method, IBlockOperation? body) = function is IAnonymousFunctionOperation lambda
+            ? (lambda.Symbol, lambda.Body)
+            : (((ILocalFunctionOperation)function).Symbol, ((ILocalFunctionOperation)function).Body);
+        if (!symbols.HasTrackedParameters(method) && (body is null || !symbols.ContainsNativeOwnership(body)))
+        {
+            return;
+        }
+
+        MethodFlowAnalyzer analyzer = new(context, symbols);
+        // A NativeRegion parameter is reported for lambdas and members, not for local functions.
+        analyzer.RegisterParameters(method, reportRegions: function is IAnonymousFunctionOperation);
+        if (body is null
+            || FindFunctionGraph(context.GetControlFlowGraph(), function.Syntax, context.CancellationToken) is not { } graph)
+        {
+            return;
+        }
+
+        analyzer.AnalyzeFunctionBody(method, body, graph);
+        analyzer.Complete();
+    }
+
+    private static ControlFlowGraph? FindFunctionGraph(
+        ControlFlowGraph graph,
+        SyntaxNode function,
+        CancellationToken cancellationToken)
+    {
+        foreach (IMethodSymbol localFunction in graph.LocalFunctions)
+        {
+            SyntaxNode? declaration = localFunction.DeclaringSyntaxReferences.Sole()?.GetSyntax(cancellationToken);
+            if (declaration is not null && declaration.Span.Contains(function.Span))
+            {
+                ControlFlowGraph inner = graph.GetLocalFunctionControlFlowGraph(localFunction, cancellationToken);
+                return declaration == function ? inner : FindFunctionGraph(inner, function, cancellationToken);
+            }
+        }
+
+        IFlowAnonymousFunctionOperation? enclosing = graph.Blocks
+            .SelectMany(static block => block.BranchValue is { } value ? block.Operations.Add(value) : block.Operations)
+            .SelectMany(static operation => operation.DescendantsAndSelf())
+            .OfType<IFlowAnonymousFunctionOperation>()
+            .FirstOrDefault(candidate => candidate.Syntax.Span.Contains(function.Span));
+        if (enclosing is null)
+        {
+            return null;
+        }
+
+        ControlFlowGraph lambda = graph.GetAnonymousFunctionControlFlowGraph(enclosing, cancellationToken);
+        return enclosing.Syntax == function ? lambda : FindFunctionGraph(lambda, function, cancellationToken);
     }
 
     [Flags]
@@ -367,12 +399,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             _context.CancellationToken.ThrowIfCancellationRequested();
             _analysisRootOperation = operationBlock;
-            IAnonymousFunctionOperation? closure =
-                operationBlock.Parent as IAnonymousFunctionOperation;
-            _isStandaloneClosureAnalysis = closure is not null;
-            IMethodSymbol? method = closure?.Symbol
-                ?? _context.OwningSymbol as IMethodSymbol;
-            RegisterParameters(method, localFunctionOnly: false);
+            IMethodSymbol? method = _context.OwningSymbol as IMethodSymbol;
+            RegisterParameters(method, reportRegions: true);
             RegisterWorkspaceOwnerFields(method);
 
             if (operationBlock is IMethodBodyOperation methodBody)
@@ -402,6 +430,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             _exitSnapshots.Add(CaptureSnapshot());
         }
 
+        internal void AnalyzeFunctionBody(IMethodSymbol method, IBlockOperation body, ControlFlowGraph graph)
+        {
+            _analysisRootOperation = body;
+            _isStandaloneClosureAnalysis = true;
+            RegisterWorkspaceOwnerFields(method);
+            AnalyzeControlFlowGraph(graph);
+            ReportLoweredPatternDesignations(body.Syntax);
+        }
+
         private SyntaxNode ParameterSyntax(IParameterSymbol parameter, IMethodSymbol method, bool regionMessage = false) =>
             parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_context.CancellationToken)
             ?? (regionMessage
@@ -409,7 +446,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     ?? throw new InvalidOperationException("The NativeRegion parameter has no source declaration.")
                 : method.DeclaringSyntaxReferences.First().GetSyntax(_context.CancellationToken));
 
-        private void RegisterParameters(IMethodSymbol? method, bool localFunctionOnly)
+        internal void RegisterParameters(IMethodSymbol? method, bool reportRegions)
         {
             if (method is null)
             {
@@ -418,7 +455,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             foreach (IParameterSymbol parameter in method.Parameters)
             {
-                if (!localFunctionOnly && IsNativeRegion(parameter.Type) && _reportedRegionParameters.Add(parameter))
+                if (reportRegions && IsNativeRegion(parameter.Type) && _reportedRegionParameters.Add(parameter))
                 {
                     Report(
                         NativeAllocationDiagnosticDescriptors.RegionMustBeUsing,
@@ -426,7 +463,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         parameter.Name);
                 }
 
-                if (!localFunctionOnly && IsOwnerType(parameter.Type) && !_owners.ContainsKey(parameter))
+                if (IsOwnerType(parameter.Type) && !_owners.ContainsKey(parameter))
                 {
                     _owners.Add(
                         parameter,
@@ -858,10 +895,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return true;
             }
 
+            // A region captured by a lambda or local function outlives the body that is analyzed.
             return handle.Owner.IsArena
                 || handle.Owner.IsRegion
                     && handle.Owner.Symbol is not null
-                    && IsLifetimeLeaving(handle.Owner.Symbol, source, destination);
+                    && (IsLifetimeLeaving(handle.Owner.Symbol, source, destination)
+                        || _isStandaloneClosureAnalysis && !_localLifetimeRegions.ContainsKey(handle.Owner.Symbol));
         }
 
         private static bool IsHandleEnded(HandleState handle)
@@ -2055,7 +2094,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 _usingResourceSymbols.Add(declarator.Symbol);
             }
 
-            // Tree mode (lambda bodies); the control-flow graph lowers the statement, see VisitFlowCapture.
+            // Tree mode (constructor bodies and initializers); the control-flow graph lowers the statement, see VisitFlowCapture.
             IOperation? resource = operation.Resources is IVariableDeclarationGroupOperation ? null : Unwrap(operation.Resources);
             HandleState? existing = IsHandleType(resource?.Type) ? GetHandle(resource) : null;
             if (existing is not null)
@@ -3199,14 +3238,22 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             else if (_isStandaloneClosureAnalysis
                 && (IsNativeTransfer(operation.Type)
                     || IsNativeWorkspace(operation.Type))
-                && IsCapturedLocal(
-                    operation.Local,
-                    operation.Syntax)
+                && IsCapturedByFunction(operation.Local, operation.Syntax)
                 && GetNativeOwnership(operation) is TransferState ownership)
             {
                 ReportTransferCopy(
                     ownership,
                     operation.Syntax,
+                    "a closure");
+            }
+            else if (_isStandaloneClosureAnalysis
+                && IsOwnerType(operation.Type)
+                && IsOwnerOfEnclosingLambda(operation.Local, operation.Syntax))
+            {
+                Report(
+                    NativeAllocationDiagnosticDescriptors.OwnerAlias,
+                    operation.Syntax,
+                    operation.Local.Name,
                     "a closure");
             }
 
@@ -3221,17 +3268,32 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 .Ancestors()
                 .OfType<AnonymousFunctionExpressionSyntax>()
                 .FirstOrDefault();
-            if (containingCallback is null)
-            {
-                return false;
-            }
-
-            SyntaxNode? declaration = local.DeclaringSyntaxReferences
-                .FirstOrDefault()
-                ?.GetSyntax(_context.CancellationToken);
-            return declaration is null
-                || !containingCallback.Span.Contains(declaration.SpanStart);
+            return containingCallback is not null && !IsDeclaredIn(local, containingCallback);
         }
+
+        private bool IsCapturedByFunction(ILocalSymbol local, SyntaxNode referenceSyntax)
+        {
+            SyntaxNode? function = referenceSyntax
+                .Ancestors()
+                .FirstOrDefault(static node => node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax);
+            return function is not null && !IsDeclaredIn(local, function);
+        }
+
+        // A lambda inside a lambda keeps an owner of the outer lambda alive past its scope.
+        private bool IsOwnerOfEnclosingLambda(ILocalSymbol local, SyntaxNode referenceSyntax)
+        {
+            AnonymousFunctionExpressionSyntax[] lambdas = referenceSyntax
+                .Ancestors()
+                .OfType<AnonymousFunctionExpressionSyntax>()
+                .ToArray();
+            return lambdas.FirstOrDefault() is { } innermost
+                && !IsDeclaredIn(local, innermost)
+                && lambdas.Any(lambda => IsDeclaredIn(local, lambda));
+        }
+
+        private bool IsDeclaredIn(ILocalSymbol local, SyntaxNode function) =>
+            local.DeclaringSyntaxReferences.Sole()?.GetSyntax(_context.CancellationToken) is { } declaration
+            && function.Span.Contains(declaration.SpanStart);
 
         public override void VisitConversion(IConversionOperation operation)
         {
@@ -4441,9 +4503,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 RefKind.Out => "by 'out'",
                 _ => "by '" + refKind + "'"
             };
-
-        internal void ReportLocalFunctionParameters(IMethodSymbol method) =>
-            RegisterParameters(method, localFunctionOnly: true);
 
         private static string ParameterModifier(RefKind refKind) =>
             refKind switch
