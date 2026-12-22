@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Supprocom.NativeAllocationManagement.Performance;
 
@@ -488,7 +489,8 @@ internal static class PoolRedesignBenchmark
         "ArrayPool"
     ];
 
-    private sealed class GateWorkerPool : IDisposable
+    private sealed class GateWorkerPool<TElement> : IDisposable
+        where TElement : unmanaged
     {
         private readonly Thread[] _threads;
         private readonly Barrier _start;
@@ -516,7 +518,7 @@ internal static class PoolRedesignBenchmark
 
         private void Loop()
         {
-            using NativePool<int> held = new();
+            using NativePool<TElement> held = new();
             while (true)
             {
                 _start.SignalAndWait();
@@ -531,7 +533,7 @@ internal static class PoolRedesignBenchmark
             }
         }
 
-        public void Run(int arm, int layout, int len, bool filled, int ops, NativePool<int> callerHeld)
+        public void Run(int arm, int layout, int len, bool filled, int ops, NativePool<TElement> callerHeld)
         {
             _arm = arm;
             _layout = layout;
@@ -574,11 +576,31 @@ internal static class PoolRedesignBenchmark
             CultureInfo.InvariantCulture,
             $"# Shared-Pool & Held-Pool 8-Layout Rotated Gate Matrix UTC={DateTimeOffset.UtcNow:O} Samples={samples} Layouts={LayoutCount} Processors={Environment.ProcessorCount} Load=\"{ReadLoadAvg()}\""));
 
+        (int Total, int Shared, int Held) ofInt = RunGateElement<int>("int", samples, filterThreads, filterLen, filterMode);
+        (int Total, int Shared, int Held) ofQuad = RunGateElement<GateQuad>(nameof(GateQuad), samples, filterThreads, filterLen, filterMode);
+        int totalCells = ofInt.Total + ofQuad.Total;
+        int passedSharedCells = ofInt.Shared + ofQuad.Shared;
+        int passedHeldCells = ofInt.Held + ofQuad.Held;
+
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"GATE_SUMMARY|SharedPassed={passedSharedCells}/{totalCells}|HeldPassed={passedHeldCells}/{totalCells}|EndLoad=\"{ReadLoadAvg()}\"|Sink={s_gateSink}"));
+        return passedSharedCells == totalCells && passedHeldCells == totalCells ? 0 : 2;
+    }
+
+    private static (int Total, int Shared, int Held) RunGateElement<TElement>(
+        string element,
+        int samples,
+        int? filterThreads,
+        int? filterLen,
+        string? filterMode)
+        where TElement : unmanaged
+    {
         int[] sizes = [16, 64, 1024, 16384];
         int[] threadCounts = [1, 2, 4];
         bool[] modes = [false, true];
 
-        using NativePool<int> singleHeld = new();
+        using NativePool<TElement> singleHeld = new();
 
         // CoreCLR 3-tier Dynamic-PGO warmup across all arms x 8 layouts (both chunk and standalone) before Cell 1:
         WarmAllGateLayouts(singleHeld, ops64: 128, passes: 1);
@@ -610,7 +632,7 @@ internal static class PoolRedesignBenchmark
                     continue;
                 }
 
-                using GateWorkerPool? workerPool = threads > 1 ? new GateWorkerPool(threads) : null;
+                using GateWorkerPool<TElement>? workerPool = threads > 1 ? new GateWorkerPool<TElement>(threads) : null;
                 foreach (int len in sizes)
                 {
                     if (filterLen is not null && filterLen.Value != len)
@@ -619,7 +641,7 @@ internal static class PoolRedesignBenchmark
                     }
 
                     totalCells++;
-                    (bool sharedOk, bool heldOk) = RunGateCell(len, filled, threads, samples, singleHeld, workerPool);
+                    (bool sharedOk, bool heldOk) = RunGateCell(element, len, filled, threads, samples, singleHeld, workerPool);
                     if (sharedOk)
                     {
                         passedSharedCells++;
@@ -633,16 +655,14 @@ internal static class PoolRedesignBenchmark
             }
         }
 
-        Console.WriteLine(string.Create(
-            CultureInfo.InvariantCulture,
-            $"GATE_SUMMARY|SharedPassed={passedSharedCells}/{totalCells}|HeldPassed={passedHeldCells}/{totalCells}|EndLoad=\"{ReadLoadAvg()}\"|Sink={s_gateSink}"));
-        return passedSharedCells == totalCells && passedHeldCells == totalCells ? 0 : 2;
+        return (totalCells, passedSharedCells, passedHeldCells);
     }
 
-    private static void WarmAllGateLayouts(
-        NativePool<int> singleHeld,
+    private static void WarmAllGateLayouts<TElement>(
+        NativePool<TElement> singleHeld,
         int ops64,
         int passes)
+        where TElement : unmanaged
     {
         for (int pass = 0; pass < passes; pass++)
         {
@@ -658,13 +678,15 @@ internal static class PoolRedesignBenchmark
         }
     }
 
-    private static (bool SharedOk, bool HeldOk) RunGateCell(
+    private static (bool SharedOk, bool HeldOk) RunGateCell<TElement>(
+        string element,
         int len,
         bool filled,
         int threads,
         int samples,
-        NativePool<int> singleHeld,
-        GateWorkerPool? workerPool)
+        NativePool<TElement> singleHeld,
+        GateWorkerPool<TElement>? workerPool)
+        where TElement : unmanaged
     {
         int opsPerLayout = Math.Max(2_000, OpsForGateCell(len, filled) / LayoutCount);
         int warmOps = Math.Max(512, opsPerLayout / 4);
@@ -731,14 +753,16 @@ internal static class PoolRedesignBenchmark
         string loadEnd = ReadLoadAvg();
         string mode = filled ? "filled" : "uninit";
 
-        bool rsOk = EvaluateAndPrintArm(mode, threads, len, "RentShared", 0, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd);
-        bool srOk = EvaluateAndPrintArm(mode, threads, len, "Shared.Rent", 1, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd);
-        bool hpOk = EvaluateAndPrintArm(mode, threads, len, "HeldPool", 2, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd);
+        bool rsOk = EvaluateAndPrintArm(mode, element, Unsafe.SizeOf<TElement>(), threads, len, "RentShared", 0, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd);
+        bool srOk = EvaluateAndPrintArm(mode, element, Unsafe.SizeOf<TElement>(), threads, len, "Shared.Rent", 1, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd);
+        bool hpOk = EvaluateAndPrintArm(mode, element, Unsafe.SizeOf<TElement>(), threads, len, "HeldPool", 2, wallMeans, cpuMeans, samples, warmPrev, warmLast, namManagedBytes, loadStart, loadEnd);
         return (rsOk && srOk, hpOk);
     }
 
     private static bool EvaluateAndPrintArm(
         string mode,
+        string element,
+        int elementBytes,
         int threads,
         int len,
         string armName,
@@ -789,7 +813,7 @@ internal static class PoolRedesignBenchmark
         bool pass = wallPass && cpuPass;
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"POOL_GATE|Mode={mode}|T={threads}|Len={len}|Bytes={len * sizeof(int)}|Arm={armName}|Pass={pass}(W={wallPass},C={cpuPass})"
+            $"POOL_GATE|Mode={mode}|Element={element}|T={threads}|Len={len}|Bytes={len * elementBytes}|Arm={armName}|Pass={pass}(W={wallPass},C={cpuPass})"
             + $"|WallRatio={Median(wallRatio):F4}|NamWall={Median(namWall):F3}(min={namWall.Min():F3},iqr={wallNamIqr:F3})|ApWall={Median(apWall):F3}(min={apWall.Min():F3})"
             + $"|WallMedMar={wallMedMargin:F3}(min={wallMinMargin:F3},marIqr={wallMarIqr:F3})"
             + $"|CpuRatio={Median(cpuRatio):F4}|NamCpu={Median(namCpu):F3}(min={namCpu.Min():F3},iqr={cpuNamIqr:F3})|ApCpu={Median(apCpu):F3}(min={apCpu.Min():F3})"
@@ -798,15 +822,16 @@ internal static class PoolRedesignBenchmark
         return pass;
     }
 
-    private static (double WallNs, double CpuNs, long AllocBytes) MeasureGateOnce(
+    private static (double WallNs, double CpuNs, long AllocBytes) MeasureGateOnce<TElement>(
         int arm,
         int layout,
         int len,
         bool filled,
         int opsPerThread,
         int threads,
-        NativePool<int> singleHeld,
-        GateWorkerPool? workerPool)
+        NativePool<TElement> singleHeld,
+        GateWorkerPool<TElement>? workerPool)
+        where TElement : unmanaged
     {
         TimeSpan cpu0 = Environment.CpuUsage.TotalTime;
         long gc0 = GC.GetTotalAllocatedBytes(precise: true);
@@ -820,15 +845,16 @@ internal static class PoolRedesignBenchmark
         return (wallNs, cpuNs, allocB);
     }
 
-    private static long DispatchGate(
+    private static long DispatchGate<TElement>(
         int arm,
         int layout,
         int len,
         bool filled,
         int opsPerThread,
         int threads,
-        NativePool<int> singleHeld,
-        GateWorkerPool? workerPool)
+        NativePool<TElement> singleHeld,
+        GateWorkerPool<TElement>? workerPool)
+        where TElement : unmanaged
     {
         if (workerPool is null)
         {
@@ -841,22 +867,24 @@ internal static class PoolRedesignBenchmark
         return (long)opsPerThread * threads;
     }
 
-    private static long DispatchGateWorker(int arm, int layout, int len, bool filled, int ops, NativePool<int> held) =>
+    private static long DispatchGateWorker<TElement>(int arm, int layout, int len, bool filled, int ops, NativePool<TElement> held)
+        where TElement : unmanaged =>
         layout switch
         {
-            0 => RunGateBody<L0>(arm, len, filled, ops, held),
-            1 => RunGateBody<L1>(arm, len, filled, ops, held),
-            2 => RunGateBody<L2>(arm, len, filled, ops, held),
-            3 => RunGateBody<L3>(arm, len, filled, ops, held),
-            4 => RunGateBody<L4>(arm, len, filled, ops, held),
-            5 => RunGateBody<L5>(arm, len, filled, ops, held),
-            6 => RunGateBody<L6>(arm, len, filled, ops, held),
-            _ => RunGateBody<L7>(arm, len, filled, ops, held),
+            0 => RunGateBody<L0, TElement>(arm, len, filled, ops, held),
+            1 => RunGateBody<L1, TElement>(arm, len, filled, ops, held),
+            2 => RunGateBody<L2, TElement>(arm, len, filled, ops, held),
+            3 => RunGateBody<L3, TElement>(arm, len, filled, ops, held),
+            4 => RunGateBody<L4, TElement>(arm, len, filled, ops, held),
+            5 => RunGateBody<L5, TElement>(arm, len, filled, ops, held),
+            6 => RunGateBody<L6, TElement>(arm, len, filled, ops, held),
+            _ => RunGateBody<L7, TElement>(arm, len, filled, ops, held),
         };
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static long RunGateBody<TPad>(int arm, int len, bool filled, int ops, NativePool<int> held)
+    private static long RunGateBody<TPad, TElement>(int arm, int len, bool filled, int ops, NativePool<TElement> held)
         where TPad : struct, ILayoutPad
+        where TElement : unmanaged
     {
         long sum = TPad.Pad(s_padSeed);
         if (!filled)
@@ -866,7 +894,7 @@ internal static class PoolRedesignBenchmark
                 case 0:
                     for (int i = 0; i < ops; i++)
                     {
-                        Pooled<int> lease = NativePool<int>.RentSharedUninitialized(len);
+                        Pooled<TElement> lease = NativePool<TElement>.RentSharedUninitialized(len);
                         sum += lease.Length;
                         lease.Dispose();
                     }
@@ -875,7 +903,7 @@ internal static class PoolRedesignBenchmark
                 case 1:
                     for (int i = 0; i < ops; i++)
                     {
-                        Pooled<int> lease = NativePool<int>.Shared.RentUninitialized(len);
+                        Pooled<TElement> lease = NativePool<TElement>.Shared.RentUninitialized(len);
                         sum += lease.Length;
                         lease.Dispose();
                     }
@@ -884,7 +912,7 @@ internal static class PoolRedesignBenchmark
                 case 2:
                     for (int i = 0; i < ops; i++)
                     {
-                        Pooled<int> lease = held.RentUninitialized(len);
+                        Pooled<TElement> lease = held.RentUninitialized(len);
                         sum += lease.Length;
                         lease.Dispose();
                     }
@@ -893,9 +921,9 @@ internal static class PoolRedesignBenchmark
                 default:
                     for (int i = 0; i < ops; i++)
                     {
-                        int[] arr = ArrayPool<int>.Shared.Rent(len);
+                        TElement[] arr = ArrayPool<TElement>.Shared.Rent(len);
                         sum += arr.Length;
-                        ArrayPool<int>.Shared.Return(arr);
+                        ArrayPool<TElement>.Shared.Return(arr);
                     }
 
                     break;
@@ -908,8 +936,8 @@ internal static class PoolRedesignBenchmark
                 case 0:
                     for (int i = 0; i < ops; i++)
                     {
-                        Pooled<int> lease = NativePool<int>.RentShared(len, 1);
-                        sum += lease.AsSpan()[0];
+                        Pooled<TElement> lease = NativePool<TElement>.RentShared(len, GateValue<TElement>());
+                        sum += FirstInt(ref lease.AsSpan()[0]);
                         lease.Dispose();
                     }
 
@@ -917,8 +945,8 @@ internal static class PoolRedesignBenchmark
                 case 1:
                     for (int i = 0; i < ops; i++)
                     {
-                        Pooled<int> lease = NativePool<int>.Shared.Rent(len, 1);
-                        sum += lease.AsSpan()[0];
+                        Pooled<TElement> lease = NativePool<TElement>.Shared.Rent(len, GateValue<TElement>());
+                        sum += FirstInt(ref lease.AsSpan()[0]);
                         lease.Dispose();
                     }
 
@@ -926,8 +954,8 @@ internal static class PoolRedesignBenchmark
                 case 2:
                     for (int i = 0; i < ops; i++)
                     {
-                        Pooled<int> lease = held.Rent(len, 1);
-                        sum += lease.AsSpan()[0];
+                        Pooled<TElement> lease = held.Rent(len, GateValue<TElement>());
+                        sum += FirstInt(ref lease.AsSpan()[0]);
                         lease.Dispose();
                     }
 
@@ -935,11 +963,11 @@ internal static class PoolRedesignBenchmark
                 default:
                     for (int i = 0; i < ops; i++)
                     {
-                        int[] arr = ArrayPool<int>.Shared.Rent(len);
-                        Span<int> s = arr.AsSpan(0, len);
-                        s.Fill(1);
-                        sum += s[0];
-                        ArrayPool<int>.Shared.Return(arr);
+                        TElement[] arr = ArrayPool<TElement>.Shared.Rent(len);
+                        Span<TElement> s = arr.AsSpan(0, len);
+                        s.Fill(GateValue<TElement>());
+                        sum += FirstInt(ref s[0]);
+                        ArrayPool<TElement>.Shared.Return(arr);
                     }
 
                     break;
@@ -948,4 +976,21 @@ internal static class PoolRedesignBenchmark
 
         return sum;
     }
+
+    // The value a filled cell writes: ones, in an element of either type.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static TElement GateValue<TElement>()
+        where TElement : unmanaged =>
+        typeof(TElement) == typeof(int)
+            ? Unsafe.BitCast<int, TElement>(1)
+            : Unsafe.BitCast<GateQuad, TElement>(new GateQuad(1, 1, 1, 1));
+
+    // An element's first int, which each filled operation reads back.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FirstInt<TElement>(ref TElement element)
+        where TElement : unmanaged =>
+        Unsafe.As<TElement, int>(ref element);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct GateQuad(int A, int B, int C, int D);
 }
