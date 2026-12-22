@@ -205,6 +205,26 @@ public sealed class NativeUtf8TableTests
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 
+    [Fact]
+    public void RefusedPagesDoNotGrowTheNextPageRequest()
+    {
+        NativeMemoryBudget budget = new(64 * 1024);
+        using NativeUtf8Table table = new(budget);
+        _ = table.Add(new byte[16_000]); // Most of the first 16 KiB page.
+
+        byte[] tooLarge = new byte[128 * 1024];
+        for (int i = 0; i < 8; i++)
+        {
+            Assert.Throws<NativeMemoryBudgetExceededException>(() => table.Add(tooLarge));
+        }
+
+        // Needs a second page; the 32 KiB one that was due still fits the budget.
+        byte[] next = new byte[1_000];
+        next[0] = 1;
+        _ = table.Add(next);
+        Assert.Equal(2, table.Count);
+    }
+
     [Theory]
     [InlineData(101)]
     [InlineData(202)]

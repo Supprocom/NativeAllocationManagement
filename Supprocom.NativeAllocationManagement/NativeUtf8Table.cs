@@ -708,13 +708,14 @@ public sealed unsafe class NativeUtf8Table : IDisposable, INativeFinalizationTar
                 : minAlloc;
         }
 
+        TrackedBlock block = AllocateTrackedBlock(allocBytes, zeroed: false, nameof(Add));
+        // Grow only after an acquired page, so refused requests do not raise what the next one asks for.
         if (_nextPageBytes < MaxStandardPageAllocationBytes)
         {
             nuint doubled = _nextPageBytes * 2;
             _nextPageBytes = doubled > MaxStandardPageAllocationBytes ? MaxStandardPageAllocationBytes : doubled;
         }
 
-        TrackedBlock block = AllocateTrackedBlock(allocBytes, zeroed: false, nameof(Add));
         PageHeader* page = (PageHeader*)block.Pointer;
         page->Next = null;
         page->AllocationBytes = block.Bytes;
