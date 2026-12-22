@@ -1141,12 +1141,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             if (!TryGetBranchCondition(branch, out IOperation? condition, out bool sent)
                 || condition is not IInvocationOperation invocation
                 || !IsChannelTryWriteInvocation(invocation)
-                || invocation.Arguments.Length == 0)
+                || invocation.Arguments.FirstOrDefault() is not { } written)
             {
                 return;
             }
 
-            ISymbol? symbol = GetSymbol(ResolveFlowCapturedOperation(invocation.Arguments[0].Value));
+            ISymbol? symbol = GetSymbol(ResolveFlowCapturedOperation(written.Value));
             if (symbol is not null
                 && state.Transfers.TryGetValue(symbol, out TransferState? binding)
                 && binding.LastTryWriteSpan == invocation.Syntax.Span)
@@ -2645,9 +2645,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     }
                 }
             }
-            else if (IsChannelTryWriteInvocation(invocation) && invocation.Arguments.Length > 0)
+            else if (IsChannelTryWriteInvocation(invocation) && invocation.Arguments.FirstOrDefault() is { } written)
             {
-                ISymbol? symbol = GetSymbol(ResolveFlowCapturedOperation(invocation.Arguments[0].Value));
+                ISymbol? symbol = GetSymbol(ResolveFlowCapturedOperation(written.Value));
                 if (symbol is not null
                     && _transfers.TryGetValue(symbol, out TransferState? binding)
                     && binding.LastTryWriteSpan == invocation.Syntax.Span)
@@ -3800,7 +3800,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (value is null || IsNullValue(value)
                 || value is IDefaultValueOperation && IsNativeTransfer(value.Type)
-                || value is IObjectCreationOperation creation && IsNativeTransfer(creation.Type) && creation.Arguments.Length == 0)
+                || value is IObjectCreationOperation creation && IsNativeTransfer(creation.Type) && creation.Arguments.IsEmpty)
             {
                 ReportActiveTransferOverwrite(target);
                 TransferState unowned = TransferState.Create(
@@ -4635,8 +4635,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && NativeSymbols.Is(invocation.Type, _symbols.Pooled)
                 || NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.PreparedPooled)
                 && NativeSymbols.Is(invocation.Type, _symbols.PreparedPooled))
-            && invocation.Arguments.Length == 1
-            && invocation.Arguments[0].Parameter?.RefKind == RefKind.Ref;
+            && invocation.Arguments.FirstOrDefault()?.Parameter?.RefKind == RefKind.Ref;
 
         private void ProcessPooledMove(IInvocationOperation operation)
         {
@@ -4837,11 +4836,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
             bool pool = (NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Pool)
                 || NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.PreparedPool))
-                && string.Equals(invocation.TargetMethod.Name, "TryRent", StringComparison.Ordinal)
-                && invocation.Arguments.Length == 4;
+                && string.Equals(invocation.TargetMethod.Name, "TryRent", StringComparison.Ordinal);
             bool arena = NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Arena)
-                && invocation.TargetMethod.Name is "TryScratch" or "TryScratchScoped"
-                && invocation.Arguments.Length == 3;
+                && invocation.TargetMethod.Name is "TryScratch" or "TryScratchScoped";
             return IsPreparedTryGroupAcquisition(invocation) || (pool || arena)
                 && invocation.Arguments.Any(argument => argument.Parameter is { Ordinal: 2, RefKind: RefKind.Out }
                     && (pool ? IsNativePooled(argument.Parameter.Type)
@@ -4852,7 +4849,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             string.Equals(invocation.TargetMethod.Name, "TryInitializeScoped", StringComparison.Ordinal)
             && invocation.TargetMethod.ReturnType.SpecialType == SpecialType.System_Boolean
             && IsLeaseOperation(invocation)
-            && invocation.TargetMethod.Parameters.Length is 11 or 19
             && NativeSymbols.Is(invocation.TargetMethod.Parameters[0].Type, _symbols.ArenaLease)
             && NativeSymbols.Is(invocation.TargetMethod.Parameters[1].Type, _symbols.Arena);
 
@@ -6202,9 +6198,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && invocation.TargetMethod.DeclaringSyntaxReferences.Length != 0)
             {
                 IMethodSymbol target = ResolveMostDerivedMethod(invocation.TargetMethod, field);
-                bool? knownBoolean = invocation.Arguments.Length == 1
-                    && invocation.Arguments[0].Value.ConstantValue.HasValue
-                    && invocation.Arguments[0].Value.ConstantValue.Value is bool value
+                bool? knownBoolean = invocation.Arguments.Sole()?.Value.ConstantValue is { HasValue: true, Value: bool value }
                     ? value
                     : null;
                 return MethodDisposesField(target, field, visiting, knownBoolean);
@@ -6435,8 +6429,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
 
                 if (string.Equals(attrName, "System.CodeDom.Compiler.GeneratedCodeAttribute", StringComparison.Ordinal)
-                    && attr.ConstructorArguments.Length >= 1
-                    && string.Equals(attr.ConstructorArguments[0].Value as string, "Supprocom.NativeAllocationManagement.Generators", StringComparison.Ordinal))
+                    && attr.ConstructorArguments.FirstOrDefault() is { Kind: TypedConstantKind.Primitive, Value: string tool }
+                    && string.Equals(tool, "Supprocom.NativeAllocationManagement.Generators", StringComparison.Ordinal))
                 {
                     return true;
                 }
@@ -6636,9 +6630,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
                 else if (effect is null
                     && operation.TargetMethod.ReturnsVoid
-                    && operation.Arguments.Count(argument => IsParameterReference(argument.Value, _parameter)) == 1)
+                    && operation.Arguments.Where(passed => IsParameterReference(passed.Value, _parameter)).ToImmutableArray().Sole() is { } argument)
                 {
-                    IArgumentOperation argument = operation.Arguments.First(argument => IsParameterReference(argument.Value, _parameter));
                     string? nestedEffect = _resolveNestedLifecycleEffect(operation.TargetMethod, argument.Parameter);
                     if (nestedEffect is not null
                         && !ContainsParameterReference(operation.Instance, _parameter)
@@ -6686,7 +6679,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 if (operation.Parent is IInvocationOperation invocation
                     && invocation.TargetMethod.ReturnsVoid
                     && IsParameterReference(operation.Value, _parameter)
-                    && invocation.Arguments.Count(argument => IsParameterReference(argument.Value, _parameter)) == 1
+                    && invocation.Arguments.Where(argument => IsParameterReference(argument.Value, _parameter)).ToImmutableArray().Sole() is not null
                     && _resolveNestedLifecycleEffect(invocation.TargetMethod, operation.Parameter) is not null)
                 {
                     base.VisitArgument(operation);
@@ -6760,8 +6753,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if ((NativeSymbols.Is(operation.Type, _symbols.Pool)
                     || NativeSymbols.Is(operation.Type, _symbols.PreparedPool))
-                && operation.Constructor?.Parameters.Length == 2
-                && NativeSymbols.Is(operation.Constructor.Parameters[0].Type, _symbols.PoolPreparation))
+                && NativeSymbols.Is(operation.Constructor?.Parameters.FirstOrDefault()?.Type, _symbols.PoolPreparation))
             {
                 return true;
             }
@@ -6967,7 +6959,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private static bool IsNullableValueExtraction(IInvocationOperation operation) =>
             IsNullableMember(operation.TargetMethod, "GetValueOrDefault")
-            && operation.Arguments.Length == 0;
+            && operation.Arguments.IsEmpty;
 
         private static ITypeSymbol? GetSymbolType(ISymbol symbol) =>
             symbol switch

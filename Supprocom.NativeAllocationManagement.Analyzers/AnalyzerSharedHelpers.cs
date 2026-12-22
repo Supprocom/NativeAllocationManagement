@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
@@ -7,6 +8,13 @@ namespace Supprocom.NativeAllocationManagement.Analyzers;
 
 internal static class AnalyzerSharedHelpers
 {
+    // The item of a list that holds exactly one; null for an empty or a longer list.
+    internal static T? Sole<T>(this ImmutableArray<T> items)
+        where T : class =>
+        // UGG override: UGG7001
+        // Why: a sole item is by definition a list of length one, so there is nothing here to tune.
+        items.Length == 1 ? items[0] : null;
+
     internal static IOperation UnwrapCallbackValue(IOperation value)
     {
         IOperation current = value;
