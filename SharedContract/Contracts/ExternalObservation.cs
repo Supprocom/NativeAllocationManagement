@@ -40,7 +40,9 @@ public static class ExternalObservation
         while (mounts.ReadLine() is { } line)
         {
             string[] halves = line.Split(" - ", 2, StringSplitOptions.None);
-            if (halves.Length != 2) continue;
+            // Without its separator a line cannot say which mount it describes. It may be the
+            // most specific one, so choosing among the others could observe the wrong cgroup.
+            if (halves.Length != 2) return null;
             string[] fields = halves[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
             string[] filesystem = halves[1].Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (fields.Length < 6 || filesystem.Length != 3 || (controller is null
