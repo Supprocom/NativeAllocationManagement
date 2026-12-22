@@ -1,7 +1,7 @@
 namespace Supprocom.NativeAllocationManagement;
 
 // An owner whose native storage the guard returns if the owner is dropped
-// without disposal.
+// without disposal, or dropped while a disposed owner still has storage.
 internal interface INativeFinalizationTarget
 {
     void FinalizeNativeStorage();

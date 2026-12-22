@@ -341,6 +341,13 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
     private int _largeIdleCount;
     private long _nextOrdinal;
 
+    // Single-writer, single-reader ring of a disposed channel, under _depotGate:
+    // items from _disposeDrainStart on belong to the drain, which has taken
+    // those below _disposeDrainNext. Only Dispose sets them.
+    private long _disposeDrainStart = long.MaxValue;
+    private long _disposeDrainNext;
+    internal Action? DrainCopiedForTest;
+
     private int _syncReaderWaiters;
     private int _syncWriterWaiters;
     private SignalWaiter? _asyncReaderHead;
@@ -690,11 +697,11 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             nint ptr = slot->Pointer;
             int len = slot->Length;
             int cookie = slot->Cookie;
-            Volatile.Write(ref c->ReadTail, t + 1);
-            Thread.MemoryBarrier();
-            if (Volatile.Read(ref c->WriterWaiting) != 0)
+            AdvanceSingleReader(c, t);
+            if (Volatile.Read(ref c->WriterWaiting) != 0 && !KeepsReadItem(t))
             {
-                WakeWriters();
+                lease = default;
+                ThrowDisposed(nameof(TryRead));
             }
 
             lease = new NativeChannelLease<T>(this, ptr, len, cookie);
@@ -703,6 +710,38 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
 
         return TryReadMpmc(out lease);
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AdvanceSingleReader(ControlBlock* c, long t)
+    {
+        Volatile.Write(ref c->ReadTail, t + 1);
+        Thread.MemoryBarrier();
+    }
+
+    // A writer waits, or the channel is disposed and its drain may have taken
+    // the item just read; false if it did.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool KeepsReadItem(long index)
+    {
+        WakeWriters();
+        if (Volatile.Read(ref _ctrl->Disposed) == 0)
+        {
+            return true;
+        }
+
+        // With the start not yet set, ReadTail is already past the item and
+        // Dispose will start after it.
+        lock (_depotGate)
+        {
+            return index < _disposeDrainStart;
+        }
+    }
+
+    // The two halves of a single reader's commit, for tests to interleave.
+    internal void AdvanceReaderForTest() => AdvanceSingleReader(_ctrl, Volatile.Read(ref _ctrl->ReadTail));
+
+    internal bool KeepsReadItemForTest(long index) =>
+        Volatile.Read(ref _ctrl->WriterWaiting) == 0 || KeepsReadItem(index);
 
     /// <summary>Waits synchronously until an item is available to read or the channel completes empty.</summary>
     /// <param name="cancellationToken">A token that cancels the wait.</param>
@@ -757,6 +796,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         nuint released = 0;
         lock (_depotGate)
         {
+            EnsureNotDisposed(nameof(TrimRetainedMemoryByBytes));
             DrainReturnsUnderLock();
             FlushLocalStacksToDepotUnderLock();
 
@@ -798,7 +838,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         return released;
     }
 
-    /// <summary>Disposes this channel, waking any blocked operations and releasing all retained native memory.</summary>
+    /// <summary>[wording: Closes this channel and wakes blocked operations. Leases held elsewhere stay valid, and their memory is released when they are disposed.]</summary>
     public void Dispose()
     {
         if (Interlocked.CompareExchange(ref _ctrl->Disposed, 1, 0) != 0)
@@ -809,19 +849,33 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         Thread.MemoryBarrier();
         WakeAllWaiters();
 
-        bool allowKeep = _returnPolicy == NativeMemoryReturn.Reuse;
-        ReleaseAllNativeStorage(allowKeep, fromFinalizer: false);
+        // Both waiting flags now stay set, and every write and read does a full
+        // fence between moving its cursor and reading its flag. So either the
+        // code below sees the operation's cursor, or the operation sees the
+        // flag and takes its slow path.
+        Thread.MemoryBarrier();
+        lock (_depotGate)
+        {
+            FlushLocalStacksToDepotUnderLock();
+            DrainReturnsUnderLock();
+            if (_spsc)
+            {
+                StartSingleDrainUnderLock();
+            }
+
+            DrainQueueUnderLock();
+            ReleaseIdleStorageUnderLock();
+        }
+
         GC.KeepAlive(_metaArena);
     }
 
+    // Runs for a channel nothing refers to, disposed or not: whatever is still
+    // allocated was dropped with it.
     void INativeFinalizationTarget.FinalizeNativeStorage()
     {
-        if (Interlocked.CompareExchange(ref _ctrl->Disposed, 1, 0) != 0)
-        {
-            return;
-        }
-
-        ReleaseAllNativeStorage(allowKeep: false, fromFinalizer: true);
+        Volatile.Write(ref _ctrl->Disposed, 1);
+        ReleaseAllNativeStorage();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -856,17 +910,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                 }
             }
 
-            ForwardSlot* slot = _ring + ((int)h & _ringMask);
-            slot->Pointer = ptr;
-            slot->Length = len;
-            slot->Cookie = cookie;
-            Volatile.Write(ref c->WriteHead, h + 1);
-            Thread.MemoryBarrier();
-            if (Volatile.Read(ref c->ReaderWaiting) != 0)
-            {
-                WakeReaders();
-            }
-
+            PublishSingle(c, h, ptr, len, cookie);
             closed = false;
             disposed = false;
             return true;
@@ -904,16 +948,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             {
                 if (Interlocked.CompareExchange(ref c->WriteHead, pos + 1, pos) == pos)
                 {
-                    slot->Pointer = ptr;
-                    slot->Length = len;
-                    slot->Cookie = cookie;
-                    Volatile.Write(ref slot->Sequence, (pos << 1) | 1);
-                    Thread.MemoryBarrier();
-                    if (Volatile.Read(ref c->ReaderWaiting) != 0)
-                    {
-                        WakeReaders();
-                    }
-
+                    PublishClaimed(c, slot, pos, ptr, len, cookie);
                     closed = false;
                     disposed = false;
                     return true;
@@ -934,10 +969,163 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PublishSingle(ControlBlock* c, long h, nint ptr, int len, int cookie)
+    {
+        ForwardSlot* slot = _ring + ((int)h & _ringMask);
+        slot->Pointer = ptr;
+        slot->Length = len;
+        slot->Cookie = cookie;
+        Volatile.Write(ref c->WriteHead, h + 1);
+        Thread.MemoryBarrier();
+        if (Volatile.Read(ref c->ReaderWaiting) != 0)
+        {
+            AfterPublishWhileWaiting();
+        }
+    }
+
+    // Publishes into a single-writer, single-reader ring as a writer does once
+    // it has passed its checks.
+    internal void PublishSingleForTest(NativeChannelLease<T> lease) =>
+        PublishSingle(_ctrl, _ctrl->WriteHead, lease._pointer, lease.Length, lease._cookie);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PublishClaimed(ControlBlock* c, ForwardSlot* slot, long pos, nint ptr, int len, int cookie)
+    {
+        slot->Pointer = ptr;
+        slot->Length = len;
+        slot->Cookie = cookie;
+        Volatile.Write(ref slot->Sequence, (pos << 1) | 1);
+        Thread.MemoryBarrier();
+        if (Volatile.Read(ref c->ReaderWaiting) != 0)
+        {
+            AfterPublishWhileWaiting();
+        }
+    }
+
+    // Claims the next slot of a multi-writer ring as a writer does and returns
+    // the publication that the writer runs next.
+    internal Action ClaimWriteForTest(NativeChannelLease<T> lease)
+    {
+        long pos = Interlocked.Increment(ref _ctrl->WriteHead) - 1;
+        nint ptr = lease._pointer;
+        int len = lease.Length;
+        int cookie = lease._cookie;
+        return () => PublishClaimed(_ctrl, _ring + (int)((ulong)pos % (uint)_ringSlotCount), pos, ptr, len, cookie);
+    }
+
+    // A reader waits, or the channel is disposed and the item just published
+    // may have no reader left.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AfterPublishWhileWaiting()
+    {
+        WakeReaders();
+        if (Volatile.Read(ref _ctrl->Disposed) != 0)
+        {
+            lock (_depotGate)
+            {
+                // Before Dispose has set the start of a single ring's drain
+                // there is nothing to do: that drain runs later under this gate
+                // and sees this write.
+                if (!_spsc || _disposeDrainStart != long.MaxValue)
+                {
+                    DrainQueueUnderLock();
+                    ReleaseIdleStorageUnderLock();
+                }
+            }
+        }
+    }
+
+    // Decides where the drain of a single ring starts, without moving ReadTail.
+    // Disposed is set and fenced, so ReadTail ends at its value s or at s + 1,
+    // and a write reaches at most s + capacity: slot s alone can be refilled,
+    // and only once ReadTail is s + 1. So if ReadTail is still s after the slot
+    // was copied, the copy is item s.
+    private void StartSingleDrainUnderLock()
+    {
+        ControlBlock* c = _ctrl;
+        long tail = Volatile.Read(ref c->ReadTail);
+        if (tail == Volatile.Read(ref c->WriteHead))
+        {
+            _disposeDrainStart = tail;
+            _disposeDrainNext = tail;
+            return;
+        }
+
+        ForwardSlot* slot = _ring + ((int)tail & _ringMask);
+        nint ptr = slot->Pointer;
+        int cookie = slot->Cookie;
+        DrainCopiedForTest?.Invoke();
+        Thread.MemoryBarrier();
+        if (Volatile.Read(ref c->ReadTail) == tail)
+        {
+            if (cookie >= 0)
+            {
+                AcceptReturnedSlotUnderLock(ptr, cookie);
+            }
+
+            _disposeDrainStart = tail;
+        }
+        else
+        {
+            _disposeDrainStart = tail + 1;
+        }
+
+        _disposeDrainNext = tail + 1;
+    }
+
+    // Returns the items queued in a disposed channel. A multi ring's are taken
+    // as a reader does but waking nobody: a thread that holds _waitGate may be
+    // waiting for _depotGate, and Dispose has already woken every waiter.
+    private void DrainQueueUnderLock()
+    {
+        if (_spsc)
+        {
+            long head = Volatile.Read(ref _ctrl->WriteHead);
+            for (; _disposeDrainNext < head; _disposeDrainNext++)
+            {
+                ForwardSlot* slot = _ring + ((int)_disposeDrainNext & _ringMask);
+                if (slot->Cookie >= 0)
+                {
+                    AcceptReturnedSlotUnderLock(slot->Pointer, slot->Cookie);
+                }
+            }
+
+            return;
+        }
+
+        while (TryDequeueMpmc(_ctrl, out nint ptr, out _, out int cookie))
+        {
+            if (cookie >= 0)
+            {
+                AcceptReturnedSlotUnderLock(ptr, cookie);
+            }
+        }
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool TryReadMpmc(out NativeChannelLease<T> lease)
     {
         ControlBlock* c = _ctrl;
+        if (!TryDequeueMpmc(c, out nint ptr, out int len, out int cookie))
+        {
+            lease = default;
+            return false;
+        }
+
+        Thread.MemoryBarrier();
+        if (Volatile.Read(ref c->WriterWaiting) != 0)
+        {
+            WakeWriters();
+        }
+
+        lease = new NativeChannelLease<T>(this, ptr, len, cookie);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryDequeueMpmc(ControlBlock* c, out nint ptr, out int len, out int cookie)
+    {
         long pos = Volatile.Read(ref c->ReadTail);
         while (true)
         {
@@ -949,17 +1137,10 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             {
                 if (Interlocked.CompareExchange(ref c->ReadTail, pos + 1, pos) == pos)
                 {
-                    nint ptr = slot->Pointer;
-                    int len = slot->Length;
-                    int cookie = slot->Cookie;
+                    ptr = slot->Pointer;
+                    len = slot->Length;
+                    cookie = slot->Cookie;
                     Volatile.Write(ref slot->Sequence, (pos + _ringSlotCount) << 1);
-                    Thread.MemoryBarrier();
-                    if (Volatile.Read(ref c->WriterWaiting) != 0)
-                    {
-                        WakeWriters();
-                    }
-
-                    lease = new NativeChannelLease<T>(this, ptr, len, cookie);
                     return true;
                 }
 
@@ -967,7 +1148,9 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             }
             else if (diff < 0)
             {
-                lease = default;
+                ptr = 0;
+                len = 0;
+                cookie = 0;
                 return false;
             }
             else
@@ -1596,19 +1779,22 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
     }
 
     private void UpdateReaderWaitingFlagUnderLock() =>
-        Volatile.Write(ref _ctrl->ReaderWaiting, (_syncReaderWaiters > 0 || _asyncReaderHead is not null) ? 1 : 0);
+        Volatile.Write(ref _ctrl->ReaderWaiting, (_syncReaderWaiters > 0 || _asyncReaderHead is not null || Volatile.Read(ref _ctrl->Disposed) != 0) ? 1 : 0);
 
     private void UpdateWriterWaitingFlagUnderLock() =>
-        Volatile.Write(ref _ctrl->WriterWaiting, (_syncWriterWaiters > 0 || _asyncWriterHead is not null) ? 1 : 0);
+        Volatile.Write(ref _ctrl->WriterWaiting, (_syncWriterWaiters > 0 || _asyncWriterHead is not null || Volatile.Read(ref _ctrl->Disposed) != 0) ? 1 : 0);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ReturnBuffer(nint pointer, int cookie)
     {
         if (cookie < 0 || Volatile.Read(ref _ctrl->Disposed) != 0)
         {
+            ReturnAfterDispose(pointer, cookie);
             return;
         }
 
+        // A return that passes the check above and publishes after Dispose has
+        // drained the ring stays there until a later return or finalization.
         ControlBlock* c = _ctrl;
         long pos = Volatile.Read(ref c->ReturnHead);
         while (true)
@@ -1640,6 +1826,29 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         }
     }
 
+    // A zero-length lease owns nothing. Any other return to a disposed channel
+    // frees whatever it leaves idle.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReturnAfterDispose(nint pointer, int cookie)
+    {
+        if (cookie < 0)
+        {
+            return;
+        }
+
+        lock (_depotGate)
+        {
+            ReturnToDisposedUnderLock(pointer, cookie);
+        }
+    }
+
+    private void ReturnToDisposedUnderLock(nint pointer, int cookie)
+    {
+        DrainReturnsUnderLock();
+        AcceptReturnedSlotUnderLock(pointer, cookie);
+        ReleaseIdleStorageUnderLock();
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void PushOverflowReturn(nint pointer, int cookie)
     {
@@ -1647,6 +1856,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         {
             if (Volatile.Read(ref _ctrl->Disposed) != 0)
             {
+                ReturnToDisposedUnderLock(pointer, cookie);
                 return;
             }
 
@@ -2072,62 +2282,84 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         NativeMemoryAccounting.RecordFree(backingBytes, detached: false, metricsEpoch);
     }
 
-    private void ReleaseAllNativeStorage(bool allowKeep, bool fromFinalizer)
+    // Frees each slab and block of a disposed channel that no lease, local stack
+    // or queued item holds. The finalization guard stays armed while any is left.
+    private void ReleaseIdleStorageUnderLock()
+    {
+        bool allowKeep = _returnPolicy == NativeMemoryReturn.Reuse;
+        bool held = false;
+        foreach (ref SuperSlab slab in _superSlabs.AsSpan(0, _superSlabCount))
+        {
+            if (slab.Pointer == 0)
+            {
+                continue;
+            }
+
+            if (slab.DepotIdleSlots != slab.CarvedSlots)
+            {
+                held = true;
+                continue;
+            }
+
+            FreeBackingBlock((void*)slab.Pointer, slab.BackingBytes, slab.MetricsEpoch, slab.Ordinal, allowKeep);
+            slab = default;
+        }
+
+        foreach (ref LargeSlot slot in _largeSlots.AsSpan(0, _largeSlotCount))
+        {
+            if (slot.Pointer == 0)
+            {
+                continue;
+            }
+
+            if (!slot.Free)
+            {
+                held = true;
+                continue;
+            }
+
+            FreeBackingBlock((void*)slot.Pointer, slot.BackingBytes, slot.MetricsEpoch, slot.Ordinal, allowKeep);
+            slot = default;
+        }
+
+        _activeSuperSlab = -1;
+        _largeIdleCount = 0;
+
+        NativeFinalizationGuard? guard = _guard;
+        if (!held && guard is not null)
+        {
+            _guard = null;
+            guard.Release(NativeThreadState.Current);
+        }
+    }
+
+    // Finalization only: nothing can reach what is left.
+    private void ReleaseAllNativeStorage()
     {
         lock (_depotGate)
         {
-            for (int c = 0; c < SmallClassCount; c++)
-            {
-                LocalStack* stack = _localStacks + c;
-                SpinWait spin = default;
-                while (Interlocked.Exchange(ref stack->Gate, 1) != 0)
-                {
-                    spin.SpinOnce();
-                }
-
-                stack->Count = 0;
-                Volatile.Write(ref stack->Gate, 0);
-                _depotSmallStacks[c]?.Clear();
-            }
-
             foreach (ref SuperSlab slab in _superSlabs.AsSpan(0, _superSlabCount))
             {
                 if (slab.Pointer != 0)
                 {
-                    FreeBackingBlock((void*)slab.Pointer, slab.BackingBytes, slab.MetricsEpoch, slab.Ordinal, allowKeep);
+                    FreeBackingBlock((void*)slab.Pointer, slab.BackingBytes, slab.MetricsEpoch, slab.Ordinal, allowKeep: false);
                     slab = default;
                 }
             }
-
-            _superSlabCount = 0;
-            _activeSuperSlab = -1;
 
             foreach (ref LargeSlot slot in _largeSlots.AsSpan(0, _largeSlotCount))
             {
                 if (slot.Pointer != 0)
                 {
-                    FreeBackingBlock((void*)slot.Pointer, slot.BackingBytes, slot.MetricsEpoch, slot.Ordinal, allowKeep);
+                    FreeBackingBlock((void*)slot.Pointer, slot.BackingBytes, slot.MetricsEpoch, slot.Ordinal, allowKeep: false);
                     slot = default;
                 }
             }
 
-            _largeSlotCount = 0;
+            _activeSuperSlab = -1;
             _largeIdleCount = 0;
-            _overflowCount = 0;
-
-            NativeFinalizationGuard? guard = _guard;
+            _guard?.Disarm();
             _guard = null;
-            if (guard is not null)
-            {
-                if (fromFinalizer)
-                {
-                    guard.Disarm();
-                }
-                else
-                {
-                    guard.Release(NativeThreadState.Current);
-                }
-            }
         }
     }
 

@@ -483,6 +483,197 @@ public sealed class NativeChannelTests
         Assert.True(wait.IsCompletedSuccessfully);
     }
 
+    [Theory]
+    [InlineData(64, NativeMemoryReturn.Free)]
+    [InlineData(64, NativeMemoryReturn.Reuse)]
+    [InlineData(1048576, NativeMemoryReturn.Free)]
+    [InlineData(1048576, NativeMemoryReturn.Reuse)]
+    public void ALeaseStaysValidAcrossDisposalOnAnotherThread(int byteSize, NativeMemoryReturn returnPolicy)
+    {
+        NativeMemoryBudget budget = new(16 * 1024 * 1024);
+        using NativeChannel<byte> channel = new(budget, 2, singleWriter: true, singleReader: true, returnPolicy);
+        NativeChannelLease<byte> sent = channel.Rent(byteSize, 7);
+        Assert.True(channel.TryWrite(ref sent));
+        Assert.True(channel.TryRead(out NativeChannelLease<byte> held));
+
+        Thread closer = new(channel.Dispose);
+        closer.Start();
+        closer.Join();
+
+        Assert.True(budget.CaptureStatistics().CommittedBytes >= byteSize);
+        Assert.Equal(7, held.AsSpan()[byteSize - 1]);
+        held.AsSpan()[0] = 9;
+        Assert.Equal(9, held.AsSpan()[0]);
+        held.Dispose();
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+    }
+
+    // A held 64-byte lease shares the slab of the other small buffers: a buffer
+    // accepted twice would free the slab under it, one never accepted would
+    // keep bytes committed after it is disposed.
+    [Theory]
+    [InlineData(4, 0, 0)]
+    [InlineData(4, 0, 2)]
+    [InlineData(4, 0, 4)]
+    [InlineData(4, 3, 4)]
+    [InlineData(1, 0, 1)]
+    [InlineData(1, 2, 1)]
+    public void ItemsQueuedInASingleReaderRingAreReturnedByDisposal(int capacity, int readFirst, int queued)
+    {
+        NativeMemoryBudget budget = new(64 * 1024 * 1024);
+        using NativeChannel<byte> channel = new(budget, capacity, singleWriter: true, singleReader: true, NativeMemoryReturn.Free);
+        NativeChannelLease<byte> sentinel = channel.Rent(64, 1);
+        for (int i = 0; i < readFirst; i++)
+        {
+            NativeChannelLease<byte> sent = channel.Rent(64, 2);
+            Assert.True(channel.TryWrite(ref sent));
+            Assert.True(channel.TryRead(out NativeChannelLease<byte> read));
+            read.Dispose();
+        }
+
+        for (int i = 0; i < queued; i++)
+        {
+            NativeChannelLease<byte> sent = channel.Rent(i % 2 == 0 ? 64 : 1048576, 3);
+            Assert.True(channel.TryWrite(ref sent));
+        }
+
+        channel.Dispose();
+        Assert.True(budget.CaptureStatistics().CommittedBytes > 0);
+        sentinel.Dispose();
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+    }
+
+    [Fact]
+    public void AReaderThatFinishedBeforeDisposalKeepsItsItem()
+    {
+        NativeMemoryBudget budget = new(16 * 1024 * 1024);
+        using NativeChannel<byte> channel = new(budget, 2, singleWriter: true, singleReader: true, NativeMemoryReturn.Free);
+        NativeChannelLease<byte> sentinel = channel.Rent(64, 1);
+        NativeChannelLease<byte> first = channel.Rent(1048576, 2);
+        NativeChannelLease<byte> second = channel.Rent(64, 3);
+        Assert.True(channel.TryWrite(ref first));
+        Assert.True(channel.TryWrite(ref second));
+        Assert.True(channel.TryRead(out NativeChannelLease<byte> held));
+
+        channel.Dispose();
+        Assert.Equal(2, held.AsSpan()[1048575]);
+        held.Dispose();
+        Assert.True(budget.CaptureStatistics().CommittedBytes > 0);
+        sentinel.Dispose();
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+    }
+
+    [Fact]
+    public void AReaderOvertakenByDisposalGivesItsItemToTheDrain()
+    {
+        NativeMemoryBudget budget = new(16 * 1024 * 1024);
+        using NativeChannel<byte> channel = new(budget, 2, singleWriter: true, singleReader: true, NativeMemoryReturn.Free);
+        NativeChannelLease<byte> sentinel = channel.Rent(64, 1);
+        NativeChannelLease<byte> sent = channel.Rent(64, 2);
+        Assert.True(channel.TryWrite(ref sent));
+
+        channel.Dispose();
+        channel.AdvanceReaderForTest();
+        Assert.False(channel.KeepsReadItemForTest(0));
+        Assert.True(budget.CaptureStatistics().CommittedBytes > 0);
+        sentinel.Dispose();
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+    }
+
+    [Fact]
+    public void ASlotRefilledWhileTheDrainCopiesItIsTakenOnce()
+    {
+        NativeMemoryBudget budget = new(16 * 1024 * 1024);
+        using NativeChannel<byte> channel = new(budget, 1, singleWriter: true, singleReader: true, NativeMemoryReturn.Free);
+        NativeChannelLease<byte> sentinel = channel.Rent(64, 1);
+        NativeChannelLease<byte> first = channel.Rent(64, 2);
+        NativeChannelLease<byte> held = first;
+        NativeChannelLease<byte> second = channel.Rent(64, 3);
+        Assert.True(channel.TryWrite(ref first));
+        channel.DrainCopiedForTest = () =>
+        {
+            channel.AdvanceReaderForTest();
+            channel.PublishSingleForTest(second);
+        };
+
+        channel.Dispose();
+        Assert.True(channel.KeepsReadItemForTest(0));
+        Assert.Equal(2, held.AsSpan()[63]);
+        held.Dispose();
+        Assert.True(budget.CaptureStatistics().CommittedBytes > 0);
+        sentinel.Dispose();
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+    }
+
+    [Fact]
+    public void AnItemPublishedIntoASingleReaderRingAfterDisposalIsReturnedByItsWriter()
+    {
+        NativeMemoryBudget budget = new(16 * 1024 * 1024);
+        using NativeChannel<byte> channel = new(budget, 2, singleWriter: true, singleReader: true, NativeMemoryReturn.Free);
+        NativeChannelLease<byte> sentinel = channel.Rent(64, 1);
+        NativeChannelLease<byte> late = channel.Rent(64, 2);
+
+        channel.Dispose();
+        channel.PublishSingleForTest(late);
+        Assert.True(budget.CaptureStatistics().CommittedBytes > 0);
+        sentinel.Dispose();
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+    }
+
+    [Fact]
+    public void ItemsQueuedInAMultiReaderRingAreReturnedByDisposal()
+    {
+        NativeMemoryBudget budget = new(16 * 1024 * 1024);
+        using NativeChannel<byte> channel = new(budget, 4, singleWriter: false, singleReader: false, NativeMemoryReturn.Free);
+        foreach (int length in (ReadOnlySpan<int>)[0, 64, 1048576])
+        {
+            NativeChannelLease<byte> lease = channel.Rent(length, 1);
+            Assert.True(channel.TryWrite(ref lease));
+        }
+
+        channel.Dispose();
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+    }
+
+    [Fact]
+    public void AnItemPublishedAfterDisposalIsReturnedByItsWriter()
+    {
+        NativeMemoryBudget budget = new(16 * 1024 * 1024);
+        using NativeChannel<byte> channel = new(budget, 2, singleWriter: false, singleReader: false, NativeMemoryReturn.Free);
+        NativeChannelLease<byte> lease = channel.Rent(64, 1);
+        Action publish = channel.ClaimWriteForTest(lease);
+
+        channel.Dispose();
+        Assert.True(budget.CaptureStatistics().CommittedBytes > 0);
+
+        publish();
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+    }
+
+    [Fact]
+    public void AnAbandonedDisposedChannelWithALiveLeaseIsFinalized()
+    {
+        NativeMemoryBudget budget = new(16 * 1024 * 1024);
+        DisposeWithALiveLease(budget);
+        for (int attempt = 0; attempt < 8 && budget.CaptureStatistics().CommittedBytes != 0; attempt++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000", Justification = "The test drops a lease that is never disposed.")]
+    private static void DisposeWithALiveLease(NativeMemoryBudget budget)
+    {
+        NativeChannel<byte> channel = new(budget, 2, singleWriter: true, singleReader: true, NativeMemoryReturn.Free);
+        _ = channel.Rent(64, 1);
+        channel.Dispose();
+        Assert.True(budget.CaptureStatistics().CommittedBytes > 0);
+    }
+
     [Fact]
     public void TightBudgetAdmitsSubSuperSlabExtentsAndRejectsOverCeiling()
     {
