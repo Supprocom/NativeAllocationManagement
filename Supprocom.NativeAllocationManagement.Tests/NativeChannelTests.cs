@@ -675,6 +675,46 @@ public sealed class NativeChannelTests
     }
 
     [Fact]
+    public async Task AWriteClaimedBeforeCompletionIsDeliveredBeforeTheChannelReportsFinished()
+    {
+        using NativeChannel<byte> channel = new(4, singleWriter: false, singleReader: false, NativeMemoryReturn.Free);
+        NativeChannelLease<byte> claimed = channel.Rent(16, 1);
+        NativeChannelLease<byte> later = channel.Rent(16, 2);
+        Action publish = channel.ClaimWriteForTest(claimed);
+        Assert.True(channel.TryWrite(ref later));
+        Assert.True(channel.TryComplete());
+
+        ValueTask<bool> wait = channel.WaitToReadAsync();
+        Assert.False(wait.IsCompleted);
+        publish();
+        Assert.True(await wait.ConfigureAwait(true));
+
+        Assert.True(channel.TryRead(out NativeChannelLease<byte> first));
+        Assert.Equal(1, first.AsSpan()[0]);
+        first.Dispose();
+        Assert.True(channel.TryRead(out NativeChannelLease<byte> second));
+        Assert.Equal(2, second.AsSpan()[0]);
+        second.Dispose();
+        Assert.False(await channel.WaitToReadAsync().ConfigureAwait(true));
+    }
+
+    [Fact]
+    public void AMultiRingRefusesAWriteAfterCompletionAndCompletesOnce()
+    {
+        using NativeChannel<byte> channel = new(4, singleWriter: false, singleReader: false, NativeMemoryReturn.Free);
+        Assert.True(channel.TryComplete());
+        Assert.False(channel.TryComplete());
+        Assert.True(channel.IsCompleted);
+
+        NativeChannelLease<byte> lease = channel.Rent(16, 3);
+        Assert.False(channel.TryWrite(ref lease));
+        Assert.Equal(16, lease.Length);
+        Assert.Equal(3, lease.AsSpan()[15]);
+        lease.Dispose();
+        Assert.False(channel.WaitToRead());
+    }
+
+    [Fact]
     public void TightBudgetAdmitsSubSuperSlabExtentsAndRejectsOverCeiling()
     {
         NativeMemoryBudget budget = new(4096);

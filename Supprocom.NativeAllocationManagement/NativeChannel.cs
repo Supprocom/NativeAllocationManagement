@@ -194,6 +194,9 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
     private const int LargeCookieBit = 1 << 30;
     private const nint ZeroSentinelPointer = 64;
     private const int SpinIterations = 32;
+    // Set in WriteHead of a multi-writer or multi-reader ring by TryComplete, so
+    // a writer's claim either came first or fails.
+    private const long ClosedBit = long.MinValue;
 
     [StructLayout(LayoutKind.Auto)]
     private struct SuperSlab
@@ -648,14 +651,26 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         return WriteSpinAndParkAsync(ptr, len, cookie, closed, disposed, cancellationToken);
     }
 
-    /// <summary>Marks this channel as complete so no further items may be written.</summary>
+    /// <summary>[wording: Marks this channel as complete so no further items may be written. On a single-writer, single-reader channel this is the writer's operation: call it from the writer.]</summary>
     /// <returns><see langword="true"/> if this call transitioned the channel to completed; otherwise <see langword="false"/>.</returns>
     public bool TryComplete()
     {
         EnsureNotDisposed(nameof(TryComplete));
-        if (Interlocked.CompareExchange(ref _ctrl->Completed, 1, 0) != 0)
+        if (_spsc)
         {
-            return false;
+            if (Interlocked.CompareExchange(ref _ctrl->Completed, 1, 0) != 0)
+            {
+                return false;
+            }
+        }
+        else
+        {
+            long before = Interlocked.Or(ref _ctrl->WriteHead, ClosedBit);
+            Volatile.Write(ref _ctrl->Completed, 1);
+            if (before < 0)
+            {
+                return false;
+            }
         }
 
         Thread.MemoryBarrier();
@@ -933,7 +948,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                 return false;
             }
 
-            if (Volatile.Read(ref c->Completed) != 0)
+            if (pos < 0)
             {
                 closed = true;
                 disposed = false;
@@ -1175,6 +1190,30 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         return Volatile.Read(ref _ring[idx].Sequence) == ((pos << 1) | 1);
     }
 
+    // Whether completion decides a reader's wait, and if so whether an item is
+    // readable. A multi ring is finished only when every claimed slot was read:
+    // an item claimed before TryComplete and not yet published is waited for.
+    private bool TryGetCompletedState(out bool readable)
+    {
+        ControlBlock* c = _ctrl;
+        if (_spsc)
+        {
+            bool completed = Volatile.Read(ref c->Completed) != 0;
+            readable = completed && HasReadableItem();
+            return completed;
+        }
+
+        long head = Volatile.Read(ref c->WriteHead);
+        if (head >= 0)
+        {
+            readable = false;
+            return false;
+        }
+
+        readable = HasReadableItem();
+        return readable || Volatile.Read(ref c->ReadTail) == (head & ~ClosedBit);
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void WriteSlow(nint ptr, int len, int cookie, CancellationToken cancellationToken)
     {
@@ -1388,7 +1427,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             return c->WriteHead - Volatile.Read(ref c->ReadTail) < _capacity;
         }
 
-        long pos = Volatile.Read(ref c->WriteHead);
+        long pos = Volatile.Read(ref c->WriteHead) & ~ClosedBit;
         int idx = _mpmcPow2 ? ((int)pos & _ringMask) : (int)((ulong)pos % (uint)_ringSlotCount);
         return Volatile.Read(ref _ring[idx].Sequence) == (pos << 1);
     }
@@ -1407,9 +1446,9 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                 return true;
             }
 
-            if (Volatile.Read(ref _ctrl->Completed) != 0)
+            if (TryGetCompletedState(out bool readable))
             {
-                return HasReadableItem();
+                return readable;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -1432,9 +1471,9 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                         return true;
                     }
 
-                    if (Volatile.Read(ref _ctrl->Completed) != 0)
+                    if (TryGetCompletedState(out bool readable))
                     {
-                        return HasReadableItem();
+                        return readable;
                     }
 
                     if (!registered && cancellationToken.CanBeCanceled)
@@ -1463,9 +1502,9 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                             return true;
                         }
 
-                        if (Volatile.Read(ref _ctrl->Completed) != 0)
+                        if (TryGetCompletedState(out readable))
                         {
-                            return HasReadableItem();
+                            return readable;
                         }
 
                         cancellationToken.ThrowIfCancellationRequested();
@@ -1491,9 +1530,9 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
     [MethodImpl(MethodImplOptions.NoInlining)]
     private ValueTask<bool> WaitToReadSpinAndParkAsync(CancellationToken cancellationToken)
     {
-        if (Volatile.Read(ref _ctrl->Completed) != 0)
+        if (TryGetCompletedState(out bool readable))
         {
-            return new ValueTask<bool>(HasReadableItem());
+            return new ValueTask<bool>(readable);
         }
 
         SpinWait sw = default;
@@ -1515,9 +1554,9 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                 return new ValueTask<bool>(true);
             }
 
-            if (Volatile.Read(ref _ctrl->Completed) != 0)
+            if (TryGetCompletedState(out readable))
             {
-                return new ValueTask<bool>(HasReadableItem());
+                return new ValueTask<bool>(readable);
             }
         }
 
@@ -1537,9 +1576,9 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                 return true;
             }
 
-            if (Volatile.Read(ref _ctrl->Completed) != 0)
+            if (TryGetCompletedState(out bool readable))
             {
-                result = HasReadableItem();
+                result = readable;
                 waitTask = default;
                 return true;
             }
@@ -1550,7 +1589,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             Volatile.Write(ref _ctrl->ReaderWaiting, 1);
             Thread.MemoryBarrier();
 
-            if (Volatile.Read(ref _ctrl->Disposed) != 0 || Volatile.Read(ref _ctrl->Completed) != 0 || HasReadableItem())
+            if (Volatile.Read(ref _ctrl->Disposed) != 0 || TryGetCompletedState(out _) || HasReadableItem())
             {
                 WakeReadersUnderLock(out SignalWaiter? list);
                 CompleteWaiterList(list);
