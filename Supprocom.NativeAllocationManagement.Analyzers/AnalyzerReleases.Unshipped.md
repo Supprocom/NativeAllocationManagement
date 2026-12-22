@@ -15,6 +15,7 @@ NAM1061 | Supprocom.NativeAllocationManagement | Error | Thread-confined type ca
 Rule ID | Category | Severity | Notes
 --------|----------|----------|------
 NAM1017 | Supprocom.NativeAllocationManagement | Warning | Deferred pool return has live generation state
+NAM1024 | Supprocom.NativeAllocationManagement | Error | Native transfer view cannot escape
 NAM1028 | Supprocom.NativeAllocationManagement | Error | Native builder ownership cannot be copied
 NAM1029 | Supprocom.NativeAllocationManagement | Error | Inactive native builder cannot be used
 NAM1030 | Supprocom.NativeAllocationManagement | Error | Native builder completion requires active ownership

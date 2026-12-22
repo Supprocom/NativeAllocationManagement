@@ -8,7 +8,7 @@ namespace Supprocom.NativeAllocationManagement.Conformance;
 internal static class NativeAdmissionDiagnosticOracle
 {
     internal static long ReservationControlFieldBytes =>
-        3L * IntPtr.Size + 8L * sizeof(long) + 6L * sizeof(int) + 2L * sizeof(bool);
+        3L * IntPtr.Size + 7L * sizeof(long) + 4L * sizeof(int) + 2L * sizeof(bool);
 
     internal static void Run(int traceCapacity)
     {
@@ -26,7 +26,7 @@ internal static class NativeAdmissionDiagnosticOracle
             PendingBytes = 12,
             PeakPendingBytes = 12,
             AdmittedReservationCount = 1,
-            LedgerFieldBytes = 120
+            LedgerFieldBytes = 104
         };
         Verify(source.Value.CaptureSnapshot(), reservation, "pending");
         Verify(budget.CaptureAdmissionStatistics(), expected, "pending");
@@ -109,32 +109,6 @@ internal static class NativeAdmissionDiagnosticOracle
             Verify(budget.CaptureAdmissionStatistics(), expected, "prepared-cancelled");
         }
         finally { source?.Dispose(); }
-
-        NativeLayoutBuilder layoutBuilder = new(1);
-        NativeLayoutField<byte> field = layoutBuilder.Add<byte>(12);
-        NativeLayout layout = layoutBuilder.Build();
-        if (!layout.TryReserve(budget, out NativeLayoutReservation? layoutPermission, out _))
-            throw new InvalidOperationException("Declared twelve-byte layout permission was refused.");
-        try
-        {
-            layoutPermission.Value.PrepareBacking();
-            using (NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref layoutPermission, field, static (writer, target) => writer.Region(target).Fill(42)))
-            {
-                expected = expected with
-                {
-                    AdmittedReservationCount = 3,
-                    BackingPreparationCount = 2,
-                    ActivationCount = 1
-                };
-                Verify(budget.CaptureAdmissionStatistics(), expected, "layout-activated");
-                if (owner.Read(field, static (view, target) => view.Region(target)[0] + view.Region(target)[11]) != 84)
-                    throw new InvalidOperationException("Initialized layout output differs.");
-            }
-            Verify(budget.CaptureAdmissionStatistics(), expected, "layout-returned");
-            if (budget.CaptureStatistics().CommittedBytes != 0 || budget.CaptureStatistics().ReservedBytes != 0)
-                throw new InvalidOperationException("Terminal storage obligations remain.");
-        }
-        finally { layoutPermission?.Dispose(); }
     }
 
     internal static void Verify<TActual, TExpected>(TActual actual, TExpected expected, string stage)

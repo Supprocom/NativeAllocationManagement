@@ -90,7 +90,7 @@ public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
         if (runtime is null || !SymbolEqualityComparer.Default.Equals(named.ContainingAssembly, runtime)) return false;
         string metadataName = named.OriginalDefinition.MetadataName;
         return metadataName is "NativeRegion" or "NativeWorkspace`1"
-            or "NativeMemoryReservation`1" or "NativeLayoutReservation" or "NativeLayoutOwner";
+            or "NativeMemoryReservation`1";
     }
 
     private static async Task<bool> ProvesCorrectionAsync(Document original, Document candidate, string targetId, CancellationToken cancellationToken)

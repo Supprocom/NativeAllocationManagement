@@ -16,14 +16,10 @@ public sealed class NativeOwnerIdentityAnalyzerTests
             {
                 public static void Run()
                 {
-                    NativeLayoutBuilder shape = new(1);
-                    NativeLayoutField<int> field = shape.Add<int>(1);
-                    NativeLayout layout = shape.Build();
                     NativeMemoryBudget budget = new(16);
-                    if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _)) return;
+                    if (!budget.TryReserve<int>(1, out NativeMemoryReservation<int>? permission, out _)) return;
                     _ = permission.Value.Id;
-                    NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, field,
-                        static (writer, token) => writer.Region(token).Fill(1));
+                    NativeMemoryReservation<int> owner = NativeMemoryReservation<int>.Move(ref permission);
                     _ = owner.Id;
                     owner.Dispose();
                     _ = owner.Id;

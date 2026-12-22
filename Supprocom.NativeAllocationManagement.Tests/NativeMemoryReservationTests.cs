@@ -101,44 +101,33 @@ public sealed class NativeMemoryReservationTests
     }
 
     [Fact]
-    public void MovementAndPreparedActivationReuseOneControlWithoutDoubleAdmission()
+    public void MovementAndPreparationReuseOneControlWithoutDoubleAdmission()
     {
-        NativeLayoutBuilder shape = new(1);
-        NativeLayoutField<byte> field = shape.Add<byte>(16);
-        NativeLayout layout = shape.Build();
         NativeMemoryBudget budget = new(16);
-        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? source, out _));
-        NativeLayoutReservation stale = source.Value;
+        Assert.True(budget.TryReserve<byte>(16, out NativeMemoryReservation<byte>? source, out _));
+        NativeMemoryReservation<byte> stale = source.Value;
         object control = stale.ControlForTest()!;
-        NativeLayoutReservation current = NativeLayoutReservation.Move(ref source);
-        Assert.Null(source);
-        Assert.False(stale.CaptureSnapshot().Reservation.BindingIsActive);
-        Assert.Throws<InvalidOperationException>(stale.Dispose);
-        current.PrepareBacking();
-        Assert.True(current.CaptureSnapshot().Reservation.BackingIsPrepared);
-        Assert.Equal(16, current.CaptureSnapshot().Reservation.OwnedBackingBytes);
-        Assert.Equal(0, budget.CaptureStatistics().ReservedBytes);
-        Assert.Equal(16, budget.CaptureStatistics().CommittedBytes);
-        Assert.Equal(16, budget.CaptureAdmissionStatistics().PreparedUnpublishedBytes);
-        NativeLayoutReservation? activating = current;
-        NativeLayoutOwner unique = NativeLayoutReservation.Activate(ref activating, field, static (writer, target) => writer.Region(target).Fill(42));
+        NativeMemoryReservation<byte> current = NativeMemoryReservation<byte>.Move(ref source);
         try
         {
-            Assert.Null(activating);
-            Assert.Same(control, unique.ControlForTest());
-            Assert.Equal(2, unique.CaptureSnapshot().Reservation.AuthorityVersion);
-            Assert.Equal(1, stale.CaptureSnapshot().Reservation.ReservationMoveCount);
-            Assert.Equal(NativeMemoryReservationOutcome.Activated, stale.CaptureSnapshot().Reservation.Outcome);
-            Assert.False(stale.CaptureSnapshot().Reservation.HasReservationReturnObligation);
+            Assert.Null(source);
+            Assert.Same(control, current.ControlForTest());
+            Assert.False(stale.CaptureSnapshot().BindingIsActive);
+            Assert.Throws<InvalidOperationException>(stale.Dispose);
+            current.PrepareBacking();
+            Assert.True(current.CaptureSnapshot().BackingIsPrepared);
+            Assert.Equal(16, current.CaptureSnapshot().OwnedBackingBytes);
+            Assert.Equal(2, current.CaptureSnapshot().AuthorityVersion);
+            Assert.Equal(1, stale.CaptureSnapshot().ReservationMoveCount);
+            Assert.Equal(0, budget.CaptureStatistics().ReservedBytes);
+            Assert.Equal(16, budget.CaptureStatistics().CommittedBytes);
             Assert.Equal(1, budget.CaptureStatistics().AllocationCount);
-            Assert.Equal(1, budget.CaptureAdmissionStatistics().ActivationCount);
-            Assert.Equal(0, budget.CaptureAdmissionStatistics().OutstandingReservationCount);
-            Assert.Equal(0, budget.CaptureAdmissionStatistics().PreparedUnpublishedBytes);
-            Assert.Equal(42, unique.Read(field, static (view, target) => view.Region(target)[3]));
+            Assert.Equal(1, budget.CaptureAdmissionStatistics().OutstandingReservationCount);
+            Assert.Equal(16, budget.CaptureAdmissionStatistics().PreparedUnpublishedBytes);
         }
-        finally { unique.Dispose(); }
-        Assert.Equal(0, stale.CaptureSnapshot().Reservation.OwnedBackingBytes);
-        Assert.Equal(16, stale.CaptureSnapshot().Reservation.PeakOwnedBackingBytes);
+        finally { current.Dispose(); }
+        Assert.Equal(0, stale.CaptureSnapshot().OwnedBackingBytes);
+        Assert.Equal(16, stale.CaptureSnapshot().PeakOwnedBackingBytes);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
         Assert.Equal(1, budget.CaptureStatistics().FreeCount);
     }
@@ -276,27 +265,6 @@ public sealed class NativeMemoryReservationTests
     }
 
     [Fact]
-    public void EnteredProducerCannotReenterOrDisposeItsUnpublishedControl()
-    {
-        NativeLayoutBuilder shape = new(1);
-        NativeLayoutField<byte> field = shape.Add<byte>(4);
-        NativeLayout layout = shape.Build();
-        NativeMemoryBudget budget = new(4);
-        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? source, out _));
-        NativeLayoutReservation alias = source.Value;
-        using NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref source, field, (writer, target) =>
-        {
-            Assert.Throws<InvalidOperationException>(alias.Dispose);
-            Assert.Throws<InvalidOperationException>(() => alias.PrepareBacking());
-            Assert.False(alias.TryCompletePayloadReturn());
-            Assert.Equal(1, budget.CaptureAdmissionStatistics().OutstandingReservationCount);
-            writer.Region(target).Fill(17);
-        });
-        Assert.Equal(17, owner.Read(field, static (view, target) => view.Region(target)[0]));
-        Assert.Equal(0, budget.CaptureAdmissionStatistics().OutstandingReservationCount);
-    }
-
-    [Fact]
     public void FailedOrdinaryPermissionReturnPreservesAuthorityAndPostReturnFailureCannotReviveIt()
     {
         NativeMemoryBudget budget = new(4);
@@ -397,22 +365,13 @@ public sealed class NativeMemoryReservationTests
     }
 
     [Fact]
-    public void InvalidDimensionsAndInitializerDoNotMutateOrConsumeAdmission()
+    public void InvalidDimensionsDoNotMutateAdmission()
     {
         NativeMemoryBudget budget = new(4);
         Assert.Throws<ArgumentOutOfRangeException>(() => budget.TryReserve<int>(-1, out _, out _));
         Assert.Equal(0, budget.CaptureAdmissionStatistics().LedgerFieldBytes);
         Assert.Equal(0, budget.CaptureAdmissionStatistics().RejectedReservationCount);
-        NativeLayoutBuilder shape = new(1);
-        shape.Add<byte>(4);
-        NativeLayout layout = shape.Build();
-        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? source, out _));
-        Assert.Throws<ArgumentNullException>(() => NativeLayoutReservation.Activate(ref source, 0, null!));
-        Assert.True(source.Value.CaptureSnapshot().Reservation.BindingIsActive);
-        Assert.Equal(4, budget.CaptureStatistics().ReservedBytes);
-        Assert.Equal(1, budget.CaptureAdmissionStatistics().OutstandingReservationCount);
-        Assert.Equal(0, budget.CaptureAdmissionStatistics().InitializationFailureCount);
-        source.Value.Dispose();
+        Assert.Equal(0, budget.CaptureStatistics().ReservedBytes);
     }
 
     [Fact]

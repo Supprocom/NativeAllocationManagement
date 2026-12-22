@@ -80,7 +80,7 @@
       "definition": "Lifetime sum of full successful fresh nonempty backing requests, including realloc from null and application-prepared backing. Release does not subtract history; retained reuse, zero extents, pending/cancelled permission and failed/refused acquisition add none. This is not backend-private allocation volume or RSS.",
       "implementation": ["NativeMemoryBudget.cs#NativeOwnerHistory.Add(ref _acquiredBackingBytes, bytes, ref _historyOverflowed);", "NativeMemoryAdmission.cs#NativeOwnerHistory.Add(ref _acquiredBackingBytes, bytes, ref _historyOverflowed);"],
       "overflow": "Nonthrowing saturation at Int64.MaxValue; a further positive byte sets HistoryOverflowed. Charges and release remain exact. No reset.",
-      "additionalProofs": ["NativeBudgetBackingRequestTests.VariableAcquisitionsSurviveReleaseTraceLossAndRejectedOrFailedAttempts", "NativeBudgetBackingRequestTests.PendingFailedPreparedAndActivatedPermissionCountBackingExactlyOnce", "NativeBudgetBackingRequestTests.ConcurrentDomainsHistoryCountsEverySuccessfulExtent", "NativeBudgetBackingRequestTests.ByteHistorySaturationCannotInterruptBackingOrCleanup"]
+      "additionalProofs": ["NativeBudgetBackingRequestTests.VariableAcquisitionsSurviveReleaseTraceLossAndRejectedOrFailedAttempts", "NativeBudgetBackingRequestTests.PendingFailedAndPreparedPermissionCountBackingExactlyOnce", "NativeBudgetBackingRequestTests.ConcurrentDomainsHistoryCountsEverySuccessfulExtent", "NativeBudgetBackingRequestTests.ByteHistorySaturationCannotInterruptBackingOrCleanup"]
     },
     {
       "name": "ReplacementBackingBytes", "units": "requested realloc target bytes", "role": "history",

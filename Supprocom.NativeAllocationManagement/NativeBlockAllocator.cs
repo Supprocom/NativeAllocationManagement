@@ -350,7 +350,6 @@ internal struct NativeBlockSlot
     internal readonly IntPtr Pointer => _pointer;
     internal readonly nuint ByteLength => _byteLength;
     internal readonly long MetricsEpoch => _metricsEpoch;
-    internal readonly long OwnerId => _ownerId;
     internal readonly NativeMemoryBudget? Budget => _budget;
     internal readonly NativeBlock Value => new(_pointer, _byteLength, _metricsEpoch, _budget, _ownerId);
 

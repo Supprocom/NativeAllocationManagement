@@ -10,44 +10,30 @@ internal static partial class NativeGeneratedScenarios
     {
         SeededRandom random = new(seed);
         NativeMemoryBudget budget = new(128);
-        NativeLayout?[] layouts = new NativeLayout?[8];
-        NativeLayoutField<byte>[] fields = new NativeLayoutField<byte>[8];
-        NativeLayoutField<byte>[] secondFields = new NativeLayoutField<byte>[8];
-        NativeLayoutReservation?[] permissions = new NativeLayoutReservation?[8];
-        NativeLayoutOwner?[] owners = new NativeLayoutOwner?[8];
-        int[] states = new int[8]; // Independent model: empty, pending, prepared, published.
+        NativeMemoryReservation<byte>?[] permissions = new NativeMemoryReservation<byte>?[8];
+        int[] states = new int[8]; // Independent model: empty, pending, prepared.
         int[] lengths = new int[8];
-        byte[] values = new byte[8];
         try
         {
             for (int step = 0; step < steps; step++)
             {
                 int slot = random.Next(states.Length);
-                int operation = random.Next(7);
+                int operation = random.Next(4);
                 trace($"admission seed={seed} step={step} slot={slot} operation={operation} state={states[slot]}");
                 if (operation == 0 && states[slot] == 0)
                 {
                     int length = random.Next(1, 9);
-                    int totalBytes = length * 4;
-                    NativeLayoutBuilder shape = new(2);
-                    NativeLayoutField<byte> first = shape.Add<byte>(totalBytes - 1);
-                    NativeLayoutField<byte> second = shape.Add<byte>(1);
-                    NativeLayout layout = shape.Build();
                     long admitted = 0;
                     for (int index = 0; index < states.Length; index++)
                         if (states[index] != 0) admitted += lengths[index] * 4L;
                     bool expected = admitted + length * 4L <= 128;
-                    bool accepted = layout.TryReserve(budget, out permissions[slot], out NativeMemoryAdmissionExhaustionReason reason);
+                    bool accepted = budget.TryReserve<byte>(length * 4, out permissions[slot], out NativeMemoryAdmissionExhaustionReason reason);
                     Require(expected == accepted, "admission result differs from independent byte sum");
                     Require(reason == (expected ? NativeMemoryAdmissionExhaustionReason.None : NativeMemoryAdmissionExhaustionReason.NativeByteCapacity), "admission reason differs");
                     if (accepted)
                     {
                         states[slot] = 1;
                         lengths[slot] = length;
-                        values[slot] = (byte)random.Next(1, 100);
-                        layouts[slot] = layout;
-                        fields[slot] = first;
-                        secondFields[slot] = second;
                     }
                     else Require(!permissions[slot].HasValue, "refusal published permission");
                 }
@@ -56,64 +42,25 @@ internal static partial class NativeGeneratedScenarios
                     permissions[slot]!.Value.PrepareBacking();
                     states[slot] = 2;
                 }
-                else if (operation == 2 && states[slot] is 1 or 2)
+                else if (operation == 2 && states[slot] != 0)
                 {
-                    NativeLayoutReservation stale = permissions[slot]!.Value;
-                    permissions[slot] = NativeLayoutReservation.Move(ref permissions[slot]);
+                    NativeMemoryReservation<byte> stale = permissions[slot]!.Value;
+                    permissions[slot] = NativeMemoryReservation<byte>.Move(ref permissions[slot]);
                     ExpectInvalid(stale.Dispose);
                 }
-                else if (operation == 2 && states[slot] == 3)
+                else if (operation == 3 && states[slot] != 0)
                 {
-                    NativeLayoutOwner stale = owners[slot]!.Value;
-                    owners[slot] = NativeLayoutOwner.Move(ref owners[slot]);
-                    ExpectInvalid(stale.Dispose);
-                }
-                else if (operation == 3 && states[slot] is 1 or 2)
-                {
-                    byte value = values[slot];
-                    NativeLayoutField<byte> first = fields[slot];
-                    NativeLayoutField<byte> second = secondFields[slot];
-                    owners[slot] = NativeLayoutReservation.Activate(ref permissions[slot], (first, second, value), static (writer, s) =>
-                    {
-                        writer.Region(s.first).Fill(s.value);
-                        writer.Region(s.second).Fill(s.value);
-                    });
-                    Require(!permissions[slot].HasValue, "activation did not clear permission");
-                    states[slot] = 3;
-                }
-                else if (operation == 4 && states[slot] != 0)
-                {
-                    if (states[slot] == 3) { owners[slot]!.Value.Dispose(); owners[slot] = null; }
-                    else { permissions[slot]!.Value.Dispose(); permissions[slot] = null; }
+                    permissions[slot]!.Value.Dispose();
+                    permissions[slot] = null;
                     states[slot] = 0;
-                }
-                else if (operation == 5 && states[slot] is 1 or 2)
-                {
-                    NativeLayoutField<byte> first = fields[slot];
-                    ExpectInvalid(() => NativeLayoutReservation.Activate(ref permissions[slot], first, static (writer, f) => writer.Region(f).Fill(1)));
-                    Require(!permissions[slot].HasValue, "incomplete publication retained producer permission");
-                    states[slot] = 0;
-                }
-                else if (operation == 6 && states[slot] == 3)
-                {
-                    NativeLayoutField<byte> first = fields[slot];
-                    NativeLayoutField<byte> second = secondFields[slot];
-                    int actual = owners[slot]!.Value.Read((first, second), static (view, s) =>
-                    {
-                        int sum = 0;
-                        foreach (ref readonly byte b in view.Region(s.first)) sum += b;
-                        foreach (ref readonly byte b in view.Region(s.second)) sum += b;
-                        return sum;
-                    });
-                    Require(actual == lengths[slot] * 4 * values[slot], "initialized unique output differs");
                 }
                 long reserved = 0, committed = 0, prepared = 0, outstanding = 0;
                 for (int index = 0; index < states.Length; index++)
                 {
                     if (states[index] == 1) reserved += lengths[index] * 4L;
-                    if (states[index] is 2 or 3) committed += lengths[index] * 4L;
+                    if (states[index] == 2) committed += lengths[index] * 4L;
                     if (states[index] == 2) prepared += lengths[index] * 4L;
-                    if (states[index] is 1 or 2) outstanding++;
+                    if (states[index] != 0) outstanding++;
                 }
                 NativeMemoryBudgetStatistics actualBudget = budget.CaptureStatistics();
                 NativeMemoryAdmissionStatistics admission = budget.CaptureAdmissionStatistics();
@@ -125,10 +72,7 @@ internal static partial class NativeGeneratedScenarios
         finally
         {
             for (int index = 0; index < states.Length; index++)
-            {
-                owners[index]?.Dispose();
                 permissions[index]?.Dispose();
-            }
         }
         Require(budget.CaptureStatistics().CommittedBytes == 0 && budget.CaptureStatistics().ReservedBytes == 0, "admission teardown leaked native charge");
     }
@@ -261,50 +205,6 @@ internal static partial class NativeGeneratedScenarios
         }
         arena.Dispose();
         Require(budget.CaptureStatistics().CommittedBytes == 0, "arena teardown leaked native charge");
-    }
-
-    internal static void RunLayouts(int seed, int steps, Action<string> trace)
-    {
-        SeededRandom random = new(seed);
-        for (int step = 0; step < steps; step++)
-        {
-            int byteCount = random.Next(8), intCount = random.Next(1, 9);
-            int offset = (byteCount + 15) / 16 * 16;
-            int extent = offset + intCount * 4, backing = extent + 15;
-            trace($"layout seed={seed} step={step} bytes={byteCount} ints={intCount} offset={offset} backing={backing}");
-            NativeLayoutBuilder builder = new(2);
-            NativeLayoutField<byte> bytes = builder.Add<byte>(byteCount);
-            NativeLayoutField<int> integers = builder.Add<int>(intCount, 16);
-            NativeLayout layout = builder.Build();
-            Require(layout.ExtentBytes == extent && layout.BackingBytes == backing, "checked layout differs from independent arithmetic");
-            NativeMemoryBudget budget = new(backing + intCount * 4L);
-            Require(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _), "layout admission failed within cap");
-            Require(budget.CaptureStatistics().ReservedBytes == backing && budget.CaptureStatistics().CommittedBytes == 0, "layout admission acquired backing prematurely");
-            permission!.Value.PrepareBacking();
-            Require(budget.CaptureStatistics().ReservedBytes == 0 && budget.CaptureStatistics().CommittedBytes == backing, "layout preparation charge differs");
-            NativeLayoutOwner? source = NativeLayoutReservation.Activate(ref permission, (bytes, integers), static (writer, fields) =>
-            {
-                writer.Region(fields.bytes).Fill(7);
-                writer.Region(fields.integers).Fill(29);
-            });
-            NativeLayoutOwner stale = source.Value;
-            NativeLayoutOwner owner = NativeLayoutOwner.Move(ref source);
-            bool ownerReturned = false;
-            try
-            {
-                ExpectInvalid(() => stale.Read(integers, static (view, token) => view.Region(token)[0]));
-                Require(owner.Read(integers, static (view, token) => view.Region(token)[0]) == 29, "typed initialized output differs");
-                NativeLayoutStatistics actual = owner.CaptureSnapshot();
-                Require(actual.LogicalInitializedBytes == byteCount + intCount * 4L && actual.InitializedRegionCount == 2, "typed initialization gauges differ");
-                Require(actual.InterRegionPaddingBytes == offset - byteCount && actual.AlignmentSlackBytes == 15, "typed padding/slack differs");
-                owner.Dispose(); ownerReturned = true;
-                Require(budget.CaptureStatistics().CommittedBytes == 0, "layout teardown leaked charge");
-            }
-            finally
-            {
-                if (!ownerReturned) owner.Dispose();
-            }
-        }
     }
 
     internal static void RunOutliers(int seed, int steps, Action<string> trace)

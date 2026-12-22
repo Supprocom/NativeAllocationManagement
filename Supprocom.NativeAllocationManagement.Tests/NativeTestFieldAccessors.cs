@@ -23,12 +23,6 @@ internal static class NativeTestFieldAccessors
         internal static extern ref int PoolStandaloneCount(NativePool<T> pool);
     }
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_control")]
-    private static extern ref readonly NativeLayoutControl? LayoutReservationControlField(ref NativeLayoutReservation reservation);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_control")]
-    private static extern ref readonly NativeLayoutControl? LayoutOwnerControlField(ref NativeLayoutOwner owner);
-
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_liveLeaseCount")]
     private static extern ref int PreparedPoolLiveLeaseCountField(NativePreparedPoolBase pool);
 
@@ -37,12 +31,6 @@ internal static class NativeTestFieldAccessors
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_pages")]
     private static extern ref readonly NativePreparedPoolStorage.Page[] PreparedPoolPagesField(NativePreparedPoolBase pool);
-
-    internal static object? ControlForTest(this NativeLayoutReservation reservation) =>
-        LayoutReservationControlField(ref reservation);
-
-    internal static object? ControlForTest(this NativeLayoutOwner owner) =>
-        LayoutOwnerControlField(ref owner);
 
     internal static object? ControlForTest<T>(this NativeMemoryReservation<T> reservation)
         where T : unmanaged =>

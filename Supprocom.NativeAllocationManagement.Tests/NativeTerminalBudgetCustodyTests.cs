@@ -116,10 +116,10 @@ public sealed class NativeTerminalBudgetCustodyTests
     }
 
     [Fact]
-    public void PendingUniqueReturnKeepsItsTraceDomainUntilUniqueDispose()
+    public void PreparedReservationKeepsItsTraceDomainUntilDispose()
     {
-        NativeLayoutOwner owner = CreatePendingLateReturn(out WeakReference<NativeMemoryBudget> budget);
-        NativeLayoutOwner stale = owner;
+        NativeMemoryReservation<int> owner = CreatePendingLateReturn(out WeakReference<NativeMemoryBudget> budget);
+        NativeMemoryReservation<int> stale = owner;
         try
         {
             Collect();
@@ -128,13 +128,13 @@ public sealed class NativeTerminalBudgetCustodyTests
         }
         finally
         {
-            _ = ReturnUniqueAndObserve(owner, budget);
+            _ = ReturnReservationAndObserve(owner, budget);
             AssertReturned(Observe(budget));
         }
         Collect();
         Assert.False(IsAlive(budget));
-        Assert.Equal(0, stale.CaptureSnapshot().Reservation.OwnedBackingBytes);
-        Assert.False(stale.CaptureSnapshot().Reservation.HasReservationReturnObligation);
+        Assert.Equal(0, stale.CaptureSnapshot().OwnedBackingBytes);
+        Assert.False(stale.CaptureSnapshot().HasReservationReturnObligation);
         GC.KeepAlive(stale);
     }
 
@@ -240,26 +240,22 @@ public sealed class NativeTerminalBudgetCustodyTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeLayoutOwner CreatePendingLateReturn(out WeakReference<NativeMemoryBudget> observed)
+    private static NativeMemoryReservation<int> CreatePendingLateReturn(out WeakReference<NativeMemoryBudget> observed)
     {
-        NativeLayoutBuilder shape = new(1);
-        NativeLayoutField<int> field = shape.Add<int>(4);
-        NativeLayout layout = shape.Build();
         NativeMemoryBudget budget = new(64, 128);
         observed = new(budget);
-        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
-        NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, field, static (w, f) => w.Region(f).Fill(42));
-        Assert.Equal(42, owner.Read(field, static (view, f) => view.Region(f)[0]));
-        return owner;
+        Assert.True(budget.TryReserve<int>(4, out NativeMemoryReservation<int>? permission, out _));
+        permission.Value.PrepareBacking();
+        return permission.Value;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeMemoryBudgetStatistics ReturnUniqueAndObserve(NativeLayoutOwner owner,
+    private static NativeMemoryBudgetStatistics ReturnReservationAndObserve(NativeMemoryReservation<int> owner,
         WeakReference<NativeMemoryBudget> observed)
     {
         Assert.True(observed.TryGetTarget(out NativeMemoryBudget? budget));
         owner.Dispose();
-        Assert.Equal(1, CountTrace(budget, NativeMemoryTraceKind.UniqueReturned));
+        Assert.Equal(1, CountTrace(budget, NativeMemoryTraceKind.ReservationCancelled));
         return budget.CaptureStatistics();
     }
 

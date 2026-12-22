@@ -7,8 +7,6 @@ public sealed class NativeGeneratedOwnershipAnalyzerTests(ITestOutputHelper outp
 {
     [Theory]
     [InlineData("NativeMemoryReservation<int>")]
-    [InlineData("NativeLayoutOwner")]
-    [InlineData("NativeLayoutReservation")]
     public async Task GeneratedParameterProgramsPreserveEveryOwnershipObligation(string type)
     {
         ArgumentNullException.ThrowIfNull(type);
@@ -36,8 +34,6 @@ public sealed class NativeGeneratedOwnershipAnalyzerTests(ITestOutputHelper outp
 
     [Theory]
     [InlineData("NativeMemoryReservation<int>")]
-    [InlineData("NativeLayoutOwner")]
-    [InlineData("NativeLayoutReservation")]
     public async Task IdentityRequiresARealControlButNotLivePayloadAuthority(string type)
     {
         ArgumentNullException.ThrowIfNull(type);
@@ -49,13 +45,12 @@ public sealed class NativeGeneratedOwnershipAnalyzerTests(ITestOutputHelper outp
 
     [Theory]
     [InlineData("NativeMemoryReservation<int>", "budget.TryReserve<int>(1, out NativeMemoryReservation<int>? owner, out _)")]
-    [InlineData("NativeLayoutReservation", "layout.TryReserve(budget, out NativeLayoutReservation? owner, out _)")]
     public async Task UnguardedAdmissionDoesNotEstablishIdentity(string type, string acquisition)
     {
         ArgumentNullException.ThrowIfNull(type);
         ArgumentNullException.ThrowIfNull(acquisition);
         string source = Wrap($$"""
-            public static void Run(NativeMemoryBudget budget, NativeLayout layout)
+            public static void Run(NativeMemoryBudget budget)
             {
                 {{acquisition}};
                 _ = owner.Value.Id;

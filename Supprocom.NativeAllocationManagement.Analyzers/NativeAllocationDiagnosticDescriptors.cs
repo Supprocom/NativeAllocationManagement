@@ -110,11 +110,6 @@ internal static class NativeAllocationDiagnosticDescriptors
         "Transfer move requires active ownership",
         "The destructive ownership operation cannot consume '{0}' because its ownership is {1}.");
 
-    internal static readonly DiagnosticDescriptor TransferViewEscape = Create(
-        "NAM1024",
-        "Native transfer view cannot escape",
-        "Callback view '{0}' cannot escape through '{1}'. Use it only during its bounded synchronous initializer, Access or Read callback.");
-
     internal static readonly DiagnosticDescriptor TransferLifetime = Create(
         "NAM1025",
         "Transfer ownership must end",

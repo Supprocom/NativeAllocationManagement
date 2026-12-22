@@ -17,7 +17,7 @@ public sealed class NativeOwnershipCodeFixTests
     [Theory]
     [InlineData("NativeRegion region = new(); Local<int> value = region.Lease<int>(1, static writer => writer.Fill(17)); _ = value.Length;", "NAM1006", "using NativeRegion")]
     [InlineData("NativeWorkspace<int> workspace = new(4); workspace.Initialize(1, static writer => writer.Fill(17));", "NAM1038", "using NativeWorkspace<int>")]
-    [InlineData("NativeLayoutBuilder shape = new(1); NativeLayoutField<int> field = shape.Add<int>(1); NativeLayout layout = shape.Build(); NativeMemoryBudget budget = new(16); if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _)) return; NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, field, static (writer, token) => writer.Region(token).Fill(17)); _ = owner.Read(field, static (view, token) => view.Region(token)[0]);", "NAM1025", "using NativeLayoutOwner")]
+    [InlineData("NativeMemoryBudget budget = new(16); if (!budget.TryReserve<int>(1, out NativeMemoryReservation<int>? permission, out _)) return; NativeMemoryReservation<int> owner = NativeMemoryReservation<int>.Move(ref permission); _ = owner.Id;", "NAM1025", "using NativeMemoryReservation<int>")]
     public async Task LexicalCorrectionActuallyAppliesCompilesAndRemovesTheDefect(string body, string diagnosticId, string expectedText)
     {
         using AdhocWorkspace workspace = new();

@@ -82,55 +82,15 @@ public sealed class NativeMemoryTraceTests
     }
 
     [Fact]
-    public void LayoutActivationAndMoveKeepTheSameBackingLineage()
+    public void EmptyPermissionMoveAndReturnKeepIdentityWithoutFabricatingBackingEvents()
     {
-        NativeLayoutBuilder shape = new(1);
-        NativeLayoutField<int> field = shape.Add<int>(4);
-        NativeLayout layout = shape.Build();
-        NativeMemoryBudget budget = new(64, traceCapacity: 16);
-        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
-        long id = permission.Value.Id;
-        NativeLayoutOwner? source = NativeLayoutReservation.Activate(ref permission, field, static (w, f) => w.Region(f).Fill(42));
-        NativeLayoutOwner moved = NativeLayoutOwner.Move(ref source);
-        try
-        {
-            Assert.Null(source);
-            Assert.Equal(id, moved.Id);
-            Assert.Equal(42, moved.Read(field, static (view, f) => view.Region(f)[0]));
-        }
-        finally
-        {
-            moved.Dispose();
-        }
-        Span<NativeMemoryTraceEvent> events = stackalloc NativeMemoryTraceEvent[16];
-        int count = budget.CopyTraceTo(events);
-        Assert.Contains(events[..count].ToArray(), static entry => entry.Kind == NativeMemoryTraceKind.Moved);
-        Assert.Equal(NativeMemoryTraceKind.UniqueReturned, events[count - 1].Kind);
-        foreach (ref readonly NativeMemoryTraceEvent entry in events[..count])
-        {
-            Assert.Equal(id, entry.OwnerId);
-        }
-    }
-
-    [Fact]
-    public void EmptyLayoutActivationAndMoveKeepIdentityWithoutFabricatingBackingEvents()
-    {
-        NativeLayout layout = new NativeLayoutBuilder(0).Build();
         NativeMemoryBudget budget = new(0, traceCapacity: 1);
-        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
-        long id = permission.Value.Id;
-        NativeLayoutOwner? source = NativeLayoutReservation.Activate(ref permission, 0, static (_, _) => { });
-        Assert.Equal(id, source.Value.Id);
-        NativeLayoutOwner moved = NativeLayoutOwner.Move(ref source);
-        try
-        {
-            Assert.Null(source);
-            Assert.Equal(id, moved.Id);
-        }
-        finally
-        {
-            moved.Dispose();
-        }
+        Assert.True(budget.TryReserve<int>(0, out NativeMemoryReservation<int>? source, out _));
+        long id = source.Value.Id;
+        NativeMemoryReservation<int> moved = NativeMemoryReservation<int>.Move(ref source);
+        Assert.Null(source);
+        Assert.Equal(id, moved.Id);
+        moved.Dispose();
         NativeMemoryBudgetStatistics snapshot = budget.CaptureStatistics();
         Assert.Equal(0, snapshot.CommittedBytes);
         Assert.Equal(0, snapshot.ReservedBytes);
@@ -139,7 +99,7 @@ public sealed class NativeMemoryTraceTests
         Assert.Equal(1, snapshot.TraceCount);
         Span<NativeMemoryTraceEvent> events = stackalloc NativeMemoryTraceEvent[1];
         Assert.Equal(1, budget.CopyTraceTo(events));
-        Assert.Equal(NativeMemoryTraceKind.UniqueReturned, events[0].Kind);
+        Assert.Equal(NativeMemoryTraceKind.ReservationCancelled, events[0].Kind);
         Assert.Equal((nuint)0, events[0].RequestedBytes);
     }
 
