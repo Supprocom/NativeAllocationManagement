@@ -32,10 +32,6 @@ internal static class NativeTestFieldAccessors
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_pages")]
     private static extern ref readonly NativePreparedPoolStorage.Page[] PreparedPoolPagesField(NativePreparedPoolBase pool);
 
-    internal static object? ControlForTest<T>(this NativeMemoryReservation<T> reservation)
-        where T : unmanaged =>
-        reservation.Control;
-
     internal static nint PointerForTest<T>(this scoped ref readonly Pooled<T> lease)
         where T : unmanaged =>
         Generic<T>.PooledPointer(ref Unsafe.AsRef(in lease));

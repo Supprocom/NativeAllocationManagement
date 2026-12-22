@@ -6,77 +6,6 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 // Public NAM calls only: the same source is compiled by isolated package consumers.
 internal static partial class NativeGeneratedScenarios
 {
-    internal static void RunAdmission(int seed, int steps, Action<string> trace)
-    {
-        SeededRandom random = new(seed);
-        NativeMemoryBudget budget = new(128);
-        NativeMemoryReservation<byte>?[] permissions = new NativeMemoryReservation<byte>?[8];
-        int[] states = new int[8]; // Independent model: empty, pending, prepared.
-        int[] lengths = new int[8];
-        try
-        {
-            for (int step = 0; step < steps; step++)
-            {
-                int slot = random.Next(states.Length);
-                int operation = random.Next(4);
-                trace($"admission seed={seed} step={step} slot={slot} operation={operation} state={states[slot]}");
-                if (operation == 0 && states[slot] == 0)
-                {
-                    int length = random.Next(1, 9);
-                    long admitted = 0;
-                    for (int index = 0; index < states.Length; index++)
-                        if (states[index] != 0) admitted += lengths[index] * 4L;
-                    bool expected = admitted + length * 4L <= 128;
-                    bool accepted = budget.TryReserve<byte>(length * 4, out permissions[slot], out NativeMemoryAdmissionExhaustionReason reason);
-                    Require(expected == accepted, "admission result differs from independent byte sum");
-                    Require(reason == (expected ? NativeMemoryAdmissionExhaustionReason.None : NativeMemoryAdmissionExhaustionReason.NativeByteCapacity), "admission reason differs");
-                    if (accepted)
-                    {
-                        states[slot] = 1;
-                        lengths[slot] = length;
-                    }
-                    else Require(!permissions[slot].HasValue, "refusal published permission");
-                }
-                else if (operation == 1 && states[slot] == 1)
-                {
-                    permissions[slot]!.Value.PrepareBacking();
-                    states[slot] = 2;
-                }
-                else if (operation == 2 && states[slot] != 0)
-                {
-                    NativeMemoryReservation<byte> stale = permissions[slot]!.Value;
-                    permissions[slot] = NativeMemoryReservation<byte>.Move(ref permissions[slot]);
-                    ExpectInvalid(stale.Dispose);
-                }
-                else if (operation == 3 && states[slot] != 0)
-                {
-                    permissions[slot]!.Value.Dispose();
-                    permissions[slot] = null;
-                    states[slot] = 0;
-                }
-                long reserved = 0, committed = 0, prepared = 0, outstanding = 0;
-                for (int index = 0; index < states.Length; index++)
-                {
-                    if (states[index] == 1) reserved += lengths[index] * 4L;
-                    if (states[index] == 2) committed += lengths[index] * 4L;
-                    if (states[index] == 2) prepared += lengths[index] * 4L;
-                    if (states[index] != 0) outstanding++;
-                }
-                NativeMemoryBudgetStatistics actualBudget = budget.CaptureStatistics();
-                NativeMemoryAdmissionStatistics admission = budget.CaptureAdmissionStatistics();
-                Require(actualBudget.ReservedBytes == reserved && actualBudget.CommittedBytes == committed, "reservation/physical charge differs");
-                Require(admission.PreparedUnpublishedBytes == prepared && admission.OutstandingReservationCount == outstanding, "producer gauge differs");
-                Require(reserved + committed <= 128, "oracle exceeded native cap");
-            }
-        }
-        finally
-        {
-            for (int index = 0; index < states.Length; index++)
-                permissions[index]?.Dispose();
-        }
-        Require(budget.CaptureStatistics().CommittedBytes == 0 && budget.CaptureStatistics().ReservedBytes == 0, "admission teardown leaked native charge");
-    }
-
     internal static void RunPreparedPool(int seed, int steps, Action<string> trace)
     {
         PoolOracle model = new(seed, steps, trace);
@@ -316,13 +245,6 @@ internal static partial class NativeGeneratedScenarios
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maximum, minimum);
             return checked(minimum + Next(checked(maximum - minimum)));
         }
-    }
-
-    private static void ExpectInvalid(Action action)
-    {
-        try { action(); }
-        catch (InvalidOperationException) { return; }
-        throw new InvalidOperationException("A stale or incomplete operation unexpectedly succeeded.");
     }
 
     private static void Require(bool condition, string message)

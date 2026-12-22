@@ -65,7 +65,7 @@ public sealed class NativeBlockAllocatorTests
         NativeMemoryStatistics before = NativeMemoryDiagnostics.Snapshot();
         NativeMemoryBudgetExceededException error = Assert.Throws<NativeMemoryBudgetExceededException>(() =>
             NativeBlockAllocator.Allocate(272, "TypedExtentTest", "Refused", budget,
-                NativeOwnerIdentity.NextWithoutPreparation()));
+                NativeOwnerIdentity.Next(NativeThreadState.Current)));
         Assert.Equal((nuint)272, error.RequestedBytes);
         Assert.Equal(before.AllocationCount, NativeMemoryDiagnostics.Snapshot().AllocationCount);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
@@ -97,7 +97,7 @@ public sealed class NativeBlockAllocatorTests
     public void PreReservedExtentCommitsAndReturnsExactlyOnce()
     {
         NativeMemoryBudget budget = new(16);
-        long ownerId = NativeOwnerIdentity.NextWithoutPreparation();
+        long ownerId = NativeOwnerIdentity.Next(NativeThreadState.Current);
         budget.Reserve(16, ownerId);
         NativeBlock block = NativeBlockAllocator.Allocate(16, "TypedExtentTest", "Reserved", budget,
             ownerId, alreadyReserved: true);
@@ -121,7 +121,7 @@ public sealed class NativeBlockAllocatorTests
         NativeMemoryStatistics before = NativeMemoryDiagnostics.Snapshot();
         NativeAllocationFailedException error = Assert.Throws<NativeAllocationFailedException>(() =>
             NativeBlockAllocator.Allocate(16, "TypedExtentTest", "Failed", budget,
-                NativeOwnerIdentity.NextWithoutPreparation()));
+                NativeOwnerIdentity.Next(NativeThreadState.Current)));
         Assert.Equal((nuint)16, error.RequestedBytes);
         Assert.Equal("TypedExtentTest", error.OwnerKind);
         Assert.Equal("Failed", error.Operation);
@@ -135,7 +135,7 @@ public sealed class NativeBlockAllocatorTests
     {
         nuint bytes = checked((nuint)count * (nuint)Unsafe.SizeOf<T>());
         NativeMemoryBudget budget = new((long)bytes);
-        long ownerId = NativeOwnerIdentity.NextWithoutPreparation();
+        long ownerId = NativeOwnerIdentity.Next(NativeThreadState.Current);
         NativeMemoryStatistics before = NativeMemoryDiagnostics.Snapshot();
         NativeBlock block = NativeBlockAllocator.Allocate(bytes, "TypedExtentTest", "Acquire", budget, ownerId);
         try

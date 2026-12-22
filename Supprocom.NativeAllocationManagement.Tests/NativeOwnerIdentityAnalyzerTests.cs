@@ -16,13 +16,6 @@ public sealed class NativeOwnerIdentityAnalyzerTests
             {
                 public static void Run()
                 {
-                    NativeMemoryBudget budget = new(16);
-                    if (!budget.TryReserve<int>(1, out NativeMemoryReservation<int>? permission, out _)) return;
-                    _ = permission.Value.Id;
-                    NativeMemoryReservation<int> owner = NativeMemoryReservation<int>.Move(ref permission);
-                    _ = owner.Id;
-                    owner.Dispose();
-                    _ = owner.Id;
                     using NativeWorkspace<int> workspace = new(preLease: 1);
                     workspace.Dispose();
                     _ = workspace.Id;

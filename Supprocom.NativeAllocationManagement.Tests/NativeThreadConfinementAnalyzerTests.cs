@@ -482,25 +482,6 @@ public sealed class NativeThreadConfinementAnalyzerTests
                 public void Dispose() => _pool.Dispose();
             }
 
-            public sealed class ReservationEnvelope : IDisposable
-            {
-                private NativeMemoryReservation<byte>? _payload;
-                public ReservationEnvelope(int size)
-                {
-                    NativeMemoryBudget budget = new(size);
-                    if (!budget.TryReserve<byte>(size, out NativeMemoryReservation<byte>? permission, out _)) return;
-                    try
-                    {
-                        _payload = NativeMemoryReservation<byte>.Move(ref permission);
-                    }
-                    finally
-                    {
-                        permission?.Dispose();
-                    }
-                }
-                public void Dispose() => _payload?.Dispose();
-            }
-
             public static class Patterns
             {
                 public static int SynchronousFlow()
@@ -534,7 +515,6 @@ public sealed class NativeThreadConfinementAnalyzerTests
                         after = second.Read(static v => v[0]);
                     }
 
-                    using ReservationEnvelope envelope = new(64);
                     return before + after;
                 }
             }

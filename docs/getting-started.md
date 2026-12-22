@@ -491,7 +491,7 @@ Read the data through the transfer. `Access` and `Read` give you a view that is 
 int count = output.Read(static view => view.AsSpan().Length);
 ```
 
-A helper that receives `view.AsSpan()` must declare the parameter `scoped` (as `Upload` does above); otherwise the analyzer reports [NAM1024](diagnostics/NAM1024.md).
+A helper that receives `view.AsSpan()` must declare the parameter `scoped` (as `Upload` does above).
 
 ### 5. Dispose
 
@@ -579,7 +579,6 @@ static uint Consume(NativeTransfer<uint> data)
 |---|---|---|
 | Create | Assign into a local | [NAM1026](diagnostics/NAM1026.md) |
 | Hand over | Move, never copy | [NAM1021](diagnostics/NAM1021.md), [NAM1023](diagnostics/NAM1023.md) |
-| Use | The view from `Access` or `Read` stays in the callback | [NAM1024](diagnostics/NAM1024.md) |
 | End | Every path disposes the transfer or moves it on | [NAM1025](diagnostics/NAM1025.md) |
 | End | Do not use a transfer after `Dispose` or `Move` | [NAM1022](diagnostics/NAM1022.md) |
 | Pass | Take it by value, not `in`, `ref` or `out` | [NAM1027](diagnostics/NAM1027.md) |

@@ -82,28 +82,6 @@ public sealed class NativeMemoryTraceTests
     }
 
     [Fact]
-    public void EmptyPermissionMoveAndReturnKeepIdentityWithoutFabricatingBackingEvents()
-    {
-        NativeMemoryBudget budget = new(0, traceCapacity: 1);
-        Assert.True(budget.TryReserve<int>(0, out NativeMemoryReservation<int>? source, out _));
-        long id = source.Value.Id;
-        NativeMemoryReservation<int> moved = NativeMemoryReservation<int>.Move(ref source);
-        Assert.Null(source);
-        Assert.Equal(id, moved.Id);
-        moved.Dispose();
-        NativeMemoryBudgetStatistics snapshot = budget.CaptureStatistics();
-        Assert.Equal(0, snapshot.CommittedBytes);
-        Assert.Equal(0, snapshot.ReservedBytes);
-        Assert.Equal(0, snapshot.AllocationCount);
-        Assert.Equal(0, snapshot.FreeCount);
-        Assert.Equal(1, snapshot.TraceCount);
-        Span<NativeMemoryTraceEvent> events = stackalloc NativeMemoryTraceEvent[1];
-        Assert.Equal(1, budget.CopyTraceTo(events));
-        Assert.Equal(NativeMemoryTraceKind.ReservationCancelled, events[0].Kind);
-        Assert.Equal((nuint)0, events[0].RequestedBytes);
-    }
-
-    [Fact]
     public void FastPoolInitializationProbeReportsTheActualActiveState()
     {
         using NativePool<int> pool = new(returnMemoryOnDispose: NativeMemoryReturn.Free);

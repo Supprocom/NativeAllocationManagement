@@ -36,7 +36,6 @@ Budgeted constructors take every argument; none is optional.
 | `NativeArena` with exact lane bounds | [prepared arenas](prepared-arenas.md) |
 | `NativeArena` that grows and trims | [arena retention policy](arena-retention-policy.md) |
 | Sharing a budgeted transfer | [immutable sharing](immutable-sharing.md) |
-| Declared payloads, admitted before you produce them | [application admission](application-admission.md) |
 | Several typed fields in one backing block | [typed layouts](typed-layouts.md) |
 
 ## When the budget is full
@@ -144,7 +143,7 @@ for (int index = 0; index < count; index++)
 |---|---|
 | `Sequence` | Event number. |
 | `TimestampTicks` | `Stopwatch` ticks; divide by `Stopwatch.Frequency`. Not UTC. |
-| `Kind` | What happened: `Admitted`, `Allocated`, `Reallocated`, `Released`, `Rejected`, `AcquisitionFailed`, plus sharing, reservation, page and generation kinds. |
+| `Kind` | What happened: `Admitted`, `Allocated`, `Reallocated`, `Released`, `Rejected`, `AcquisitionFailed`, plus sharing, page and generation kinds. |
 | `RequestedBytes` | The size the event is about. Backing and admission events use the full native block; layout and copy events use the data size. |
 | `PreviousBytes` | The extent before a `Reallocated` event; zero for every other kind. |
 | `CommittedBytes`, `ReservedBytes` | Budget totals after the transition. |

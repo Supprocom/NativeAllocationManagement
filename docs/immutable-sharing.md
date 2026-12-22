@@ -74,7 +74,7 @@ if (first.TrySlice(offset: 1, length: 2, out NativeShared<int> middle, out _))
 ```
 
 ```csharp
-// WRONG, does not compile: NAM1024 (the span leaves the callback)
+// WRONG, does not compile (the span leaves the callback)
 first.Access(static view => Keep(view.AsSpan()));
 
 static void Keep(ReadOnlySpan<int> values) { }
@@ -152,7 +152,6 @@ It returns `false` when `budget` cannot hold the copy, and copies nothing. Other
 |---|---|---|
 | [NAM1021](diagnostics/NAM1021.md) | copying an owner by assignment | call `TryShare`, `TrySlice` or `TryUpgrade` |
 | [NAM1022](diagnostics/NAM1022.md) | using a source after `Create` consumed it, or an owner after `Dispose` | stop using it |
-| [NAM1024](diagnostics/NAM1024.md) | a read view escaping its callback | copy the data out |
 | [NAM1025](diagnostics/NAM1025.md) | an owner or observer that is never disposed | `Dispose()` on every path |
 | [NAM1050](diagnostics/NAM1050.md) | using a `Try` output without checking the result | use it only in the `true` branch |
 

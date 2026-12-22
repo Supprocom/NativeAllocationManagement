@@ -82,7 +82,7 @@ internal static unsafe class NativeLargeBlocks
     // A budgeted owner takes only a block of exactly the length it reserved, so a
     // budget commits what its owners asked for, whatever other threads returned.
     // Unbudgeted owners take a block up to extraBytes longer. A budget that
-    // traces takes nothing. Reservations pass extraBytes 0 too.
+    // traces takes nothing.
     internal static void* TryTake(
         nuint byteLength, nuint extraBytes, NativeMemoryBudget? budget,
         out nuint blockBytes, out long metricsEpoch)

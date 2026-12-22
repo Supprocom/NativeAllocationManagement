@@ -217,7 +217,7 @@ internal static class NativeCapacityDiagnosticOracle
     }
 
     internal static void Verify<TActual, TExpected>(TActual actual, TExpected expected, string stage) =>
-        NativeAdmissionDiagnosticOracle.Verify(actual, expected, stage);
+        NativeFieldDiagnosticOracle.Verify(actual, expected, stage);
 
     private static void VerifyIncompleteArena(int traceCapacity)
     {

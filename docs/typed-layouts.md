@@ -77,7 +77,7 @@ NativeLayoutField<int> foreign = new NativeLayoutBuilder(1).Add<int>(4);
 // WRONG: throws ArgumentException (the field belongs to another layout)
 owner.Read(foreign, static (view, field) => view.Region(field).Length);
 
-// WRONG, does not compile: NAM1024 (the span leaves the callback)
+// WRONG, does not compile (the span leaves the callback)
 owner.Access(weights, static (view, field) => Keep(view.Region(field)));
 
 static void Keep(Span<float> values) { }
@@ -127,7 +127,6 @@ NativeLayoutOwner leaked = NativeLayoutReservation.Activate(
 | ID | What it catches | How to fix |
 |---|---|---|
 | [NAM1050](diagnostics/NAM1050.md) | using the permission without checking the `TryReserve` result (an unguarded permission also fires NAM1025) | use it only in the `true` branch |
-| [NAM1024](diagnostics/NAM1024.md) | a view or writer escaping its callback | copy the data out |
 | [NAM1025](diagnostics/NAM1025.md) | an owner that is never disposed or moved | `using` or `Dispose()` |
 
 ## Terms

@@ -29,41 +29,6 @@ public sealed class NativeBudgetDiagnosticContractTests
         finally { NativeMemoryTestHooks.Reset(); }
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(4)]
-    public void ApplicationBackendFailureKeepsPendingAdmissionForRetry(int traceCapacity)
-    {
-        NativeMemoryBudget budget = new(16, traceCapacity);
-        Assert.True(budget.TryReserve<int>(4, out NativeMemoryReservation<int>? permission, out _));
-        NativeBudgetDiagnosticOracle.Expected expected = NativeBudgetDiagnosticOracle.Expected.Empty(budget.Id, 16, traceCapacity)
-            with
-        { ReservedBytes = 16, PeakAdmittedBytes = 16, FailedAllocationCount = 1 };
-        try
-        {
-            using (NativeMemoryReservation<int> reservation = NativeMemoryReservation<int>.Move(ref permission))
-            {
-                NativeMemoryTestHooks.FailNextAllocation();
-                Assert.Throws<NativeAllocationFailedException>(() => reservation.PrepareBacking());
-                NativeBudgetDiagnosticOracle.Verify(budget, expected.WithEvents(3), "application-backend-failure:still-pending");
-                reservation.PrepareBacking();
-                expected = expected with
-                {
-                    ReservedBytes = 0,
-                    CommittedBytes = 16,
-                    PeakCommittedBytes = 16,
-                    AllocationCount = 1,
-                    AcquiredBackingBytes = 16,
-                    ActiveAllocationCount = 1
-                };
-                NativeBudgetDiagnosticOracle.Verify(budget, expected.WithEvents(5), "application-backend-failure:retry-prepared");
-            }
-            expected = expected with { CommittedBytes = 0, ActiveAllocationCount = 0, FreeCount = 1 };
-            NativeBudgetDiagnosticOracle.Verify(budget, expected.WithEvents(7), "application-backend-failure:cancelled-and-released");
-        }
-        finally { NativeMemoryTestHooks.Reset(); }
-    }
-
     [Fact]
     public void IdentityExhaustionCannotWrapOrChangeExistingBudget()
     {
@@ -105,7 +70,7 @@ public sealed class NativeBudgetDiagnosticContractTests
         foreach (string key in new[] { "scope", "consistency", "resetPolicy", "availability", "unreviewedScope" })
             Assert.False(string.IsNullOrWhiteSpace(contract.GetProperty(key).GetString()), key);
         Assert.True(File.Exists(Path.Combine(root, contract.GetProperty("oracleSource").GetString()!)));
-        foreach (string key in new[] { "wholeSnapshotProof", "ordinaryFaultProof", "applicationFaultProof", "packageProof" })
+        foreach (string key in new[] { "wholeSnapshotProof", "ordinaryFaultProof", "packageProof" })
             VerifyTestReference(contract.GetProperty(key).GetString()!);
 
         string[] actual = typeof(NativeMemoryBudgetStatistics).GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)

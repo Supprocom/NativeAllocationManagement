@@ -6,48 +6,6 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 public sealed class NativeBackingCorrelationTests
 {
     [Fact]
-    public void DirectBlockOrdinalsSurviveReplacementMovementAndReturn()
-    {
-        NativeMemoryBudget budget = new(256, traceCapacity: 32);
-        using NativeWorkspace<byte> workspace = new(budget, 8);
-        Assert.True(budget.TryReserve<int>(4, out NativeMemoryReservation<int>? source, out _));
-        long workspaceId = workspace.Id;
-        long reservationId = source.Value.Id;
-        Assert.NotEqual(workspaceId, reservationId);
-        workspace.Dispose();
-        source.Value.PrepareBacking();
-        NativeMemoryReservation<int> moved = NativeMemoryReservation<int>.Move(ref source);
-        try
-        {
-            Assert.Null(source);
-            Assert.Equal(reservationId, moved.Id);
-        }
-        finally { moved.Dispose(); }
-
-        Span<NativeMemoryTraceEvent> events = stackalloc NativeMemoryTraceEvent[32];
-        int count = budget.CopyTraceTo(events);
-        int physicalEvents = 0;
-        foreach (ref readonly NativeMemoryTraceEvent entry in events[..count])
-        {
-            if (entry.Kind is NativeMemoryTraceKind.Allocated or NativeMemoryTraceKind.Reallocated or NativeMemoryTraceKind.Released)
-            {
-                Assert.Equal(1L, entry.AllocationOrdinal);
-                Assert.True(entry.OwnerId == workspaceId || entry.OwnerId == reservationId);
-                Assert.NotEqual((nuint)0, entry.RequestedBytes);
-                physicalEvents++;
-            }
-        }
-        Assert.Equal(4, physicalEvents);
-        NativeMemoryBudgetStatistics statistics = budget.CaptureStatistics();
-        Assert.Equal(0, statistics.CommittedBytes);
-        Assert.Equal(0, statistics.ReservedBytes);
-        Assert.Equal(2, statistics.AllocationCount);
-        Assert.Equal(0, statistics.ReallocationCount);
-        Assert.Equal(2, statistics.FreeCount);
-        Assert.Equal(0, statistics.DroppedTraceEventCount);
-    }
-
-    [Fact]
     public void EmptyFailedAndRefusedAcquisitionsHaveNoInventedBackingIdentity()
     {
         NativeMemoryTestHooks.Reset();

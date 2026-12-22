@@ -19,8 +19,7 @@ internal static unsafe class NativeBlockAllocator
         string operation,
         NativeMemoryBudget? budget = null,
         long ownerId = 0,
-        bool alreadyReserved = false,
-        bool reuseExact = false)
+        bool alreadyReserved = false)
     {
         ValidateMetricsLength(byteLength);
         if (byteLength == 0)
@@ -44,12 +43,12 @@ internal static unsafe class NativeBlockAllocator
                 throw CreateAllocationFailure(byteLength, ownerKind, operation);
             }
 
-            // A budgeted owner or a reservation takes a kept block of exactly this length,
+            // A budgeted owner takes a kept block of exactly this length,
             // still counted from when it was kept.
             nuint keptBytes = 0;
-            memory = budget is null && !reuseExact
+            memory = budget is null
                 ? null
-                : NativeLargeBlocks.TryTake(byteLength, reuseExact ? 0 : byteLength, budget, out keptBytes, out metricsEpoch);
+                : NativeLargeBlocks.TryTake(byteLength, byteLength, budget, out keptBytes, out metricsEpoch);
             if (memory != null)
             {
                 byteLength = keptBytes;
@@ -350,7 +349,6 @@ internal struct NativeBlockSlot
     internal readonly IntPtr Pointer => _pointer;
     internal readonly nuint ByteLength => _byteLength;
     internal readonly long MetricsEpoch => _metricsEpoch;
-    internal readonly NativeMemoryBudget? Budget => _budget;
     internal readonly NativeBlock Value => new(_pointer, _byteLength, _metricsEpoch, _budget, _ownerId);
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -364,14 +362,6 @@ internal struct NativeBlockSlot
     }
 
     internal void SetPointer(IntPtr pointer) => _pointer = pointer;
-
-    // Keeps numeric identity and extent, drops the pointer and the budget.
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    internal void Detach()
-    {
-        _pointer = IntPtr.Zero;
-        if (_budget is not null) _budget = null;
-    }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     internal void Clear()

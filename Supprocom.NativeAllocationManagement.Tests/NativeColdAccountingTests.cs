@@ -26,7 +26,7 @@ public sealed class NativeColdAccountingTests
             Assert.Null(ThreadAccounting());
             NativeMemoryStatistics before = NativeMemoryDiagnostics.Snapshot();
             NativeBlock block = NativeBlockAllocator.Allocate((nuint)length, "AccountingTest", "PhysicalOnly",
-                ownerId: NativeOwnerIdentity.NextWithoutPreparation());
+                ownerId: NativeOwnerIdentity.Next(NativeThreadState.Current));
             try
             {
                 NativeMemoryStatistics acquired = NativeMemoryDiagnostics.Snapshot();

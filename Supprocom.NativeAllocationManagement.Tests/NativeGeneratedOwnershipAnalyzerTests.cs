@@ -6,7 +6,7 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 public sealed class NativeGeneratedOwnershipAnalyzerTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData("NativeMemoryReservation<int>")]
+    [InlineData("NativeChannelLease<int>")]
     public async Task GeneratedParameterProgramsPreserveEveryOwnershipObligation(string type)
     {
         ArgumentNullException.ThrowIfNull(type);
@@ -30,34 +30,6 @@ public sealed class NativeGeneratedOwnershipAnalyzerTests(ITestOutputHelper outp
             string member = $"public static void Run({modifier} {type} owner) {{ {body} }}";
             await VerifyAsync(type, modifier, Wrap(member), ["NAM1027"]);
         }
-    }
-
-    [Theory]
-    [InlineData("NativeMemoryReservation<int>")]
-    public async Task IdentityRequiresARealControlButNotLivePayloadAuthority(string type)
-    {
-        ArgumentNullException.ThrowIfNull(type);
-        string defaultIdentity = Wrap($"public static void Run() {{ {type} owner = default; _ = owner.Id; }}");
-        await VerifyAsync(type, "default-identity", defaultIdentity, ["NAM1022"]);
-        string endedIdentity = Wrap($"public static void Run({type} owner) {{ owner.Dispose(); _ = owner.Id; }}");
-        await VerifyAsync(type, "ended-identity", endedIdentity, []);
-    }
-
-    [Theory]
-    [InlineData("NativeMemoryReservation<int>", "budget.TryReserve<int>(1, out NativeMemoryReservation<int>? owner, out _)")]
-    public async Task UnguardedAdmissionDoesNotEstablishIdentity(string type, string acquisition)
-    {
-        ArgumentNullException.ThrowIfNull(type);
-        ArgumentNullException.ThrowIfNull(acquisition);
-        string source = Wrap($$"""
-            public static void Run(NativeMemoryBudget budget)
-            {
-                {{acquisition}};
-                _ = owner.Value.Id;
-                owner?.Dispose();
-            }
-            """);
-        await VerifyAsync(type, "unguarded-identity", source, ["NAM1050"]);
     }
 
     private async Task VerifyAsync(string type, string operation, string source, string[] expected)

@@ -24,7 +24,6 @@ Each NAM analyzer diagnostic has a page with a wrong and a right example.
 | [NAM1021](NAM1021.md) | error | A transfer copied instead of moved |
 | [NAM1022](NAM1022.md) | error | A transfer used after `Dispose` or `Move` |
 | [NAM1023](NAM1023.md) | error | `Move` of a transfer that was already moved or disposed |
-| [NAM1024](NAM1024.md) | error | A transfer view or span that leaves its callback |
 | [NAM1025](NAM1025.md) | error | A transfer not disposed or moved on every path |
 | [NAM1026](NAM1026.md) | error | A transfer not assigned to a local |
 | [NAM1027](NAM1027.md) | error | A transfer parameter declared `in`, `ref` or `out` |

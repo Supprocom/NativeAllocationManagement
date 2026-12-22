@@ -9,8 +9,6 @@ internal static class NativeBudgetDiagnosticOracle
     internal static void Run(int traceCapacity)
     {
         RunWorkspace(traceCapacity);
-        RunPendingReservation(traceCapacity);
-        RunPreparedReservation(traceCapacity);
     }
 
     private static void RunWorkspace(int traceCapacity)
@@ -62,61 +60,6 @@ internal static class NativeBudgetDiagnosticOracle
         }
         expected = expected with { CommittedBytes = 0, ActiveAllocationCount = 0, FreeCount = 2 };
         Verify(budget, expected.WithEvents(7), "workspace:released");
-        VerifyTraceCopy(budget, expected.WithEvents(7), eventCount: 7);
-    }
-
-    private static void RunPendingReservation(int traceCapacity)
-    {
-        NativeMemoryBudget budget = new(16, traceCapacity);
-        Expected expected = Expected.Empty(budget.Id, 16, traceCapacity);
-        Verify(budget, expected, "pending:initial");
-        if (!budget.TryReserve<int>(4, out NativeMemoryReservation<int>? permission, out NativeMemoryAdmissionExhaustionReason reason))
-            throw new InvalidOperationException("Pending permission was not admitted.");
-        using (NativeMemoryReservation<int> reservation = NativeMemoryReservation<int>.Move(ref permission))
-        {
-            if (reason != NativeMemoryAdmissionExhaustionReason.None)
-                throw new InvalidOperationException("Successful permission reported a refusal reason.");
-            expected = expected with { ReservedBytes = 16, PeakAdmittedBytes = 16 };
-            Verify(budget, expected.WithEvents(2), "pending:admitted-and-moved");
-        }
-        expected = expected with { ReservedBytes = 0 };
-        Verify(budget, expected.WithEvents(3), "pending:cancelled-without-acquisition");
-        VerifyTraceCopy(budget, expected.WithEvents(3), eventCount: 3);
-    }
-
-    private static void RunPreparedReservation(int traceCapacity)
-    {
-        NativeMemoryBudget budget = new(16, traceCapacity);
-        Expected expected = Expected.Empty(budget.Id, 16, traceCapacity);
-        if (!budget.TryReserve<int>(4, out NativeMemoryReservation<int>? permission, out _))
-            throw new InvalidOperationException("Prepared permission was not admitted.");
-        using (NativeMemoryReservation<int> reservation = NativeMemoryReservation<int>.Move(ref permission))
-        {
-            expected = expected with { ReservedBytes = 16, PeakAdmittedBytes = 16 };
-            Verify(budget, expected.WithEvents(2), "prepared:admitted-and-moved");
-            if (budget.TryReserve<byte>(1, out NativeMemoryReservation<byte>? refused, out NativeMemoryAdmissionExhaustionReason reason))
-            {
-                using NativeMemoryReservation<byte> unexpected = NativeMemoryReservation<byte>.Move(ref refused);
-                throw new InvalidOperationException("A pending reservation did not constrain admission.");
-            }
-            if (reason != NativeMemoryAdmissionExhaustionReason.NativeByteCapacity)
-                throw new InvalidOperationException("Capacity refusal reported a different reason.");
-            expected = expected with { RejectedAllocationCount = 1 };
-            Verify(budget, expected.WithEvents(3), "prepared:refused");
-            reservation.PrepareBacking();
-            expected = expected with
-            {
-                ReservedBytes = 0,
-                CommittedBytes = 16,
-                PeakCommittedBytes = 16,
-                AllocationCount = 1,
-                AcquiredBackingBytes = 16,
-                ActiveAllocationCount = 1
-            };
-            Verify(budget, expected.WithEvents(5), "prepared:acquired-unpublished");
-        }
-        expected = expected with { CommittedBytes = 0, ActiveAllocationCount = 0, FreeCount = 1 };
-        Verify(budget, expected.WithEvents(7), "prepared:cancelled-and-released");
         VerifyTraceCopy(budget, expected.WithEvents(7), eventCount: 7);
     }
 

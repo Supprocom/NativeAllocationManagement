@@ -27,7 +27,7 @@ using Pooled<float> native = NativePool<float>.Shared.Rent(1_024, 0f);
 | One initialized block that moves between owners or threads | `NativeTransfer<T>` | [Unique ownership](unique-ownership.md) |
 | One block read by several independent owners | `NativeShared<T>`, `NativeWeak<T>` | [Immutable sharing](immutable-sharing.md) |
 | Several arrays of different types with one lifetime | `NativeLayout` | [Typed layouts](typed-layouts.md) |
-| A cap on total native bytes | `NativeMemoryBudget` | [Memory budgets](memory-budgets.md), [Application admission](application-admission.md) |
+| A cap on total native bytes | `NativeMemoryBudget` | [Memory budgets](memory-budgets.md) |
 
 ## Rules of thumb
 

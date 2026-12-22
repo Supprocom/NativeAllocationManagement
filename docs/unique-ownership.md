@@ -56,7 +56,7 @@ Pass a transfer to a method as an ordinary by-value parameter. The method then o
 `Read` returns a result and `Access` returns nothing. Both lend you a view that is valid only inside the callback.
 
 ```csharp
-// WRONG, does not compile: NAM1024 (the span leaves the callback)
+// WRONG, does not compile (the span leaves the callback)
 owner.Access(static view => Keep(view.AsSpan()));
 
 static void Keep(ReadOnlySpan<int> values) { }
@@ -118,7 +118,6 @@ A pooled transfer can sit in a larger shared segment. Do not add up `OwnedBackin
 | [NAM1021](diagnostics/NAM1021.md) | copying a transfer by assignment | `NativeTransfer<T>.Move(ref source)` |
 | [NAM1022](diagnostics/NAM1022.md) | using a transfer after dispose or move, or disposing twice | stop using the value after `Dispose` or `Move` |
 | [NAM1023](diagnostics/NAM1023.md) | `Move` from a source that is already empty | move from a source that still owns |
-| [NAM1024](diagnostics/NAM1024.md) | a callback view escaping its callback | copy the data out, or mark the helper parameter `scoped` |
 | [NAM1025](diagnostics/NAM1025.md) | a path that neither disposes nor moves | `using`, `Dispose()` or `Move` |
 | [NAM1026](diagnostics/NAM1026.md) | a transfer acquired straight into a field, collection or expression | acquire into a local, then move |
 | [NAM1027](diagnostics/NAM1027.md) | `in`, `ref` or `out` transfer parameters | take it by value |

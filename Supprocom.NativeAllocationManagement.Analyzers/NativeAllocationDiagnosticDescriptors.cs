@@ -98,7 +98,7 @@ internal static class NativeAllocationDiagnosticDescriptors
     internal static readonly DiagnosticDescriptor TransferAlias = Create(
         "NAM1021",
         "Transfer ownership cannot be copied",
-        "Native ownership value '{0}' cannot be copied to '{1}'. Use the matching destructive Move for unique ownership, or an explicit share, observer or upgrade operation for independent shared ownership.");
+        "Native ownership value '{0}' cannot be copied to '{1}'.");
 
     internal static readonly DiagnosticDescriptor InactiveTransferUse = Create(
         "NAM1022",
@@ -118,7 +118,7 @@ internal static class NativeAllocationDiagnosticDescriptors
     internal static readonly DiagnosticDescriptor TransferAcquisitionEscape = Create(
         "NAM1026",
         "Transfer acquisition requires a local source",
-        "'{0}' must initialize a local native ownership capability. Destructively move a unique local before storage, return or channel transfer; use explicit shared acquisition for independent shared ownership.");
+        "'{0}' must initialize a local native ownership capability.");
 
     internal static readonly DiagnosticDescriptor UnsupportedTransferParameter = Create(
         "NAM1027",

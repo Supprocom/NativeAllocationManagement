@@ -163,7 +163,7 @@ internal static class NativeOwnerDiagnosticOracle
     }
 
     internal static void Verify<TActual, TExpected>(TActual actual, TExpected expected, string stage) =>
-        NativeAdmissionDiagnosticOracle.Verify(actual, expected, stage);
+        NativeFieldDiagnosticOracle.Verify(actual, expected, stage);
 
     [StructLayout(LayoutKind.Sequential)]
     internal readonly record struct Statistics

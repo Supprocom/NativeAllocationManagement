@@ -134,25 +134,20 @@ public sealed class NativeExceptionDiagnosticContractTests
     {
         NativeMemoryBudget budget = new(32);
         using NativeWorkspace<byte> owned = new(budget, 8);
-        Assert.True(budget.TryReserve<byte>(16, out NativeMemoryReservation<byte>? pending, out _));
-        NativeMemoryReservation<byte> permission = NativeMemoryReservation<byte>.Move(ref pending);
-        try
-        {
-            NativeMemoryBudgetExceededException failure = Assert.Throws<NativeMemoryBudgetExceededException>(() => new NativeWorkspace<byte>(budget, 9));
-            Assert.Equal(budget.Id, failure.BudgetId);
-            Assert.Equal(32, failure.CapacityBytes);
-            Assert.Equal((nuint)9, failure.RequestedBytes);
-            Assert.Equal(8, failure.AvailableBytes);
-            Assert.Equal(8, budget.CaptureStatistics().CommittedBytes);
-            Assert.Equal(16, budget.CaptureStatistics().ReservedBytes);
-            permission.Dispose();
-            owned.Dispose();
-            Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-            Assert.Equal(0, budget.CaptureStatistics().ReservedBytes);
-            Assert.Equal(8, failure.AvailableBytes);
-            Assert.Equal((nuint)9, failure.RequestedBytes);
-        }
-        finally { if (permission.CaptureSnapshot().BindingIsActive) permission.Dispose(); }
+        budget.Reserve(16);
+        NativeMemoryBudgetExceededException failure = Assert.Throws<NativeMemoryBudgetExceededException>(() => new NativeWorkspace<byte>(budget, 9));
+        Assert.Equal(budget.Id, failure.BudgetId);
+        Assert.Equal(32, failure.CapacityBytes);
+        Assert.Equal((nuint)9, failure.RequestedBytes);
+        Assert.Equal(8, failure.AvailableBytes);
+        Assert.Equal(8, budget.CaptureStatistics().CommittedBytes);
+        Assert.Equal(16, budget.CaptureStatistics().ReservedBytes);
+        budget.Cancel(16);
+        owned.Dispose();
+        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
+        Assert.Equal(0, budget.CaptureStatistics().ReservedBytes);
+        Assert.Equal(8, failure.AvailableBytes);
+        Assert.Equal((nuint)9, failure.RequestedBytes);
     }
 
     [Fact]

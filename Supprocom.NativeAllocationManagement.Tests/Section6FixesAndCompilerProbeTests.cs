@@ -6,12 +6,12 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 public sealed class Section6FixesAndCompilerProbeTests
 {
     [Theory]
-    [InlineData("if (t is var copy) { _ = copy.Id; }")]
-    [InlineData("if (t is { Id: > 0 } copy) { _ = copy.Id; }")]
-    [InlineData("switch (t) { case var copy: _ = copy.Id; break; }")]
-    [InlineData("_ = t switch { var copy => copy.Id };")]
-    [InlineData("if ((t, 1) is (var copy, _)) { _ = copy.Id; }")]
-    [InlineData("if ((t, 1) is var (copy, _)) { _ = copy.Id; }")]
+    [InlineData("if (t is var copy) { _ = copy.Length; }")]
+    [InlineData("if (t is { Length: > 0 } copy) { _ = copy.Length; }")]
+    [InlineData("switch (t) { case var copy: _ = copy.Length; break; }")]
+    [InlineData("_ = t switch { var copy => copy.Length };")]
+    [InlineData("if ((t, 1) is (var copy, _)) { _ = copy.Length; }")]
+    [InlineData("if ((t, 1) is var (copy, _)) { _ = copy.Length; }")]
     public async Task PatternVariableCopiesOfLinearOwnerReportNam1021(string patternSite)
     {
         string source = $$"""
@@ -20,9 +20,8 @@ public sealed class Section6FixesAndCompilerProbeTests
             {
                 public static void Run()
                 {
-                    NativeMemoryBudget budget = new(16);
-                    if (!budget.TryReserve<int>(4, out NativeMemoryReservation<int>? permission, out _)) return;
-                    using NativeMemoryReservation<int> t = NativeMemoryReservation<int>.Move(ref permission);
+                    using NativeChannel<int> channel = new(4);
+                    using NativeChannelLease<int> t = channel.Rent(4, 0);
                     {{patternSite}}
                 }
             }

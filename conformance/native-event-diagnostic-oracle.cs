@@ -15,62 +15,24 @@ internal static class NativeEventDiagnosticOracle
         {
             owner = workspace.Id;
             workspace.Initialize(1, static writer => writer.Fill(42));
-            if (budget.TryReserve<int>(5, out NativeMemoryReservation<int>? denied, out _))
+            bool refused = false;
+            try
             {
-                denied.Value.Dispose();
-                throw new InvalidOperationException("Declared refusal differs.");
+                using NativeWorkspace<int> denied = new(budget, 5);
             }
+            catch (NativeMemoryBudgetExceededException)
+            {
+                refused = true;
+            }
+            if (!refused) throw new InvalidOperationException("Declared refusal differs.");
         }
+        long? refusedOwner = NativeTraceDiagnosticOracle.RefusedOwner(budget, owner);
         return Verify(budget, before,
         [
             Item(NativeMemoryTraceKind.Admitted, 8, 0, 8, owner),
             Item(NativeMemoryTraceKind.Allocated, 8, 8, 0, owner, ordinal: 1),
-            Item(NativeMemoryTraceKind.Rejected, 20, 8, 0, null),
+            Item(NativeMemoryTraceKind.Rejected, 20, 8, 0, refusedOwner),
             Item(NativeMemoryTraceKind.Released, 8, 0, 0, owner, ordinal: 1)
-        ]);
-    }
-
-    internal static NativeMemoryTraceKind[] RunPermission(int traceCapacity)
-    {
-        NativeMemoryBudget budget = new(8, traceCapacity);
-        long before = Stopwatch.GetTimestamp();
-        if (!budget.TryReserve<byte>(8, out NativeMemoryReservation<byte>? source, out _))
-            throw new InvalidOperationException("Declared permission was refused.");
-        long owner = source.Value.Id;
-        NativeMemoryReservation<byte> moved = NativeMemoryReservation<byte>.Move(ref source);
-        try { moved.PrepareBacking(); }
-        finally { moved.Dispose(); source?.Dispose(); }
-        return Verify(budget, before,
-        [
-            Item(NativeMemoryTraceKind.ReservationAdmitted, 8, 0, 8, owner, correlation: owner),
-            Item(NativeMemoryTraceKind.ReservationMoved, 8, 0, 8, owner, correlation: owner),
-            Item(NativeMemoryTraceKind.Allocated, 8, 8, 0, owner, ordinal: 1),
-            Item(NativeMemoryTraceKind.ReservationBackingPrepared, 8, 8, 0, owner, ordinal: 1, correlation: owner),
-            Item(NativeMemoryTraceKind.Released, 8, 0, 0, owner, ordinal: 1),
-            Item(NativeMemoryTraceKind.ReservationCancelled, 8, 0, 0, owner, ordinal: 1, correlation: owner)
-        ]);
-    }
-
-    internal static NativeMemoryTraceKind[] RunCancelled(int traceCapacity, bool prepared)
-    {
-        NativeMemoryBudget budget = new(8, traceCapacity);
-        long before = Stopwatch.GetTimestamp();
-        if (!budget.TryReserve<int>(2, out NativeMemoryReservation<int>? permission, out _))
-            throw new InvalidOperationException("Declared permission was refused.");
-        long owner = permission.Value.Id;
-        try { if (prepared) permission.Value.PrepareBacking(); }
-        finally { permission.Value.Dispose(); }
-        return Verify(budget, before, prepared ?
-        [
-            Item(NativeMemoryTraceKind.ReservationAdmitted, 8, 0, 8, owner, correlation: owner),
-            Item(NativeMemoryTraceKind.Allocated, 8, 8, 0, owner, ordinal: 1),
-            Item(NativeMemoryTraceKind.ReservationBackingPrepared, 8, 8, 0, owner, ordinal: 1, correlation: owner),
-            Item(NativeMemoryTraceKind.Released, 8, 0, 0, owner, ordinal: 1),
-            Item(NativeMemoryTraceKind.ReservationCancelled, 8, 0, 0, owner, ordinal: 1, correlation: owner)
-        ] :
-        [
-            Item(NativeMemoryTraceKind.ReservationAdmitted, 8, 0, 8, owner, correlation: owner),
-            Item(NativeMemoryTraceKind.ReservationCancelled, 8, 0, 0, owner, correlation: owner)
         ]);
     }
 

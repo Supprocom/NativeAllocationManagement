@@ -16,59 +16,45 @@ internal static class NativeTraceDiagnosticOracle
         {
             workspaceOwner = workspace.Id;
             workspace.Initialize(1, static writer => writer.Fill(42));
-            if (budget.TryReserve<int>(5, out NativeMemoryReservation<int>? denied, out _))
+            bool refused = false;
+            try
             {
-                denied.Value.Dispose();
-                throw new InvalidOperationException("Declared refusal differs.");
+                using NativeWorkspace<int> denied = new(budget, 5);
             }
-            if (workspace.Read(static view => view[0]) != 42)
+            catch (NativeMemoryBudgetExceededException)
+            {
+                refused = true;
+            }
+            if (!refused || workspace.Read(static view => view[0]) != 42)
             {
                 throw new InvalidOperationException("Declared refusal differs.");
             }
         }
 
+        long? refusedOwner = RefusedOwner(budget, workspaceOwner);
         Expected[] expected =
         [
             Event(1, before, budget.Id, workspaceOwner, NativeMemoryTraceKind.Admitted, 8, 0, 8),
             Event(2, before, budget.Id, workspaceOwner, NativeMemoryTraceKind.Allocated, 8, 8, 0, ordinal: 1),
-            Event(3, before, budget.Id, null, NativeMemoryTraceKind.Rejected, 20, 8, 0),
+            Event(3, before, budget.Id, refusedOwner, NativeMemoryTraceKind.Rejected, 20, 8, 0),
             Event(4, before, budget.Id, workspaceOwner, NativeMemoryTraceKind.Released, 8, 0, 0, ordinal: 1)
         ];
         VerifyHistory(budget, expected, Stopwatch.GetTimestamp());
     }
 
-    internal static void RunReservation(int traceCapacity)
+    // The refused owner was never constructed, so its identity is taken from
+    // the retained rejection: positive and not the live owner's.
+    internal static long? RefusedOwner(NativeMemoryBudget budget, long liveOwner)
     {
-        NativeMemoryBudget budget = new(8, traceCapacity);
-        long before = Stopwatch.GetTimestamp();
-        if (!budget.TryReserve<int>(2, out NativeMemoryReservation<int>? permission, out _))
-            throw new InvalidOperationException("Declared reservation was refused.");
-        long owner = permission.Value.Id;
-        try { permission.Value.PrepareBacking(); }
-        finally { permission.Value.Dispose(); }
-        Expected[] expected =
-        [
-            Event(1, before, budget.Id, owner, NativeMemoryTraceKind.ReservationAdmitted, 8, 0, 8, correlation: owner),
-            Event(2, before, budget.Id, owner, NativeMemoryTraceKind.Allocated, 8, 8, 0, ordinal: 1),
-            Event(3, before, budget.Id, owner, NativeMemoryTraceKind.ReservationBackingPrepared, 8, 8, 0, ordinal: 1, correlation: owner),
-            Event(4, before, budget.Id, owner, NativeMemoryTraceKind.Released, 8, 0, 0, ordinal: 1),
-            Event(5, before, budget.Id, owner, NativeMemoryTraceKind.ReservationCancelled, 8, 0, 0, ordinal: 1, correlation: owner)
-        ];
-        VerifyHistory(budget, expected, Stopwatch.GetTimestamp());
-    }
-
-    internal static void RunOwnerlessRefusal()
-    {
-        NativeMemoryBudget budget = new(0, traceCapacity: 1);
-        long before = Stopwatch.GetTimestamp();
-        if (budget.TryReserve<int>(1, out NativeMemoryReservation<int>? unexpected, out NativeMemoryAdmissionExhaustionReason reason))
+        NativeMemoryTraceEvent[] retained = new NativeMemoryTraceEvent[budget.CaptureStatistics().TraceCount];
+        int count = budget.CopyTraceTo(retained);
+        for (int index = 0; index < count; index++)
         {
-            unexpected.Value.Dispose();
-            throw new InvalidOperationException("Zero-capacity domain admitted native bytes.");
+            if (retained[index].Kind != NativeMemoryTraceKind.Rejected) continue;
+            Check(retained[index].OwnerId is > 0 && retained[index].OwnerId != liveOwner, "refused owner identity");
+            return retained[index].OwnerId;
         }
-        if (reason != NativeMemoryAdmissionExhaustionReason.NativeByteCapacity)
-            throw new InvalidOperationException("Expected byte refusal was misclassified.");
-        VerifyHistory(budget, [Event(1, before, budget.Id, null, NativeMemoryTraceKind.Rejected, 4, 0, 0)], Stopwatch.GetTimestamp());
+        return null;
     }
 
     internal static Expected Event(long sequence, long lowerClockBound, long budget, long? owner,

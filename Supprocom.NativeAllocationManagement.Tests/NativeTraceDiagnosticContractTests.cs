@@ -13,14 +13,15 @@ public sealed class NativeTraceDiagnosticContractTests
     [InlineData(16)]
     public void DirectOwnershipTransitionsMatchEveryField(int capacity) => NativeTraceDiagnosticOracle.RunDirect(capacity);
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(2)]
-    [InlineData(16)]
-    public void ReservationTransitionsMatchEveryField(int capacity) => NativeTraceDiagnosticOracle.RunReservation(capacity);
-
     [Fact]
-    public void OwnerlessRefusalHasUnavailableIdentitiesNotInventedZeros() => NativeTraceDiagnosticOracle.RunOwnerlessRefusal();
+    public void OwnerlessRefusalHasUnavailableIdentitiesNotInventedZeros()
+    {
+        NativeMemoryBudget budget = new(0, traceCapacity: 1);
+        long before = Stopwatch.GetTimestamp();
+        Assert.False(budget.TryReserve(4, out _));
+        NativeTraceDiagnosticOracle.VerifyHistory(budget,
+            [NativeTraceDiagnosticOracle.Event(1, before, budget.Id, null, NativeMemoryTraceKind.Rejected, 4, 0, 0)], Stopwatch.GetTimestamp());
+    }
 
     [Fact]
     public void RealGenerationZeroDiffersFromUnavailableGeneration()
@@ -41,35 +42,6 @@ public sealed class NativeTraceDiagnosticContractTests
             NativeTraceDiagnosticOracle.Event(4, before, budget.Id, owner, NativeMemoryTraceKind.GenerationReleased, 0, 0, 0, correlation: 0, generation: 0)
         ];
         NativeTraceDiagnosticOracle.VerifyHistory(budget, expected, Stopwatch.GetTimestamp());
-    }
-
-    [Fact]
-    public void FailedBackingPreparationRetainsPermissionChargeAndRetryRecordsOnlyRealAcquisition()
-    {
-        NativeMemoryBudget budget = new(8, traceCapacity: 16);
-        long before = Stopwatch.GetTimestamp();
-        Assert.True(budget.TryReserve<int>(2, out NativeMemoryReservation<int>? permission, out _));
-        long owner = permission.Value.Id;
-        try
-        {
-            NativeMemoryTestHooks.FailNextAllocation();
-            Assert.Throws<NativeAllocationFailedException>(() => permission.Value.PrepareBacking());
-            permission.Value.PrepareBacking();
-        }
-        finally { permission.Value.Dispose(); }
-        NativeTraceDiagnosticOracle.Expected[] expected =
-        [
-            NativeTraceDiagnosticOracle.Event(1, before, budget.Id, owner, NativeMemoryTraceKind.ReservationAdmitted, 8, 0, 8, correlation: owner),
-            NativeTraceDiagnosticOracle.Event(2, before, budget.Id, owner, NativeMemoryTraceKind.ReservationBackingFailed, 8, 0, 8, correlation: owner),
-            NativeTraceDiagnosticOracle.Event(3, before, budget.Id, owner, NativeMemoryTraceKind.Allocated, 8, 8, 0, ordinal: 1),
-            NativeTraceDiagnosticOracle.Event(4, before, budget.Id, owner, NativeMemoryTraceKind.ReservationBackingPrepared, 8, 8, 0, ordinal: 1, correlation: owner),
-            NativeTraceDiagnosticOracle.Event(5, before, budget.Id, owner, NativeMemoryTraceKind.Released, 8, 0, 0, ordinal: 1),
-            NativeTraceDiagnosticOracle.Event(6, before, budget.Id, owner, NativeMemoryTraceKind.ReservationCancelled, 8, 0, 0, ordinal: 1, correlation: owner)
-        ];
-        NativeTraceDiagnosticOracle.VerifyHistory(budget, expected, Stopwatch.GetTimestamp());
-        Assert.Equal(1, budget.CaptureStatistics().AllocationCount);
-        Assert.Equal(1, budget.CaptureStatistics().FailedAllocationCount);
-        Assert.Equal(1, budget.CaptureStatistics().FreeCount);
     }
 
     [Fact]

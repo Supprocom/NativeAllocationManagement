@@ -76,25 +76,6 @@ public sealed class NativeBudgetBackingRequestTests
     }
 
     [Fact]
-    public void PendingFailedAndPreparedPermissionCountBackingExactlyOnce()
-    {
-        NativeMemoryBudget budget = new(16);
-        Assert.True(budget.TryReserve<int>(4, out NativeMemoryReservation<int>? permission, out _));
-        Assert.Equal(0, budget.CaptureStatistics().AcquiredBackingBytes);
-        using (NativeMemoryReservation<int> reservation = NativeMemoryReservation<int>.Move(ref permission))
-        {
-            NativeMemoryTestHooks.FailNextAllocation();
-            try { Assert.Throws<NativeAllocationFailedException>(() => reservation.PrepareBacking()); }
-            finally { NativeMemoryTestHooks.Reset(); }
-            Assert.Equal(0, budget.CaptureStatistics().AcquiredBackingBytes);
-            reservation.PrepareBacking();
-            Assert.Equal(16, budget.CaptureStatistics().AcquiredBackingBytes);
-        }
-        Assert.Equal(16, budget.CaptureStatistics().AcquiredBackingBytes);
-        Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-    }
-
-    [Fact]
     public void RetainedReuseAndSnapshotsDoNotAddRequestBytesOrAllocate()
     {
         NativeMemoryBudget budget = new(16);

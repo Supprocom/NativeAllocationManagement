@@ -41,7 +41,6 @@ static Supprocom.NativeAllocationManagement.NativeMappedFile.OpenReadWrite(strin
 *REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.PeakInitializedPayloadBytes.get -> long
 *REMOVED*Supprocom.NativeAllocationManagement.NativeOwnerStatistics.PeakInitializedPayloadBytes.init -> void
 *REMOVED*Supprocom.NativeAllocationManagement.NativeSharingStatistics.PeakInitializedPayloadBytes.get -> long
-Supprocom.NativeAllocationManagement.NativeMemoryBudget.TryReserve<T>(int length, System.TimeSpan timeout, System.Threading.CancellationToken cancellationToken, out Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>? reservation, out Supprocom.NativeAllocationManagement.NativeMemoryAdmissionExhaustionReason reason) -> bool
 *REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.BeginSequentialRange(int start, int length) -> Supprocom.NativeAllocationManagement.NativeSequentialLeaseWriter<T>
 *REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.InitializeRemaining(Supprocom.NativeAllocationManagement.NativeSpanInitializer<T>! initializer) -> void
 *REMOVED*Supprocom.NativeAllocationManagement.NativeLeaseWriter<T>.ReadInitializedSpan(int start, int length) -> System.ReadOnlySpan<T>
@@ -646,3 +645,95 @@ Supprocom.NativeAllocationManagement.NativeLayoutField<T>.Offset.get -> int
 Supprocom.NativeAllocationManagement.NativeLayoutField<T>.Length.get -> int
 Supprocom.NativeAllocationManagement.NativeLayoutField<T>.In(System.Span<byte> block) -> System.Span<T>
 Supprocom.NativeAllocationManagement.NativeLayoutField<T>.In(System.ReadOnlySpan<byte> block) -> System.ReadOnlySpan<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>.NativeMemoryReservation() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.ReservationCancelled = 26 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.ReservationInitializationFailed = 27 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.ReservationAbandoned = 28 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.ReservationReturnFailed = 29 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.ReservationAuthorityExhausted = 30 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.NativeMemoryAdmissionStatistics() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.BudgetId.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.CapacityBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.OutstandingReservationCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.PeakOutstandingReservationCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.PendingBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.PeakPendingBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.PreparedUnpublishedBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.PeakPreparedUnpublishedBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.AdmittedReservationCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.RejectedReservationCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.ControlPreparationFailureCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.BackingPreparationCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.BackingPreparationFailureCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.BackendAllocationFailureCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.ActivationCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.CancelledReservationCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.InitializationFailureCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.AbandonedReservationCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.ReturnFailureCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.HistoryOverflowed.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.LedgerFieldBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.BudgetAdmissionFieldBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.Equals(Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics other) -> bool
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.Equals(object obj) -> bool
+*REMOVED*override Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.GetHashCode() -> int
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.ToString() -> string
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.operator ==(Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics left, Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics right) -> bool
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics.operator !=(Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics left, Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics right) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.NativeMemoryReservationStatistics() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.BudgetId.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.OwnerId.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.BindingVersion.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.AuthorityVersion.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.BindingIsActive.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.Outcome.get -> Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.DeclaredLength.get -> int
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.RequestedBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.ReservedBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.OwnedBackingBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.PeakOwnedBackingBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.BackingIsPrepared.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.ReservationMoveCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.BackingPreparationFailureCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.HasReservationReturnObligation.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.ReturnFailureCount.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.HistoryOverflowed.get -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.ControlFieldBytes.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.Equals(Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics other) -> bool
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.Equals(object obj) -> bool
+*REMOVED*override Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.GetHashCode() -> int
+*REMOVED*~override Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.ToString() -> string
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.operator ==(Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics left, Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics right) -> bool
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics.operator !=(Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics left, Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics right) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionExhaustionReason
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionExhaustionReason.None = 0 -> Supprocom.NativeAllocationManagement.NativeMemoryAdmissionExhaustionReason
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryAdmissionExhaustionReason.NativeByteCapacity = 1 -> Supprocom.NativeAllocationManagement.NativeMemoryAdmissionExhaustionReason
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome.None = 0 -> Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome.Pending = 1 -> Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome.Prepared = 2 -> Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome.Activated = 3 -> Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome.Cancelled = 4 -> Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome.InitializationFailed = 5 -> Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome.Abandoned = 6 -> Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome.PreparationFailed = 7 -> Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome.AuthorityExhausted = 8 -> Supprocom.NativeAllocationManagement.NativeMemoryReservationOutcome
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>.Id.get -> long
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>.PrepareBacking(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>.Dispose() -> void
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>.CaptureSnapshot() -> Supprocom.NativeAllocationManagement.NativeMemoryReservationStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>.TryCompletePayloadReturn() -> bool
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>.Move(ref Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>? source) -> Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>
+*REMOVED*static Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>.Activate(ref Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>? source, Supprocom.NativeAllocationManagement.NativeLeaseInitializer<T>! initializer, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Supprocom.NativeAllocationManagement.NativeTransfer<T>
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryBudget.TryReserve<T>(int length, out Supprocom.NativeAllocationManagement.NativeMemoryReservation<T>? reservation, out Supprocom.NativeAllocationManagement.NativeMemoryAdmissionExhaustionReason reason) -> bool
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryBudget.CaptureAdmissionStatistics() -> Supprocom.NativeAllocationManagement.NativeMemoryAdmissionStatistics
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.ReservationAdmitted = 19 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.ReservationPreparationFailed = 20 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.ReservationBackingPrepared = 21 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.ReservationBackingFailed = 22 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.ReservationMoved = 23 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.ReservationActivated = 24 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind
+*REMOVED*Supprocom.NativeAllocationManagement.NativeMemoryTraceKind.ReservationReturned = 25 -> Supprocom.NativeAllocationManagement.NativeMemoryTraceKind

@@ -108,7 +108,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         Owner = PoolLike | Region | Arena,
         Handle = PooledHandle | LocalHandle | ArenaHandle,
         TrackedParameter = Owner | Transfer | Workspace,
-        StableIdentity = Workspace | Transfer,
+        StableIdentity = Workspace,
         Tracked = Owner | Handle | Transfer | Workspace | TrackedView,
     }
 
@@ -155,16 +155,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             ChannelLease = T("NativeChannelLease`1", TypeRole.Transfer);
             Local = T("Local`1", TypeRole.LocalHandle);
             ArenaLease = T("ArenaLease`1", TypeRole.ArenaHandle);
-            Reservation = T("NativeMemoryReservation`1", TypeRole.Transfer);
-            MemoryBudget = T("NativeMemoryBudget");
             ReadOnlyLeaseView = T("NativeReadOnlyLeaseView`1", TypeRole.TrackedView);
             Workspace = T("NativeWorkspace`1", TypeRole.Workspace);
             PoolPreparation = T("NativePoolPreparation");
             LeaseOperations = T("NativeLeaseOperations");
             ReceiverBorrow = T("NativeReceiverBorrowAttribute");
-            ConcurrentQueue = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentQueue`1");
-            ConcurrentStack = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentStack`1");
-            ConcurrentBag = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentBag`1");
         }
 
         internal INamedTypeSymbol Disposable { get; }
@@ -185,16 +180,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal INamedTypeSymbol? ChannelLease { get; }
         internal INamedTypeSymbol? Local { get; }
         internal INamedTypeSymbol? ArenaLease { get; }
-        internal INamedTypeSymbol? Reservation { get; }
-        internal INamedTypeSymbol? MemoryBudget { get; }
         internal INamedTypeSymbol? ReadOnlyLeaseView { get; }
         internal INamedTypeSymbol? Workspace { get; }
         internal INamedTypeSymbol? PoolPreparation { get; }
         internal INamedTypeSymbol? LeaseOperations { get; }
         internal INamedTypeSymbol? ReceiverBorrow { get; }
-        internal INamedTypeSymbol? ConcurrentQueue { get; }
-        internal INamedTypeSymbol? ConcurrentStack { get; }
-        internal INamedTypeSymbol? ConcurrentBag { get; }
 
         internal ConcurrentDictionary<ISymbol, bool> ProvenWorkspaceFields { get; } =
             new(SymbolEqualityComparer.Default);
@@ -310,7 +300,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private Dictionary<ISymbol, OwnerState> _owners = new(SymbolEqualityComparer.Default);
         private Dictionary<ISymbol, HandleState> _handles = new(SymbolEqualityComparer.Default);
         private Dictionary<ISymbol, TransferState> _transfers = new(SymbolEqualityComparer.Default);
-        private readonly Dictionary<ISymbol, bool> _boundedTransferChannelProvenance =
             new(SymbolEqualityComparer.Default);
         private readonly HashSet<string> _lifecycleSummaryVisiting = new(StringComparer.Ordinal);
         private readonly HashSet<string> _nonRetainingOwnerParameterVisiting =
@@ -329,7 +318,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private readonly HashSet<string> _reported = new(StringComparer.Ordinal);
         private readonly HashSet<ISymbol> _reportedScopedCompletions = new(SymbolEqualityComparer.Default);
         private readonly HashSet<ISymbol> _reportedRegionParameters = new(SymbolEqualityComparer.Default);
-        private readonly HashSet<IInvocationOperation> _preprocessedTransferInvocations = [];
         private Dictionary<TextSpan, IArgumentOperation>?
             _sourceTransferDestinationArguments;
         private readonly Dictionary<ControlFlowRegion, List<FinallyAnalysisCacheEntry>>
@@ -1107,7 +1095,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             if (!TryGetBranchCondition(branch, out IOperation? condition, out bool acquired)
                 || condition is not IInvocationOperation invocation
-                || !IsPreparedTryAcquisition(invocation) && !IsSharingTryAcquisition(invocation))
+                || !IsPreparedTryAcquisition(invocation) && !IsChannelLeaseTryRead(invocation))
             {
                 return;
             }
@@ -2333,8 +2321,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 base.VisitInvocation(operation);
                 return;
             }
-            bool transferWasPreprocessed = _preprocessedTransferInvocations.Remove(operation);
-            if (IsApplicationTryAcquisition(operation))
+            if (IsChannelLeaseTryRead(operation))
             {
                 RegisterConditionalTransferOutputs(operation);
             }
@@ -2350,15 +2337,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 ProcessChannelSend(operation, isTryWrite: true);
             }
-            else if (!transferWasPreprocessed && IsTransferMoveInvocation(operation))
-            {
-                ProcessTransferMove(operation);
-            }
-            else if (!transferWasPreprocessed
-                && (IsNativeTransfer(operation.TargetMethod.ContainingType)
-                    || (operation.IsImplicit
-                        && string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal)
-                        && IsNativeTransfer(Unwrap(operation.Instance)?.Type))))
+            else if (IsNativeTransfer(operation.TargetMethod.ContainingType)
+                || (operation.IsImplicit
+                    && string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal)
+                    && IsNativeTransfer(Unwrap(operation.Instance)?.Type)))
             {
                 ProcessTransferInvocation(operation);
             }
@@ -2849,14 +2831,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
             if (_symbols.IsStableOwnershipIdentity(operation.Property))
             {
-                // Ended bindings retain immutable identity, but default/cleared
-                // bindings have no control and conditional acquisitions need proof.
-                if (IsNativeTransfer(operation.Instance?.Type)
-                    && GetTransfer(Unwrap(operation.Instance)) is TransferState identity
-                    && (identity.ConditionalPending || !identity.HasConstructedControl))
-                {
-                    CheckTransferActive(identity, operation.Syntax, operation.Property.Name);
-                }
                 // Still visit the receiver so nested calls/copies retain their checks.
                 base.VisitPropertyReference(operation);
                 return;
@@ -2969,7 +2943,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         public override void VisitArgument(IArgumentOperation operation)
         {
             if (operation.Parameter?.RefKind == RefKind.Out
-                && operation.Parent is IInvocationOperation sharing && IsSharingTryAcquisition(sharing))
+                && operation.Parent is IInvocationOperation acquisition && IsChannelLeaseTryRead(acquisition))
             {
                 base.VisitArgument(operation);
                 return;
@@ -2982,10 +2956,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     && operation.Parameter?.Ordinal == 0;
                 if (!consumedByChannelSend
                     && !IsChannelLeaseAcquisition(value)
-                    && (operation.Parent is not IInvocationOperation transferCall
-                        || !IsTransferMoveInvocation(transferCall)
-                        || operation.Parameter?.RefKind != RefKind.Ref)
-                    && !IsTransferMoveInvocation(value)
                     && GetTransfer(value) is TransferState transfer)
                 {
                     ReportTransferCopy(
@@ -3081,16 +3051,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         public override void VisitReturn(IReturnOperation operation)
         {
             IOperation? value = Unwrap(operation.ReturnedValue);
-            if (value is IInvocationOperation transferInvocation
-                && IsTransferMoveInvocation(transferInvocation))
-            {
-                ProcessTransferMove(transferInvocation);
-                _preprocessedTransferInvocations.Add(transferInvocation);
-            }
-
             if (value is not null
                 && IsNativeTransfer(value.Type)
-                && !IsTransferMoveInvocation(value)
                 && GetTransfer(value) is TransferState transfer)
             {
                 ReportTransferCopy(
@@ -3467,14 +3429,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.Reservation)
-                && operation.TargetMethod.Name is "CaptureSnapshot" or "TryCompletePayloadReturn")
-            {
-                if (transfer.ConditionalPending || !transfer.HasConstructedControl)
-                    CheckTransferActive(transfer, operation.Syntax, operation.TargetMethod.Name);
-                return;
-            }
-
             if (string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal) && IsConditionalTransferCleanup(operation, transfer))
             {
                 if (_cfgMode)
@@ -3509,11 +3463,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (IsSharingTryAcquisition(operation))
-            {
-                RegisterConditionalTransferOutputs(operation);
-            }
-
             if (string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal))
             {
                 MarkTransferIdentity(
@@ -3528,20 +3477,16 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 if (argument.Parameter?.RefKind != RefKind.Out || !IsNativeTransfer(argument.Parameter.Type)) continue;
                 ISymbol? symbol = GetPreparedOutSymbol(argument.Value);
-                if (IsApplicationTryAcquisition(operation) && symbol is not ILocalSymbol)
+                if (symbol is not ILocalSymbol)
                 {
                     Report(NativeAllocationDiagnosticDescriptors.TransferAcquisitionEscape,
                         argument.Syntax, operation.TargetMethod.Name);
                     continue;
                 }
-                if (symbol is null) continue;
                 Target target = new(symbol, argument.Syntax);
-                RegisterTransferDestination(target, operation.Syntax, mustEnd: symbol is ILocalSymbol, isUsing: false);
+                RegisterTransferDestination(target, operation.Syntax, mustEnd: true, isUsing: false);
                 _transfers[symbol].ConditionalPending = true;
-                if (NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.Channel))
-                {
-                    _transfers[symbol].OriginChannel = GetSymbol(Unwrap(operation.Instance));
-                }
+                _transfers[symbol].OriginChannel = GetSymbol(Unwrap(operation.Instance));
             }
         }
 
@@ -3835,78 +3780,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 target.Syntax);
         }
 
-        private void ProcessTransferMove(
-            IInvocationOperation operation)
-        {
-            IArgumentOperation? sourceArgument = operation.Arguments
-                .FirstOrDefault(argument => argument.Parameter?.RefKind == RefKind.Ref);
-            IOperation? sourceOperation = Unwrap(sourceArgument?.Value);
-            TransferState? source = GetTransfer(sourceOperation);
-            if (source is null)
-            {
-                Report(
-                    NativeAllocationDiagnosticDescriptors.InvalidTransferMove,
-                    operation.Syntax,
-                    sourceOperation?.Syntax.ToString() ?? "the source",
-                    "unknown");
-                return;
-            }
-
-            if (source.IsUsing)
-            {
-                Report(
-                    NativeAllocationDiagnosticDescriptors.InvalidTransferMove,
-                    operation.Syntax,
-                    source.DisplayName,
-                    "bound to automatic disposal");
-                return;
-            }
-
-            if (source.Status != TransferStatus.Active)
-            {
-                Report(
-                    NativeAllocationDiagnosticDescriptors.InvalidTransferMove,
-                    operation.Syntax,
-                    source.DisplayName,
-                    DescribeTransferStatus(source.Status));
-                return;
-            }
-
-            MarkTransferIdentity(
-                source.OwnershipIdentity,
-                TransferStatus.Moved);
-            // The ref source is actually cleared; independent stale value aliases
-            // still have their old CLR control, but this nullable variable does not.
-            source.HasConstructedControl = false;
-            Target target = FindTarget(operation);
-            if (target.Symbol is not null)
-            {
-                if (!IsNativeTransfer(GetSymbolType(target.Symbol)))
-                {
-                    Report(
-                        NativeAllocationDiagnosticDescriptors.TransferLifetime,
-                        operation.Syntax,
-                        "the moved destination");
-                    return;
-                }
-
-                RegisterTransferDestination(
-                    target,
-                    operation.Syntax,
-                    mustEnd: target.Symbol is ILocalSymbol,
-                    isUsing: IsUsingSyntax(operation.Syntax, target.Symbol));
-                return;
-            }
-
-            if (!IsSafeTransferEscape(operation))
-            {
-                Report(
-                    NativeAllocationDiagnosticDescriptors.TransferLifetime,
-                    operation.Syntax,
-                    "the moved destination");
-            }
-        }
-
         private void ProcessTransferAssignment(
             Target target,
             IOperation? value)
@@ -3915,7 +3788,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 if (value is not null
                     && IsNativeTransfer(value.Type)
-                    && !IsTransferMoveInvocation(value)
                     && GetTransfer(value) is TransferState discarded)
                 {
                     ReportTransferCopy(
@@ -3941,11 +3813,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 unowned.MayBePresentWithoutAuthority = value is not null && !IsNullValue(value)
                     && value.Type is not INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T };
                 _transfers[target.Symbol] = unowned;
-                return;
-            }
-
-            if (IsTransferMoveInvocation(value))
-            {
                 return;
             }
 
@@ -4567,53 +4434,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 _ => refKind.ToString()
             };
 
-        private bool IsSafeTransferEscape(
-            IInvocationOperation move)
-        {
-            IOperation current = move;
-            while (true)
-            {
-                if (current.Parent is IConversionOperation conversion
-                    && conversion.Operand == current
-                    && IsNativeTransfer(conversion.Type))
-                {
-                    current = conversion;
-                    continue;
-                }
-
-                if (current.Parent is IParenthesizedOperation parenthesized
-                    && parenthesized.Operand == current
-                    && IsNativeTransfer(parenthesized.Type))
-                {
-                    current = parenthesized;
-                    continue;
-                }
-
-                break;
-            }
-
-            IArgumentOperation? destinationArgument =
-                GetDirectMoveDestinationArgument(move, current);
-            bool safeOperationDestination = destinationArgument is
-            {
-                Parameter: { RefKind: RefKind.None } parameter
-            }
-                && (HasExactTransferParameterDeclaration(parameter)
-                    || IsProvenBoundedChannelHandoff(destinationArgument));
-            if (!safeOperationDestination
-                && current.Parent is IReturnOperation
-                {
-                    ReturnedValue: { } returnedValue
-                }
-                && returnedValue == current)
-            {
-                safeOperationDestination = IsNativeTransfer(
-                    GetEffectiveReturnType(move.Syntax));
-            }
-
-            return safeOperationDestination || IsDirectTypedReturnSyntax(move);
-        }
-
         private IArgumentOperation? GetDirectMoveDestinationArgument(
             IInvocationOperation move,
             IOperation current)
@@ -4701,218 +4521,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     : null;
         }
 
-        private bool HasExactTransferParameterDeclaration(
-            IParameterSymbol parameter)
-        {
-            if (parameter.RefKind != RefKind.None
-                || !IsNativeTransfer(parameter.Type)
-                || parameter.ContainingSymbol is not IMethodSymbol method)
-            {
-                return false;
-            }
-
-            IMethodSymbol declaration = method.OriginalDefinition;
-            // Adds that can neither fail nor drop, and have a consuming out-take.
-            return parameter.Ordinal >= 0
-                && parameter.Ordinal < declaration.Parameters.Length
-                && (IsNativeTransfer(declaration.Parameters[parameter.Ordinal].Type)
-                    || declaration.Parameters[parameter.Ordinal].Type is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type }
-                        && (declaration.Name is "Enqueue" && NativeSymbols.Is(declaration.ContainingType, _symbols.ConcurrentQueue)
-                            || declaration.Name is "Push" && NativeSymbols.Is(declaration.ContainingType, _symbols.ConcurrentStack)
-                            || declaration.Name is "Add" && NativeSymbols.Is(declaration.ContainingType, _symbols.ConcurrentBag)));
-        }
-
-        private bool IsProvenBoundedChannelHandoff(
-            IArgumentOperation argument)
-        {
-            if (argument.Parameter is not
-                {
-                    Ordinal: 0,
-                    RefKind: RefKind.None
-                }
-                || argument.Parent is not IInvocationOperation write
-                || !string.Equals(write.TargetMethod.Name, "WriteAsync", StringComparison.Ordinal) || !string.Equals(write.TargetMethod.ContainingType.OriginalDefinition.ToDisplayString()
-, "System.Threading.Channels.ChannelWriter<T>", StringComparison.Ordinal) || Unwrap(write.Instance) is not IPropertyReferenceOperation
-{
-    Property.Name: "Writer",
-    Instance: { } channel
-})
-            {
-                return false;
-            }
-
-            IOperation? source = Unwrap(channel);
-            return source switch
-            {
-                ILocalReferenceOperation local =>
-                    IsProvenBoundedChannelLocal(local.Local),
-                IInvocationOperation factory =>
-                    IsBoundedTransferChannelFactory(factory),
-                _ => false
-            };
-        }
-
-        private bool IsProvenBoundedChannelLocal(ILocalSymbol local)
-        {
-            if (_boundedTransferChannelProvenance.TryGetValue(
-                local,
-                out bool proven))
-            {
-                return proven;
-            }
-
-            if (!IsTransferChannel(local.Type)
-                || _analysisRootOperation is null
-                || local.DeclaringSyntaxReferences.Length != 1
-                || local.DeclaringSyntaxReferences[0].GetSyntax(
-                    _context.CancellationToken) is not VariableDeclaratorSyntax
-                    {
-                        Initializer.Value: { } initializer
-                    } declaration
-                || !ReferenceEquals(
-                    declaration.SyntaxTree,
-                    _analysisRootOperation.Syntax.SyntaxTree)
-                || !_analysisRootOperation.Syntax.Span.Contains(declaration.Span))
-            {
-                _boundedTransferChannelProvenance[local] = false;
-                return false;
-            }
-
-            SemanticModel model = _context.Compilation.GetSemanticModel(
-                declaration.SyntaxTree);
-            proven = model.GetOperation(
-                    initializer,
-                    _context.CancellationToken) is IInvocationOperation factory
-                && IsBoundedTransferChannelFactory(factory)
-                && !HasWritableReference(local, _analysisRootOperation);
-            _boundedTransferChannelProvenance[local] = proven;
-            return proven;
-        }
-
-        private bool HasWritableReference(ILocalSymbol local, IOperation analysisRoot)
-        {
-            return analysisRoot.DescendantsAndSelf()
-                .OfType<ILocalReferenceOperation>()
-                .Where(reference => SymbolEqualityComparer.Default.Equals(
-                    reference.Local,
-                    local))
-                .Any(IsWritableReference);
-        }
-
-        private static bool IsWritableReference(
-            ILocalReferenceOperation reference)
-        {
-            IOperation current = reference;
-            while (current.Parent is IConversionOperation conversion
-                    && conversion.Operand == current
-                || current.Parent is IParenthesizedOperation parenthesized
-                    && parenthesized.Operand == current)
-            {
-                current = current.Parent;
-            }
-
-            if (current.Parent is ISimpleAssignmentOperation assignment
-                    && assignment.Target == current
-                || current.Parent is ICompoundAssignmentOperation compound
-                    && compound.Target == current
-                || current.Parent is ICoalesceAssignmentOperation coalesce
-                    && coalesce.Target == current
-                || current.Parent is IIncrementOrDecrementOperation increment
-                    && increment.Target == current
-                || current.Parent is IArgumentOperation argument
-                    && argument.Parameter?.RefKind is RefKind.Ref or RefKind.Out)
-            {
-                return true;
-            }
-
-            IOperation? ancestor = current.Parent;
-            while (ancestor is not null
-                && ancestor is not IDeconstructionAssignmentOperation)
-            {
-                ancestor = ancestor.Parent;
-            }
-
-            IDeconstructionAssignmentOperation? deconstruction =
-                ancestor as IDeconstructionAssignmentOperation;
-            return deconstruction?.Target.DescendantsAndSelf()
-                    .Any(operation => ReferenceEquals(operation, reference)) == true
-                || reference.Syntax.AncestorsAndSelf()
-                    .Any(syntax => syntax is RefExpressionSyntax);
-        }
-
-        private bool IsBoundedTransferChannelFactory(
-            IInvocationOperation factory)
-        {
-            return string.Equals(factory.TargetMethod.Name, "CreateBounded", StringComparison.Ordinal) && string.Equals(factory.TargetMethod.ContainingType.ToDisplayString()
-, "System.Threading.Channels.Channel", StringComparison.Ordinal) && IsTransferChannel(factory.Type);
-        }
-
-        private bool IsTransferChannel(ITypeSymbol? type)
-        {
-            return type is INamedTypeSymbol
-            {
-                TypeArguments.Length: 1
-            } channel
-                && string.Equals(channel.OriginalDefinition.ToDisplayString()
-, "System.Threading.Channels.Channel<T>", StringComparison.Ordinal) && IsNativeTransfer(channel.TypeArguments[0]);
-        }
-
-        private bool IsDirectTypedReturnSyntax(IInvocationOperation move)
-        {
-            ExpressionSyntax directExpression = (ExpressionSyntax)move.Syntax;
-            while (directExpression.Parent is ParenthesizedExpressionSyntax parenthesized
-                && parenthesized.Expression == directExpression)
-            {
-                directExpression = parenthesized;
-            }
-
-            ExpressionSyntax? returnedExpression = directExpression.Parent switch
-            {
-                ReturnStatementSyntax statement => statement.Expression,
-                ArrowExpressionClauseSyntax arrow => arrow.Expression,
-                _ => null
-            };
-            return returnedExpression is not null
-                && UnwrapParenthesizedExpression(returnedExpression) == move.Syntax
-                && IsNativeTransfer(GetEffectiveReturnType(move.Syntax));
-        }
-
-        private static ExpressionSyntax UnwrapParenthesizedExpression(
-            ExpressionSyntax expression)
-        {
-            while (expression is ParenthesizedExpressionSyntax parenthesized)
-            {
-                expression = parenthesized.Expression;
-            }
-
-            return expression;
-        }
-
-        private ITypeSymbol? GetEffectiveReturnType(SyntaxNode syntax)
-        {
-            SemanticModel model = _context.Compilation.GetSemanticModel(
-                syntax.SyntaxTree);
-            return model.GetEnclosingSymbol(
-                syntax.SpanStart,
-                _context.CancellationToken) switch
-            {
-                IMethodSymbol method => method.ReturnType,
-                IPropertySymbol property => property.Type,
-                _ => null
-            };
-        }
-
-        private bool IsTransferMoveInvocation(IOperation operation) =>
-            operation is IInvocationOperation invocation
-            && string.Equals(invocation.TargetMethod.Name, "Move", StringComparison.Ordinal)
-            && NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Reservation)
-            && IsNativeTransfer(invocation.Type);
-
-        private bool IsSharingTryAcquisition(IInvocationOperation invocation) =>
-            IsApplicationTryAcquisition(invocation)
-            && invocation.TargetMethod.ReturnType.SpecialType == SpecialType.System_Boolean
-            && invocation.Arguments.Any(argument => argument.Parameter?.RefKind == RefKind.Out && IsNativeTransfer(argument.Parameter.Type));
-
         private bool IsChannelLeaseAcquisition(IOperation? operation) =>
             operation is IInvocationOperation invocation
             && NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Channel)
@@ -4927,15 +4535,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Channel)
             && string.Equals(invocation.TargetMethod.Name, "TryWrite", StringComparison.Ordinal);
 
-        private bool IsApplicationTryAcquisition(IInvocationOperation invocation) =>
-            (NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.MemoryBudget)
-                && string.Equals(invocation.TargetMethod.Name, "TryReserve", StringComparison.Ordinal)
-                || NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Channel)
-                    && string.Equals(invocation.TargetMethod.Name, "TryRead", StringComparison.Ordinal))
+        private bool IsChannelLeaseTryRead(IInvocationOperation invocation) =>
+            NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Channel)
+            && string.Equals(invocation.TargetMethod.Name, "TryRead", StringComparison.Ordinal)
             && invocation.TargetMethod.ReturnType.SpecialType == SpecialType.System_Boolean
             && invocation.Arguments.Any(argument => argument.Parameter?.RefKind == RefKind.Out
-                && (NativeSymbols.Is(argument.Parameter.Type, _symbols.Reservation)
-                    || NativeSymbols.Is(argument.Parameter.Type, _symbols.ChannelLease)));
+                && NativeSymbols.Is(argument.Parameter.Type, _symbols.ChannelLease));
 
         private static bool HasMarker(IMethodSymbol method, INamedTypeSymbol? marker) =>
             marker is not null

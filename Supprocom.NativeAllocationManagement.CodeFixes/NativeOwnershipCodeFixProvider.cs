@@ -16,7 +16,7 @@ namespace Supprocom.NativeAllocationManagement.CodeFixes;
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(NativeOwnershipCodeFixProvider)), Shared]
 public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
 {
-    private static readonly ImmutableArray<string> DiagnosticIds = ImmutableArray.Create("NAM1006", "NAM1025", "NAM1038", "NAM1058");
+    private static readonly ImmutableArray<string> DiagnosticIds = ImmutableArray.Create("NAM1006", "NAM1038", "NAM1058");
     /// <inheritdoc />
     public override ImmutableArray<string> FixableDiagnosticIds => DiagnosticIds;
     /// <summary>Batch fixing is deliberately unsupported: each ownership transformation needs independent semantic proof.</summary>
@@ -77,7 +77,7 @@ public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
             if (reference.Parent is MemberAccessExpressionSyntax member && member.Expression == reference
                 && member.Parent is InvocationExpressionSyntax invocation
                 && model.GetSymbolInfo(invocation, cancellationToken).Symbol is IMethodSymbol method
-                && method.Name is "Dispose" or "Complete" or "Move") return false;
+                && method.Name is "Dispose" or "Complete") return false;
         }
         return true;
     }
@@ -89,8 +89,7 @@ public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
         IAssemblySymbol? runtime = compilation.GetTypeByMetadataName("Supprocom.NativeAllocationManagement.NativePool`1")?.ContainingAssembly;
         if (runtime is null || !SymbolEqualityComparer.Default.Equals(named.ContainingAssembly, runtime)) return false;
         string metadataName = named.OriginalDefinition.MetadataName;
-        return metadataName is "NativeRegion" or "NativeWorkspace`1"
-            or "NativeMemoryReservation`1";
+        return metadataName is "NativeRegion" or "NativeWorkspace`1";
     }
 
     private static async Task<bool> ProvesCorrectionAsync(Document original, Document candidate, string targetId, CancellationToken cancellationToken)

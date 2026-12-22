@@ -31,10 +31,10 @@ public sealed class AnalyzerMessageTests
     public async Task UnguardedAcquisitionNamesTheValueAndTheOperation()
     {
         string[] messages = await MessagesAsync("NAM1050",
-            "NativeMemoryBudget budget = new(16); budget.TryReserve<int>(1, out NativeMemoryReservation<int>? permission, out _); permission.Value.Dispose();").ConfigureAwait(true);
+            "using NativeChannel<int> channel = new(4); channel.TryRead(out NativeChannelLease<int> item); item.Dispose();").ConfigureAwait(true);
         Assert.NotEmpty(messages);
         string message = messages[0];
-        Assert.Contains("'permission'", message, StringComparison.Ordinal);
+        Assert.Contains("'item'", message, StringComparison.Ordinal);
         Assert.DoesNotContain("{", message, StringComparison.Ordinal);
     }
 
@@ -108,7 +108,7 @@ public sealed class AnalyzerMessageTests
     }
 
     [Theory]
-    [InlineData("NAM1027", "NativeMemoryReservation<int>", "ref NativeMemoryReservation<int> value")]
+    [InlineData("NAM1027", "NativeChannelLease<int>", "ref NativeChannelLease<int> value")]
     [InlineData("NAM1040", "NativeWorkspace<int>", "NativeWorkspace<int> value")]
     public async Task ParameterRulesApplyInLocalFunctions(string id, string type, string parameter)
     {

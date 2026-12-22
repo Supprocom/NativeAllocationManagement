@@ -20,8 +20,6 @@ internal static class NativeOwnerIdentity
         return Next(NativeThreadState.Current);
     }
 
-    internal static long NextWithoutPreparation() => Next(NativeThreadState.Current);
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static long Next(NativeThreadState thread)
     {

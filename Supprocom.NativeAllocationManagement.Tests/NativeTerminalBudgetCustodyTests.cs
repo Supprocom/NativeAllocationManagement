@@ -115,29 +115,6 @@ public sealed class NativeTerminalBudgetCustodyTests
         Assert.False(owner.TryGetTarget(out _));
     }
 
-    [Fact]
-    public void PreparedReservationKeepsItsTraceDomainUntilDispose()
-    {
-        NativeMemoryReservation<int> owner = CreatePendingLateReturn(out WeakReference<NativeMemoryBudget> budget);
-        NativeMemoryReservation<int> stale = owner;
-        try
-        {
-            Collect();
-            Assert.True(IsAlive(budget));
-            Assert.True(Observe(budget).CommittedBytes > 0);
-        }
-        finally
-        {
-            _ = ReturnReservationAndObserve(owner, budget);
-            AssertReturned(Observe(budget));
-        }
-        Collect();
-        Assert.False(IsAlive(budget));
-        Assert.Equal(0, stale.CaptureSnapshot().OwnedBackingBytes);
-        Assert.False(stale.CaptureSnapshot().HasReservationReturnObligation);
-        GC.KeepAlive(stale);
-    }
-
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static IDisposable CreateClosedClass(int model, int traceCapacity,
         out WeakReference<NativeMemoryBudget> observed, out NativeMemoryBudgetStatistics terminal)
@@ -237,36 +214,6 @@ public sealed class NativeTerminalBudgetCustodyTests
         Assert.Equal(0, Observe(budget).FreeCount);
         Assert.Equal(NativeOwnerLifecycle.Active, Snapshot(owner).Lifecycle);
         GC.KeepAlive(owner);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeMemoryReservation<int> CreatePendingLateReturn(out WeakReference<NativeMemoryBudget> observed)
-    {
-        NativeMemoryBudget budget = new(64, 128);
-        observed = new(budget);
-        Assert.True(budget.TryReserve<int>(4, out NativeMemoryReservation<int>? permission, out _));
-        permission.Value.PrepareBacking();
-        return permission.Value;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static NativeMemoryBudgetStatistics ReturnReservationAndObserve(NativeMemoryReservation<int> owner,
-        WeakReference<NativeMemoryBudget> observed)
-    {
-        Assert.True(observed.TryGetTarget(out NativeMemoryBudget? budget));
-        owner.Dispose();
-        Assert.Equal(1, CountTrace(budget, NativeMemoryTraceKind.ReservationCancelled));
-        return budget.CaptureStatistics();
-    }
-
-    private static int CountTrace(NativeMemoryBudget budget, NativeMemoryTraceKind kind)
-    {
-        Span<NativeMemoryTraceEvent> entries = stackalloc NativeMemoryTraceEvent[128];
-        int count = budget.CopyTraceTo(entries);
-        int matching = 0;
-        foreach (ref readonly NativeMemoryTraceEvent entry in entries[..count])
-            if (entry.Kind == kind) matching++;
-        return matching;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
