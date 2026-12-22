@@ -804,13 +804,7 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void InsertWithGrowth(TKey key, TValue value, uint hash, string operation)
     {
-        int nextCap = _capacity == 0 ? MinSlotCapacity : checked(_capacity * 2);
-        if (nextCap > MaxSlotCapacity)
-        {
-            throw new InvalidOperationException("NativeMap reached the maximum slot capacity.");
-        }
-
-        Resize(nextCap, operation);
+        Resize(NextCapacity(), operation);
         uint mask = (uint)_capacity - 1;
         uint idx = hash & mask;
         while (_slots[idx].Hash != 0)
@@ -828,13 +822,7 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
     [MethodImpl(MethodImplOptions.NoInlining)]
     private ref TValue InsertDefaultWithGrowth(TKey key, uint hash, out bool exists)
     {
-        int nextCap = _capacity == 0 ? MinSlotCapacity : checked(_capacity * 2);
-        if (nextCap > MaxSlotCapacity)
-        {
-            throw new InvalidOperationException("NativeMap reached the maximum slot capacity.");
-        }
-
-        Resize(nextCap, nameof(GetValueRefOrAddDefault));
+        Resize(NextCapacity(), nameof(GetValueRefOrAddDefault));
         uint mask = (uint)_capacity - 1;
         uint idx = hash & mask;
         while (_slots[idx].Hash != 0)
@@ -850,6 +838,21 @@ public sealed unsafe class NativeMap<TKey, TValue> : IDisposable, INativeFinaliz
         _version++;
         exists = false;
         return ref s->Value;
+    }
+
+    private int NextCapacity()
+    {
+        if (_capacity == 0)
+        {
+            return MinSlotCapacity;
+        }
+
+        if (_capacity > MaxSlotCapacity / 2)
+        {
+            throw new InvalidOperationException("NativeMap reached the maximum slot capacity.");
+        }
+
+        return _capacity * 2;
     }
 
     private static int ComputeSlotCapacity(int requestedEntries)

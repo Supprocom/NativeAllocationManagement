@@ -2087,8 +2087,6 @@ internal sealed class SafePressureSession :
             int maxArraysPerBucket)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(
-                maximumLength);
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(
                 maxArraysPerBucket);
             _pool = ArrayPool<T>.Create(
                 PoolLength(maximumLength),

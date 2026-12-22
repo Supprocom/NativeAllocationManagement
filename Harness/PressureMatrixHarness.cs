@@ -1822,17 +1822,22 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             .Where(double.IsFinite)
             .ToArray();
         int sampleCount = speedups.Length;
-        double? mean = sampleCount == 0 ? null : speedups.Average();
+        double? mean = null;
         double? lower = null;
         double? upper = null;
-        if (sampleCount >= 2 && mean.HasValue)
+        if (sampleCount > 0)
         {
-            double deviation = StandardDeviation(speedups);
-            double halfWidth = StudentT95Critical(sampleCount - 1)
-                * deviation
-                / Math.Sqrt(sampleCount);
-            lower = mean.Value - halfWidth;
-            upper = mean.Value + halfWidth;
+            double average = speedups.Average();
+            mean = average;
+            if (sampleCount >= 2)
+            {
+                double deviation = StandardDeviation(speedups);
+                double halfWidth = StudentT95Critical(sampleCount - 1)
+                    * deviation
+                    / Math.Sqrt(sampleCount);
+                lower = average - halfWidth;
+                upper = average + halfWidth;
+            }
         }
 
         double[] safeRates = observations

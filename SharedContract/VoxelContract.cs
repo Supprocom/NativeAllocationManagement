@@ -473,13 +473,6 @@ public static class VoxelMath
         int chunkIndex,
         Span<VoxelCell> cells)
     {
-        if (cells.Length != CellsPerChunk)
-        {
-            throw new ArgumentException(
-                "The pressure build requires one complete canonical chunk.",
-                nameof(cells));
-        }
-
         PressureCellWriter writer = new(cells);
         FillPressurePlanes(seed, chunkIndex, 0, ChunkDimension, ref writer);
     }

@@ -1208,10 +1208,10 @@ internal static class TransferMatrixBenchmark
 
         double warmPrev = 0;
         double warmLast = 0;
+        int naWarm = size >= 65536 ? Math.Min(warmOps, 64) : warmOps;
         for (int w = 0; w < 8; w++)
         {
             int layout = w & 3;
-            int naWarm = size >= 65536 ? Math.Min(warmOps, 64) : warmOps;
             _ = MeasureOnce(pattern, Impl.NewArray, layout, size, touched, naWarm, threads);
             if (size >= 65536)
             {
@@ -1231,6 +1231,7 @@ internal static class TransferMatrixBenchmark
         SampleMetric[] apSamples = new SampleMetric[samples];
         SampleMetric[] naSamples = new SampleMetric[samples];
 
+        int primeOps = Math.Min(ops, 8);
         for (int s = 0; s < samples; s++)
         {
             int layout = s & 3;
@@ -1239,7 +1240,7 @@ internal static class TransferMatrixBenchmark
             {
                 if (size >= 65536 && impl != Impl.NewArray)
                 {
-                    _ = Dispatch(pattern, impl, layout, size, touched, Math.Min(ops, 8), threads);
+                    _ = Dispatch(pattern, impl, layout, size, touched, primeOps, threads);
                 }
 
                 int implOps = impl == Impl.NewArray ? NewArrayOpsForCell(size, ops) : ops;

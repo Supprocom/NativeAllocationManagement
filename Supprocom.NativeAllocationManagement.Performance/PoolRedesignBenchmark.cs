@@ -672,7 +672,7 @@ internal static class PoolRedesignBenchmark
         // Warm every worker thread's TLS pool + ArrayPool TLS bucket + Dynamic-PGO back-edges across all 8 layouts.
         double warmPrev = 0;
         double warmLast = 0;
-        int warmPasses = Math.Max(8, (350_000 / Math.Max(1, warmOps * LayoutCount)) + 4);
+        int warmPasses = Math.Max(8, (350_000 / (warmOps * LayoutCount)) + 4);
         for (int w = 0; w < warmPasses; w++)
         {
             double namSum = 0;

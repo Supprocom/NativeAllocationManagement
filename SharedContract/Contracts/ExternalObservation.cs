@@ -83,16 +83,17 @@ public static class ExternalObservation
             else
             {
                 if (index + 3 >= value.Length) return null;
-                char? character = value.AsSpan(index + 1, 3) switch
+                char character;
+                switch (value.AsSpan(index + 1, 3))
                 {
-                    "040" => ' ',
-                    "011" => '\t',
-                    "012" => '\n',
-                    "134" => '\\',
-                    _ => null
-                };
-                if (character is null) return null;
-                decoded.Append(character.Value);
+                    case "040": character = ' '; break;
+                    case "011": character = '\t'; break;
+                    case "012": character = '\n'; break;
+                    case "134": character = '\\'; break;
+                    default: return null;
+                }
+
+                decoded.Append(character);
                 index += 3;
             }
         }

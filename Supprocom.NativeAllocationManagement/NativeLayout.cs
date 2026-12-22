@@ -32,9 +32,14 @@ public sealed class NativeLayoutBuilder
         if (_count == _regions.Length) throw new InvalidOperationException("The prepared layout metadata capacity is exhausted.");
         AlignmentProbe<T> probe = new() { Prefix = 0, Value = default };
         int natural = checked((int)Unsafe.ByteOffset(ref probe.Prefix, ref Unsafe.As<T, byte>(ref probe.Value)));
-        int effective = alignment == 0 ? natural : alignment;
-        if (effective < natural || effective > 64 || (effective & (effective - 1)) != 0)
-            throw new ArgumentOutOfRangeException(nameof(alignment), "Alignment must be a power of two between the type's alignment and 64 bytes.");
+        int effective = natural;
+        if (alignment != 0)
+        {
+            if (alignment < natural || alignment > 64 || (alignment & (alignment - 1)) != 0)
+                throw new ArgumentOutOfRangeException(nameof(alignment), "Alignment must be a power of two between the type's alignment and 64 bytes.");
+            effective = alignment;
+        }
+
         int bytes = checked(length * Unsafe.SizeOf<T>());
         int offset = checked(_extent + effective - 1) & ~(effective - 1);
         int extent = checked(offset + bytes);

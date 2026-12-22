@@ -189,8 +189,11 @@ internal static partial class MappedFileBenchmark
             dir = OperatingSystem.IsLinux() && Directory.Exists("/dev/shm") ? "/dev/shm" : Path.GetTempPath();
         }
 
-        sizeMib = sizeMib != 0 ? sizeMib : quick ? 32 : 4096;
-        if (sizeMib <= 0 || (sizeMib << 20) % (TicksPerWindow * TickBytes) != 0)
+        if (sizeMib == 0)
+        {
+            sizeMib = quick ? 32 : 4096;
+        }
+        else if (sizeMib <= 0 || (sizeMib << 20) % (TicksPerWindow * TickBytes) != 0)
         {
             error = "--size-mib must be a multiple of 1 MiB.";
             return false;

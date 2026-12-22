@@ -73,9 +73,13 @@ internal static class NativeAdmissionFullCostMeasurement
             managedSchedule?.Dispose();
             NativeMemoryBudgetStatistics? budget = nativeSchedule?.Budget.CaptureStatistics();
             NativeMemoryAdmissionStatistics? admission = nativeSchedule?.Budget.CaptureAdmissionStatistics();
-            NativeMemoryTraceEvent[]? trace = native ? new NativeMemoryTraceEvent[budget!.Value.TraceCount] : null;
-            if (trace is not null && nativeSchedule!.Budget.CopyTraceTo(trace) != trace.Length)
-                throw new InvalidDataException("Retained trace count differs from the actual copy.");
+            NativeMemoryTraceEvent[]? trace = null;
+            if (native)
+            {
+                trace = new NativeMemoryTraceEvent[budget!.Value.TraceCount];
+                if (nativeSchedule!.Budget.CopyTraceTo(trace) != trace.Length)
+                    throw new InvalidDataException("Retained trace count differs from the actual copy.");
+            }
             ManagedAdmissionObservation? managed = managedSchedule?.Capture();
             NativeMemoryReservationStatistics? movedPermission = nativeSchedule?.LastPermission?.CaptureSnapshot().Reservation;
             NativeLayoutStatistics? movedOwner = nativeSchedule?.LastOwner?.CaptureSnapshot();
