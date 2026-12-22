@@ -111,7 +111,9 @@ public sealed unsafe class NativeSharedRing : IDisposable
         _name = name;
         _capacity = capacity;
         _mask = capacity - 1UL;
-        _maxMessageBytes = (int)(capacity >> 1);
+        // A frame (8-byte header included) of at most half the ring fits an empty ring at every cursor
+        // offset; a longer one can need the skipped tail plus itself to exceed the capacity.
+        _maxMessageBytes = (int)(capacity >> 1) - sizeof(FrameHeader);
         _isProducer = isProducer;
         _selfPid = Environment.ProcessId;
         _mmf = mmf;

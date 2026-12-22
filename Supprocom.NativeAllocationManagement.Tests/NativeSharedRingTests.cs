@@ -106,8 +106,30 @@ public sealed class NativeSharedRingTests
         {
             using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
             Assert.Equal(4096, producer.CapacityBytes);
-            Assert.Equal(2048, producer.MaxMessageBytes);
-            Assert.Throws<ArgumentOutOfRangeException>(() => producer.TryWrite(new byte[2049]));
+            Assert.Equal(2040, producer.MaxMessageBytes);
+            Assert.Throws<ArgumentOutOfRangeException>(() => producer.TryWrite(new byte[2041]));
+        }
+        finally
+        {
+            _ = NativeSharedRing.Delete(name);
+        }
+    }
+
+    [Fact]
+    public void LongestMessageFitsAnEmptyRingWhoseCursorIsAtTheMiddle()
+    {
+        string name = UniqueRingName("mid");
+        try
+        {
+            using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
+            using NativeSharedRing consumer = NativeSharedRing.Open(name);
+
+            // One frame of exactly half the ring, consumed and committed.
+            Assert.True(producer.TryWrite(new byte[2040]));
+            Assert.True(consumer.TryRead(out _));
+            Assert.False(consumer.TryRead(out _));
+
+            Assert.True(producer.TryWrite(new byte[producer.MaxMessageBytes]));
         }
         finally
         {
