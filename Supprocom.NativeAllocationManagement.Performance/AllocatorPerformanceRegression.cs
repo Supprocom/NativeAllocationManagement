@@ -157,6 +157,7 @@ internal static class AllocatorPerformanceRegression
         long allocatedBefore =
             GC.GetAllocatedBytesForCurrentThread();
         long checksum = 0;
+        TimeSpan cpuStart = Environment.CpuUsage.TotalTime;
         long start = Stopwatch.GetTimestamp();
         for (int iteration = 0;
             iteration < RegionIterations;
@@ -190,6 +191,7 @@ internal static class AllocatorPerformanceRegression
         }
 
         long elapsedTicks = Stopwatch.GetTimestamp() - start;
+        double cpuMilliseconds = (Environment.CpuUsage.TotalTime - cpuStart).TotalMilliseconds;
         long managedAllocated =
             GC.GetAllocatedBytesForCurrentThread()
             - allocatedBefore;
@@ -213,7 +215,8 @@ internal static class AllocatorPerformanceRegression
                 (long)RegionIterations
                 * RegionBatchWidth
                 * RegionLogicalBytesPerIteration),
-            Attempt: 1);
+            Attempt: 1,
+            CpuMilliseconds: cpuMilliseconds);
     }
 
     private static RegionSampleEvidence MeasureArrayPools()
@@ -234,6 +237,7 @@ internal static class AllocatorPerformanceRegression
         long allocatedBefore =
             GC.GetAllocatedBytesForCurrentThread();
         long checksum = 0;
+        TimeSpan cpuStart = Environment.CpuUsage.TotalTime;
         long start = Stopwatch.GetTimestamp();
         for (int iteration = 0;
             iteration < RegionIterations;
@@ -295,6 +299,7 @@ internal static class AllocatorPerformanceRegression
         }
 
         long elapsedTicks = Stopwatch.GetTimestamp() - start;
+        double cpuMilliseconds = (Environment.CpuUsage.TotalTime - cpuStart).TotalMilliseconds;
         return new RegionSampleEvidence(
             "ArrayPool",
             Milliseconds(elapsedTicks),
@@ -309,7 +314,8 @@ internal static class AllocatorPerformanceRegression
                 (long)RegionIterations
                 * RegionBatchWidth
                 * RegionLogicalBytesPerIteration),
-            Attempt: 1);
+            Attempt: 1,
+            CpuMilliseconds: cpuMilliseconds);
     }
 
     private static void WarmRegion()
@@ -489,4 +495,5 @@ internal sealed record RegionSampleEvidence(
     long FreshSegmentCount,
     long Checksum,
     long LogicalBytes,
-    int Attempt);
+    int Attempt,
+    double CpuMilliseconds);
