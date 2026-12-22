@@ -134,14 +134,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         PooledHandle = 1 << 3,
         LocalHandle = 1 << 4,
         ArenaHandle = 1 << 5,
-        Transfer = 1 << 6,
+        ChannelLease = 1 << 6,
         Workspace = 1 << 7,
         TrackedView = 1 << 8,
         Owner = PoolLike | Region | Arena,
         Handle = PooledHandle | LocalHandle | ArenaHandle,
-        TrackedParameter = Owner | Transfer | Workspace,
+        TrackedParameter = Owner | ChannelLease | Workspace,
         StableIdentity = Workspace,
-        Tracked = Owner | Handle | Transfer | Workspace | TrackedView,
+        Tracked = Owner | Handle | ChannelLease | Workspace | TrackedView,
     }
 
     internal sealed class NativeSymbols
@@ -184,7 +184,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             NativeMapUtf8Ext = T("NativeMapUtf8Extensions");
             SharedRing = T("NativeSharedRing", TypeRole.PoolLike);
             Channel = T("NativeChannel`1");
-            ChannelLease = T("NativeChannelLease`1", TypeRole.Transfer);
+            ChannelLease = T("NativeChannelLease`1", TypeRole.ChannelLease);
             Local = T("Local`1", TypeRole.LocalHandle);
             ArenaLease = T("ArenaLease`1", TypeRole.ArenaHandle);
             ReadOnlyLeaseView = T("NativeReadOnlyLeaseView`1", TypeRole.TrackedView);
@@ -347,7 +347,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private readonly NativeSymbols _symbols;
         private Dictionary<ISymbol, OwnerState> _owners = new(SymbolEqualityComparer.Default);
         private Dictionary<ISymbol, HandleState> _handles = new(SymbolEqualityComparer.Default);
-        private Dictionary<ISymbol, TransferState> _transfers = new(SymbolEqualityComparer.Default);
+        private Dictionary<ISymbol, OwnershipState> _ownerships = new(SymbolEqualityComparer.Default);
             new(SymbolEqualityComparer.Default);
         private readonly HashSet<string> _lifecycleSummaryVisiting = new(StringComparer.Ordinal);
         private readonly HashSet<string> _nonRetainingOwnerParameterVisiting =
@@ -366,7 +366,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private readonly HashSet<ISymbol> _reportedScopedCompletions = new(SymbolEqualityComparer.Default);
         private readonly HashSet<ISymbol> _reportedRegionParameters = new(SymbolEqualityComparer.Default);
         private Dictionary<TextSpan, IArgumentOperation>?
-            _sourceTransferDestinationArguments;
+            _sourceLeaseDestinationArguments;
         private readonly Dictionary<ControlFlowRegion, List<FinallyAnalysisCacheEntry>>
             _finallyAnalysisCache = new();
         private readonly HashSet<int> _ownershipRelevantBlocks = [];
@@ -480,7 +480,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         });
                 }
 
-                if (IsNativeTransfer(parameter.Type) && !_transfers.ContainsKey(parameter))
+                if (IsChannelLease(parameter.Type) && !_ownerships.ContainsKey(parameter))
                 {
                     SyntaxNode syntax = ParameterSyntax(parameter, method);
                     if (parameter.RefKind != RefKind.None)
@@ -490,18 +490,18 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                             syntax,
                             parameter.Name,
                             ParameterModifier(parameter.RefKind));
-                        _transfers.Add(
+                        _ownerships.Add(
                             parameter,
                             parameter.RefKind == RefKind.Out
-                                ? TransferState.Create(parameter, syntax, TransferStatus.Unowned, mustEnd: false, isUsing: false)
-                                : TransferState.CreateExternal(parameter, syntax));
+                                ? OwnershipState.Create(parameter, syntax, OwnershipStatus.Unowned, mustEnd: false, isUsing: false)
+                                : OwnershipState.CreateExternal(parameter, syntax));
                     }
                     else
                     {
-                        _transfers.Add(parameter, TransferState.CreateExternal(parameter, syntax, mustEnd: true));
+                        _ownerships.Add(parameter, OwnershipState.CreateExternal(parameter, syntax, mustEnd: true));
                     }
                 }
-                else if (IsNativeWorkspace(parameter.Type) && !_transfers.ContainsKey(parameter))
+                else if (IsNativeWorkspace(parameter.Type) && !_ownerships.ContainsKey(parameter))
                 {
                     SyntaxNode syntax = ParameterSyntax(parameter, method);
                     if (parameter.RefKind != RefKind.In || parameter.ScopedKind == ScopedKind.None)
@@ -513,7 +513,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                             WorkspaceParameterMode(parameter.RefKind));
                     }
 
-                    _transfers.Add(parameter, TransferState.CreateExternal(parameter, syntax, OwnershipKind.WorkspaceBorrow));
+                    _ownerships.Add(parameter, OwnershipState.CreateExternal(parameter, syntax, OwnershipKind.WorkspaceBorrow));
                 }
             }
         }
@@ -531,19 +531,19 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 .OfType<IFieldSymbol>()
                 .Where(IsProvenWorkspaceOwnerField))
             {
-                if (_transfers.ContainsKey(field))
+                if (_ownerships.ContainsKey(field))
                 {
                     continue;
                 }
 
                 SyntaxNode syntax = field.DeclaringSyntaxReferences[0]
                     .GetSyntax(_context.CancellationToken);
-                _transfers.Add(
+                _ownerships.Add(
                     field,
-                    TransferState.Create(
+                    OwnershipState.Create(
                         field,
                         syntax,
-                        TransferStatus.Active,
+                        OwnershipStatus.Active,
                         mustEnd: false,
                         isUsing: false,
                         OwnershipKind.Workspace));
@@ -559,18 +559,18 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             foreach (FlowSnapshot exit in exits)
             {
-                foreach (TransferState transfer in exit.Transfers.Values)
+                foreach (OwnershipState owned in exit.Ownerships.Values)
                 {
-                    if (!transfer.MustEnd
-                        || transfer.IsUsing
-                        || transfer.Status is TransferStatus.Moved or TransferStatus.Disposed or TransferStatus.Unowned)
+                    if (!owned.MustEnd
+                        || owned.IsUsing
+                        || owned.Status is OwnershipStatus.Moved or OwnershipStatus.Disposed or OwnershipStatus.Unowned)
                     {
                         continue;
                     }
 
                     ReportOwnershipLifetime(
-                        transfer,
-                        transfer.Syntax);
+                        owned,
+                        owned.Syntax);
                 }
 
                 foreach (HandleState handle in exit.Handles.Values)
@@ -853,7 +853,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 {
                     if (IsOwnerType(local.Type)
                         || IsHandleType(local.Type)
-                        || IsNativeTransfer(local.Type)
+                        || IsChannelLease(local.Type)
                         || IsNativeWorkspace(local.Type))
                     {
                         _localLifetimeRegions[local] = region;
@@ -961,16 +961,16 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
             }
 
-            foreach (TransferState transfer in result.Transfers.Values)
+            foreach (OwnershipState owned in result.Ownerships.Values)
             {
-                if (transfer.Symbol is not null
-                    && exitingSymbols.Contains(transfer.Symbol)
-                    && transfer.MustEnd
-                    && !transfer.IsUsing
-                    && transfer.Status is TransferStatus.Active or TransferStatus.Ambiguous
+                if (owned.Symbol is not null
+                    && exitingSymbols.Contains(owned.Symbol)
+                    && owned.MustEnd
+                    && !owned.IsUsing
+                    && owned.Status is OwnershipStatus.Active or OwnershipStatus.Ambiguous
                     && emitDiagnostics)
                 {
-                    ReportOwnershipLifetime(transfer, transfer.Syntax);
+                    ReportOwnershipLifetime(owned, owned.Syntax);
                 }
             }
 
@@ -987,7 +987,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 result.Handles.Remove(symbol);
                 result.Owners.Remove(symbol);
-                result.Transfers.Remove(symbol);
+                result.Ownerships.Remove(symbol);
             }
 
             return result;
@@ -1097,7 +1097,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             return invocation.TargetMethod.Name switch
             {
-                "Dispose" => IsHandleType(value.Type) || IsNativeTransfer(value.Type)
+                "Dispose" => IsHandleType(value.Type) || IsChannelLease(value.Type)
                     || IsNativeWorkspace(value.Type) || IsOwnerType(value.Type),
                 "Reset" or "RecycleScoped" => IsOwnerType(value.Type),
                 _ => false
@@ -1137,9 +1137,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (GetWorkspace(value) is TransferState workspace)
+            if (GetWorkspace(value) is OwnershipState workspace)
             {
-                ReportTransferCopy(
+                ReportOwnershipCopy(
                     workspace,
                     value.Syntax,
                     "the return value");
@@ -1172,7 +1172,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             return operation.DescendantsAndSelf().Any(candidate =>
                 IsOwnerType(candidate.Type)
                 || IsHandleType(candidate.Type)
-                || IsNativeTransfer(candidate.Type)
+                || IsChannelLease(candidate.Type)
                 || IsNativeWorkspace(candidate.Type)
                 || candidate is IAwaitOperation
                 || candidate is IReturnOperation);
@@ -1295,21 +1295,21 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             if (operand is null) return;
             ISymbol? symbol = GetSymbol(Unwrap(operand)) ?? GetSemanticSymbol(operand);
             if (symbol is null || GetSymbolType(symbol) is not INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T }
-                || !state.Transfers.TryGetValue(symbol, out TransferState? ownership)) return;
+                || !state.Ownerships.TryGetValue(symbol, out OwnershipState? ownership)) return;
             bool absent = whenTrue == trueMeansAbsent;
             if (absent)
             {
-                ownership.Status = TransferStatus.Unowned;
+                ownership.Status = OwnershipStatus.Unowned;
                 ownership.MustEnd = false;
                 ownership.ConditionalPending = false;
                 ownership.MayBePresentWithoutAuthority = false;
                 ownership.HasConstructedControl = false;
             }
-            else if (ownership.Status == TransferStatus.Ambiguous && !ownership.MayBePresentWithoutAuthority)
+            else if (ownership.Status == OwnershipStatus.Ambiguous && !ownership.MayBePresentWithoutAuthority)
             {
                 // An active-or-absent binding gains no new owner here. Presence
                 // only selects its already-owning branch, not a disposed/default value.
-                ownership.Status = TransferStatus.Active;
+                ownership.Status = OwnershipStatus.Active;
             }
         }
 
@@ -1323,13 +1323,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
             foreach (IArgumentOperation argument in invocation.Arguments)
             {
-                if (argument.Parameter?.RefKind == RefKind.Out && IsNativeTransfer(argument.Parameter.Type))
+                if (argument.Parameter?.RefKind == RefKind.Out && IsChannelLease(argument.Parameter.Type))
                 {
                     ISymbol? destination = GetPreparedOutSymbol(argument.Value);
-                    if (destination is not null && state.Transfers.TryGetValue(destination, out TransferState? binding)
+                    if (destination is not null && state.Ownerships.TryGetValue(destination, out OwnershipState? binding)
                         && binding.Syntax.SyntaxTree == invocation.Syntax.SyntaxTree && binding.Syntax.Span == invocation.Syntax.Span)
                     {
-                        binding.Status = acquired ? TransferStatus.Active : TransferStatus.Unowned;
+                        binding.Status = acquired ? OwnershipStatus.Active : OwnershipStatus.Unowned;
                         binding.HasConstructedControl = acquired;
                         binding.ConditionalPending = false;
                         binding.MustEnd = acquired && destination is ILocalSymbol;
@@ -1369,32 +1369,32 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             ISymbol? symbol = GetSymbol(ResolveFlowCapturedOperation(written));
             if (symbol is not null
-                && state.Transfers.TryGetValue(symbol, out TransferState? binding)
+                && state.Ownerships.TryGetValue(symbol, out OwnershipState? binding)
                 && binding.LastTryWriteSpan == invocation.Syntax.Span)
             {
                 binding.LastTryWriteSpan = null;
                 if (sent)
                 {
-                    MarkSnapshotTransferIdentity(state, binding.OwnershipIdentity, TransferStatus.Moved);
+                    MarkSnapshotOwnershipIdentity(state, binding.OwnershipIdentity, OwnershipStatus.Moved);
                     binding.HasConstructedControl = false;
                     binding.MustEnd = false;
                 }
                 else
                 {
-                    binding.Status = TransferStatus.Active;
+                    binding.Status = OwnershipStatus.Active;
                     binding.HasConstructedControl = true;
                     binding.MustEnd = symbol is ILocalSymbol;
                 }
             }
         }
 
-        private static void MarkSnapshotTransferIdentity(FlowSnapshot state, string ownershipIdentity, TransferStatus status)
+        private static void MarkSnapshotOwnershipIdentity(FlowSnapshot state, string ownershipIdentity, OwnershipStatus status)
         {
-            foreach (TransferState transfer in state.Transfers.Values)
+            foreach (OwnershipState owned in state.Ownerships.Values)
             {
-                if (string.Equals(transfer.OwnershipIdentity, ownershipIdentity, StringComparison.Ordinal))
+                if (string.Equals(owned.OwnershipIdentity, ownershipIdentity, StringComparison.Ordinal))
                 {
-                    transfer.Status = status;
+                    owned.Status = status;
                 }
             }
         }
@@ -1811,14 +1811,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         }
 
         private FlowSnapshot CaptureSnapshot() =>
-            CloneSnapshot(new FlowSnapshot(_owners, _handles, _transfers, _regions, _borrowedOwners));
+            CloneSnapshot(new FlowSnapshot(_owners, _handles, _ownerships, _regions, _borrowedOwners));
 
         private void RestoreSnapshot(FlowSnapshot snapshot)
         {
             FlowSnapshot copy = CloneSnapshot(snapshot);
             _owners = copy.Owners;
             _handles = copy.Handles;
-            _transfers = copy.Transfers;
+            _ownerships = copy.Ownerships;
             _regions = copy.Regions;
             _borrowedOwners = copy.BorrowedOwners;
         }
@@ -1963,49 +1963,49 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 handles.Add(symbol, mergedHandle);
             }
 
-            Dictionary<ISymbol, TransferState> transfers = new(SymbolEqualityComparer.Default);
-            foreach (ISymbol symbol in UnionKeys(static path => path.Transfers))
+            Dictionary<ISymbol, OwnershipState> ownerships = new(SymbolEqualityComparer.Default);
+            foreach (ISymbol symbol in UnionKeys(static path => path.Ownerships))
             {
-                TransferState[] present = paths
-                    .Select(path => path.Transfers.TryGetValue(symbol, out TransferState? transfer) ? transfer : null)
-                    .OfType<TransferState>()
+                OwnershipState[] present = paths
+                    .Select(path => path.Ownerships.TryGetValue(symbol, out OwnershipState? owned) ? owned : null)
+                    .OfType<OwnershipState>()
                     .ToArray();
                 if (present.Length == 0)
                 {
                     continue;
                 }
 
-                TransferState first = present[0];
-                TransferState merged = first.Clone();
+                OwnershipState first = present[0];
+                OwnershipState merged = first.Clone();
                 if (present.Length != paths.Count
-                    || present.Any(transfer => transfer.Kind != first.Kind
-                        || transfer.Status != first.Status
-                        || !string.Equals(transfer.OwnershipIdentity, first.OwnershipIdentity, StringComparison.Ordinal)))
+                    || present.Any(owned => owned.Kind != first.Kind
+                        || owned.Status != first.Status
+                        || !string.Equals(owned.OwnershipIdentity, first.OwnershipIdentity, StringComparison.Ordinal)))
                 {
-                    merged.Status = TransferStatus.Ambiguous;
+                    merged.Status = OwnershipStatus.Ambiguous;
                 }
 
-                merged.MustEnd = present.Any(static transfer => transfer.MustEnd);
-                merged.ConditionalPending = present.Any(static transfer => transfer.ConditionalPending);
-                merged.MayBePresentWithoutAuthority = present.Any(static transfer => transfer.MayBePresentWithoutAuthority);
-                merged.HasConstructedControl = present.Length == paths.Count && present.All(static transfer => transfer.HasConstructedControl);
-                if (present.Any(transfer => transfer.LastTryWriteSpan != first.LastTryWriteSpan))
+                merged.MustEnd = present.Any(static owned => owned.MustEnd);
+                merged.ConditionalPending = present.Any(static owned => owned.ConditionalPending);
+                merged.MayBePresentWithoutAuthority = present.Any(static owned => owned.MayBePresentWithoutAuthority);
+                merged.HasConstructedControl = present.Length == paths.Count && present.All(static owned => owned.HasConstructedControl);
+                if (present.Any(owned => owned.LastTryWriteSpan != first.LastTryWriteSpan))
                 {
                     merged.LastTryWriteSpan = null;
                 }
 
-                if (present.Any(transfer => !SymbolEqualityComparer.Default.Equals(transfer.OriginChannel, first.OriginChannel)))
+                if (present.Any(owned => !SymbolEqualityComparer.Default.Equals(owned.OriginChannel, first.OriginChannel)))
                 {
                     merged.OriginChannel = null;
                 }
 
-                if (present.Length == paths.Count && present.All(static transfer => transfer.Status is TransferStatus.Unowned or TransferStatus.Disposed or TransferStatus.Moved))
+                if (present.Length == paths.Count && present.All(static owned => owned.Status is OwnershipStatus.Unowned or OwnershipStatus.Disposed or OwnershipStatus.Moved))
                 {
-                    merged.Status = TransferStatus.Unowned;
+                    merged.Status = OwnershipStatus.Unowned;
                     merged.MustEnd = false;
                 }
 
-                transfers.Add(symbol, merged);
+                ownerships.Add(symbol, merged);
             }
 
             List<RegionScope> regions = [];
@@ -2032,7 +2032,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
             }
 
-            return new FlowSnapshot(owners, handles, transfers, regions, borrowed);
+            return new FlowSnapshot(owners, handles, ownerships, regions, borrowed);
         }
 
         private static FlowSnapshot CloneSnapshot(FlowSnapshot snapshot)
@@ -2055,10 +2055,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 handles.Add(pair.Key, pair.Value.Clone(owner));
             }
 
-            Dictionary<ISymbol, TransferState> transfers = new(SymbolEqualityComparer.Default);
-            foreach (KeyValuePair<ISymbol, TransferState> pair in snapshot.Transfers)
+            Dictionary<ISymbol, OwnershipState> ownerships = new(SymbolEqualityComparer.Default);
+            foreach (KeyValuePair<ISymbol, OwnershipState> pair in snapshot.Ownerships)
             {
-                transfers.Add(pair.Key, pair.Value.Clone());
+                ownerships.Add(pair.Key, pair.Value.Clone());
             }
 
             HashSet<OwnerState> borrowed = [];
@@ -2067,7 +2067,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 borrowed.Add(ownerCopies.TryGetValue(owner, out OwnerState? copy) ? copy : owner.Clone());
             }
 
-            return new FlowSnapshot(owners, handles, transfers, [.. snapshot.Regions], borrowed);
+            return new FlowSnapshot(owners, handles, ownerships, [.. snapshot.Regions], borrowed);
         }
 
         private static bool IsImplicitlyActiveOwner(OwnerState owner) =>
@@ -2164,7 +2164,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             if (left.Owners.Count != right.Owners.Count
                 || left.Handles.Count != right.Handles.Count
-                || left.Transfers.Count != right.Transfers.Count)
+                || left.Ownerships.Count != right.Ownerships.Count)
             {
                 return false;
             }
@@ -2202,9 +2202,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
             }
 
-            foreach (KeyValuePair<ISymbol, TransferState> pair in left.Transfers)
+            foreach (KeyValuePair<ISymbol, OwnershipState> pair in left.Ownerships)
             {
-                if (!right.Transfers.TryGetValue(pair.Key, out TransferState? other)
+                if (!right.Ownerships.TryGetValue(pair.Key, out OwnershipState? other)
                     || pair.Value.Kind != other.Kind
                     || pair.Value.Status != other.Status
                     || !string.Equals(pair.Value.OwnershipIdentity, other.OwnershipIdentity, StringComparison.Ordinal) || pair.Value.MustEnd != other.MustEnd
@@ -2277,12 +2277,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         _usingCaptures[operation.Id] = handle.Symbol;
                     }
                 }
-                else if (IsNativeTransfer(value.Type)
-                    && value.Syntax.Parent is UsingStatementSyntax transferUsing
-                    && transferUsing.Expression == value.Syntax
-                    && GetTransfer(value) is TransferState capturedTransfer)
+                else if (IsChannelLease(value.Type)
+                    && value.Syntax.Parent is UsingStatementSyntax leaseUsing
+                    && leaseUsing.Expression == value.Syntax
+                    && GetOwnershipState(value) is OwnershipState capturedLease)
                 {
-                    ReportTransferCopy(capturedTransfer, value.Syntax, "a hidden using copy");
+                    ReportOwnershipCopy(capturedLease, value.Syntax, "a hidden using copy");
                 }
             }
 
@@ -2322,10 +2322,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             bool isHandle = IsHandleType(local.Type);
-            bool isTransfer = !isHandle && IsNativeTransfer(local.Type);
-            bool isWorkspace = !isHandle && !isTransfer && IsNativeWorkspace(local.Type);
-            bool isOwner = !isHandle && !isTransfer && !isWorkspace && IsOwnerType(local.Type);
-            if (!isHandle && !isTransfer && !isWorkspace && !isOwner)
+            bool isLease = !isHandle && IsChannelLease(local.Type);
+            bool isWorkspace = !isHandle && !isLease && IsNativeWorkspace(local.Type);
+            bool isOwner = !isHandle && !isLease && !isWorkspace && IsOwnerType(local.Type);
+            if (!isHandle && !isLease && !isWorkspace && !isOwner)
             {
                 return;
             }
@@ -2359,16 +2359,16 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (isTransfer)
+            if (isLease)
             {
                 if (input is not null)
                 {
-                    ProcessTransferAssignment(target, input);
+                    ProcessLeaseAssignment(target, input);
                     return;
                 }
 
                 Report(NativeAllocationDiagnosticDescriptors.TransferAlias, pattern.Syntax, TopPatternInputText(pattern, local), local.Name);
-                _transfers[local] = TransferState.CreateExternal(local, pattern.Syntax);
+                _ownerships[local] = OwnershipState.CreateExternal(local, pattern.Syntax);
                 return;
             }
 
@@ -2463,7 +2463,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 if (model.GetDeclaredSymbol(designation, _context.CancellationToken) is not ILocalSymbol local
                     || _visitedPatternLocals.Contains(local)
                     || _handles.ContainsKey(local)
-                    || _transfers.ContainsKey(local)
+                    || _ownerships.ContainsKey(local)
                     || _owners.ContainsKey(local))
                 {
                     continue;
@@ -2471,7 +2471,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 DiagnosticDescriptor? descriptor = IsHandleType(local.Type)
                     ? NativeAllocationDiagnosticDescriptors.HandleAlias
-                    : IsNativeTransfer(local.Type)
+                    : IsChannelLease(local.Type)
                         ? NativeAllocationDiagnosticDescriptors.TransferAlias
                         : IsNativeWorkspace(local.Type)
                             ? NativeAllocationDiagnosticDescriptors.WorkspaceAlias
@@ -2516,14 +2516,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (operation.IsImplicit && IsNullableValueExtraction(operation) && IsNativeTransfer(operation.Type))
+            if (operation.IsImplicit && IsNullableValueExtraction(operation) && IsChannelLease(operation.Type))
             {
                 base.VisitInvocation(operation);
                 return;
             }
             if (IsChannelLeaseTryRead(operation))
             {
-                RegisterConditionalTransferOutputs(operation);
+                RegisterConditionalLeaseOutputs(operation);
             }
             else if (IsChannelLeaseAcquisition(operation))
             {
@@ -2537,12 +2537,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 ProcessChannelSend(operation, isTryWrite: true);
             }
-            else if (IsNativeTransfer(operation.TargetMethod.ContainingType)
+            else if (IsChannelLease(operation.TargetMethod.ContainingType)
                 || (operation.IsImplicit
                     && string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal)
-                    && IsNativeTransfer(Unwrap(operation.Instance)?.Type)))
+                    && IsChannelLease(Unwrap(operation.Instance)?.Type)))
             {
-                ProcessTransferInvocation(operation);
+                ProcessLeaseInvocation(operation);
             }
 
             if (IsNativeWorkspace(
@@ -2692,13 +2692,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         public override void VisitPropertyReference(IPropertyReferenceOperation operation)
         {
             if (IsNullableMember(operation.Property, "HasValue")
-                && IsNativeTransfer(operation.Instance?.Type))
+                && IsChannelLease(operation.Instance?.Type))
             {
                 // Presence of a nullable binding is not payload-use authority.
                 base.VisitPropertyReference(operation);
                 return;
             }
-            if (IsNullableValueExtraction(operation) && IsNativeTransfer(operation.Type))
+            if (IsNullableValueExtraction(operation) && IsChannelLease(operation.Type))
             {
                 // Extraction preserves the binding's identity. Its outer payload
                 // use, copy, destination or escape performs the ownership check.
@@ -2712,17 +2712,17 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (IsNativeTransfer(operation.Instance?.Type)
-                && GetTransfer(Unwrap(operation.Instance)) is TransferState transfer)
+            if (IsChannelLease(operation.Instance?.Type)
+                && GetOwnershipState(Unwrap(operation.Instance)) is OwnershipState owned)
             {
-                CheckTransferActive(
-                    transfer,
+                CheckOwnershipActive(
+                    owned,
                     operation.Syntax,
                     operation.Property.Name);
             }
 
             if (IsNativeWorkspace(operation.Instance?.Type)
-                && GetWorkspace(Unwrap(operation.Instance)) is TransferState workspace)
+                && GetWorkspace(Unwrap(operation.Instance)) is OwnershipState workspace)
             {
                 CheckWorkspaceActive(
                     workspace,
@@ -2793,9 +2793,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (IsNativeTransfer(targetType))
+            if (IsChannelLease(targetType))
             {
-                ProcessTransferAssignment(target, value);
+                ProcessLeaseAssignment(target, value);
             }
             else if (IsNativeWorkspace(targetType))
             {
@@ -2835,17 +2835,17 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
             IOperation? value = Unwrap(operation.Value);
-            if (value is not null && IsNativeTransfer(value.Type))
+            if (value is not null && IsChannelLease(value.Type))
             {
                 bool consumedByChannelSend = operation.Parent is IInvocationOperation channelSend
                     && (IsChannelSendInvocation(channelSend) || IsChannelTryWriteInvocation(channelSend))
                     && operation.Parameter?.Ordinal == LeadingParameter;
                 if (!consumedByChannelSend
                     && !IsChannelLeaseAcquisition(value)
-                    && GetTransfer(value) is TransferState transfer)
+                    && GetOwnershipState(value) is OwnershipState owned)
                 {
-                    ReportTransferCopy(
-                        transfer,
+                    ReportOwnershipCopy(
+                        owned,
                         operation.Syntax,
                         ArgumentDestination(operation, _suppressDiagnostics));
                 }
@@ -2857,9 +2857,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && !IsWorkspaceBorrowArgument(operation))
             {
                 string destination = ArgumentDestination(operation, _suppressDiagnostics);
-                if (GetWorkspace(value) is TransferState tracked)
+                if (GetWorkspace(value) is OwnershipState tracked)
                 {
-                    ReportTransferCopy(tracked, operation.Syntax, destination);
+                    ReportOwnershipCopy(tracked, operation.Syntax, destination);
                 }
                 else
                 {
@@ -2938,11 +2938,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             IOperation? value = Unwrap(operation.ReturnedValue);
             if (value is not null
-                && IsNativeTransfer(value.Type)
-                && GetTransfer(value) is TransferState transfer)
+                && IsChannelLease(value.Type)
+                && GetOwnershipState(value) is OwnershipState owned)
             {
-                ReportTransferCopy(
-                    transfer,
+                ReportOwnershipCopy(
+                    owned,
                     operation.Syntax,
                     "the return value");
             }
@@ -2951,9 +2951,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && IsNativeWorkspace(value.Type)
                 && !IsWorkspaceFactoryOperation(value))
             {
-                if (GetWorkspace(value) is TransferState tracked)
+                if (GetWorkspace(value) is OwnershipState tracked)
                 {
-                    ReportTransferCopy(tracked, operation.Syntax, "the return value");
+                    ReportOwnershipCopy(tracked, operation.Syntax, "the return value");
                 }
                 else
                 {
@@ -2990,12 +2990,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         public override void VisitLocalReference(ILocalReferenceOperation operation)
         {
             if (_isStandaloneClosureAnalysis
-                && (IsNativeTransfer(operation.Type)
+                && (IsChannelLease(operation.Type)
                     || IsNativeWorkspace(operation.Type))
                 && IsCapturedByFunction(operation.Local, operation.Syntax)
-                && GetNativeOwnership(operation) is TransferState ownership)
+                && GetNativeOwnership(operation) is OwnershipState ownership)
             {
-                ReportTransferCopy(
+                ReportOwnershipCopy(
                     ownership,
                     operation.Syntax,
                     "a closure");
@@ -3042,12 +3042,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             IOperation? operand = Unwrap(operation.Operand);
             if (operand is not null
-                && (IsNativeTransfer(operand.Type)
+                && (IsChannelLease(operand.Type)
                     || IsNativeWorkspace(operand.Type))
-                && !IsNativeTransfer(operation.Type)
+                && !IsChannelLease(operation.Type)
                 && !IsNativeWorkspace(operation.Type)
                 && !IsNullComparisonConversion(operation)
-                && !((IsNativeWorkspace(operand.Type) || IsNativeTransfer(operand.Type))
+                && !((IsNativeWorkspace(operand.Type) || IsChannelLease(operand.Type))
                     && operation.IsImplicit
                     && IsDirectUsingDeclarationConversion(
                         operation.Syntax))
@@ -3056,10 +3056,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 string destination = operation.Type?.ToDisplayString(
                     SymbolDisplayFormat.MinimallyQualifiedFormat)
                     ?? "a converted value";
-                if (GetNativeOwnership(operand) is TransferState transfer)
+                if (GetNativeOwnership(operand) is OwnershipState owned)
                 {
-                    ReportTransferCopy(
-                        transfer,
+                    ReportOwnershipCopy(
+                        owned,
                         operation.Syntax,
                         destination);
                 }
@@ -3169,12 +3169,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             foreach (IOperation element in elements)
             {
-                if (IsNativeTransfer(element.Type)
+                if (IsChannelLease(element.Type)
                     || IsNativeWorkspace(element.Type))
                 {
-                    if (GetNativeOwnership(Unwrap(element)) is TransferState transfer)
+                    if (GetNativeOwnership(Unwrap(element)) is OwnershipState owned)
                     {
-                        ReportTransferCopy(transfer, syntax, containerName);
+                        ReportOwnershipCopy(owned, syntax, containerName);
                     }
                     else if (IsNativeWorkspace(element.Type))
                     {
@@ -3197,9 +3197,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             foreach (IOperation element in operation.Elements)
             {
                 IOperation? value = Unwrap(element);
-                if (GetNativeOwnership(value) is TransferState ownership)
+                if (GetNativeOwnership(value) is OwnershipState ownership)
                 {
-                    ReportTransferCopy(ownership, operation.Syntax, "collection storage");
+                    ReportOwnershipCopy(ownership, operation.Syntax, "collection storage");
                 }
                 else if (value is not null && IsHandleType(value.Type) && GetHandle(value) is HandleState handle)
                 {
@@ -3230,12 +3230,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             base.VisitDeconstructionAssignment(operation);
         }
 
-        private void ProcessTransferInvocation(
+        private void ProcessLeaseInvocation(
             IInvocationOperation operation)
         {
-            IOperation? instance = GetTransferInvocationInstance(operation);
-            TransferState? transfer = GetTransfer(instance);
-            if (transfer is null)
+            IOperation? instance = GetLeaseInvocationInstance(operation);
+            OwnershipState? owned = GetOwnershipState(instance);
+            if (owned is null)
             {
                 return;
             }
@@ -3243,30 +3243,30 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             if (operation.IsImplicit
                 && string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal))
             {
-                if (transfer.Status == TransferStatus.Active)
+                if (owned.Status == OwnershipStatus.Active)
                 {
-                    MarkTransferIdentity(transfer.OwnershipIdentity, TransferStatus.Disposed);
+                    MarkOwnershipIdentity(owned.OwnershipIdentity, OwnershipStatus.Disposed);
                 }
 
                 return;
             }
 
-            if (string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal) && IsConditionalTransferCleanup(operation, transfer))
+            if (string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal) && IsConditionalLeaseCleanup(operation, owned))
             {
-                if (transfer.Status == TransferStatus.Active)
+                if (owned.Status == OwnershipStatus.Active)
                 {
-                    MarkTransferIdentity(transfer.OwnershipIdentity, TransferStatus.Disposed);
+                    MarkOwnershipIdentity(owned.OwnershipIdentity, OwnershipStatus.Disposed);
                 }
-                else if (transfer.Status == TransferStatus.Ambiguous || transfer.MayBePresentWithoutAuthority)
+                else if (owned.Status == OwnershipStatus.Ambiguous || owned.MayBePresentWithoutAuthority)
                 {
-                    CheckTransferActive(transfer, operation.Syntax, operation.TargetMethod.Name);
+                    CheckOwnershipActive(owned, operation.Syntax, operation.TargetMethod.Name);
                 }
 
                 return;
             }
 
-            if (!CheckTransferActive(
-                    transfer,
+            if (!CheckOwnershipActive(
+                    owned,
                     operation.Syntax,
                     operation.TargetMethod.Name))
             {
@@ -3275,17 +3275,17 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal))
             {
-                MarkTransferIdentity(
-                    transfer.OwnershipIdentity,
-                    TransferStatus.Disposed);
+                MarkOwnershipIdentity(
+                    owned.OwnershipIdentity,
+                    OwnershipStatus.Disposed);
             }
         }
 
-        private void RegisterConditionalTransferOutputs(IInvocationOperation operation)
+        private void RegisterConditionalLeaseOutputs(IInvocationOperation operation)
         {
             foreach (IArgumentOperation argument in operation.Arguments)
             {
-                if (argument.Parameter?.RefKind != RefKind.Out || !IsNativeTransfer(argument.Parameter.Type)) continue;
+                if (argument.Parameter?.RefKind != RefKind.Out || !IsChannelLease(argument.Parameter.Type)) continue;
                 ISymbol? symbol = GetPreparedOutSymbol(argument.Value);
                 if (symbol is not ILocalSymbol)
                 {
@@ -3294,13 +3294,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     continue;
                 }
                 Target target = new(symbol, argument.Syntax);
-                RegisterTransferDestination(target, operation.Syntax, mustEnd: true, isUsing: false);
-                _transfers[symbol].ConditionalPending = true;
-                _transfers[symbol].OriginChannel = GetSymbol(Unwrap(operation.Instance));
+                RegisterLeaseDestination(target, operation.Syntax, mustEnd: true, isUsing: false);
+                _ownerships[symbol].ConditionalPending = true;
+                _ownerships[symbol].OriginChannel = GetSymbol(Unwrap(operation.Instance));
             }
         }
 
-        private IOperation? GetTransferInvocationInstance(
+        private IOperation? GetLeaseInvocationInstance(
             IInvocationOperation operation)
         {
             IOperation? instance = Unwrap(operation.Instance);
@@ -3336,9 +3336,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             return instance;
         }
 
-        private bool IsConditionalTransferCleanup(
+        private bool IsConditionalLeaseCleanup(
             IInvocationOperation operation,
-            TransferState transfer)
+            OwnershipState owned)
         {
             if (!string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal))
             {
@@ -3352,7 +3352,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 if (current is IConditionalAccessOperation conditional
                     && SymbolEqualityComparer.Default.Equals(
                         GetSymbol(Unwrap(conditional.Operation)),
-                        transfer.Symbol))
+                        owned.Symbol))
                 {
                     return true;
                 }
@@ -3365,7 +3365,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             if (conditionalSyntax is not null
                 && ExpressionReferencesSymbol(
                     conditionalSyntax.Expression,
-                    transfer.Symbol))
+                    owned.Symbol))
             {
                 return true;
             }
@@ -3376,14 +3376,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         operation.Syntax.Span)
                     && ConditionProvesNotNull(
                         statement.Condition,
-                        transfer.Symbol));
+                        owned.Symbol));
         }
 
         private bool ConditionProvesNotNull(
             ExpressionSyntax condition,
-            ISymbol? transferSymbol)
+            ISymbol? leaseSymbol)
         {
-            if (transferSymbol is null)
+            if (leaseSymbol is null)
             {
                 return false;
             }
@@ -3391,7 +3391,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             SemanticModel model = _context.Compilation.GetSemanticModel(condition.SyntaxTree);
             if (Unwrap(model.GetOperation(condition, _context.CancellationToken)) is IPropertyReferenceOperation property
                 && IsNullableMember(property.Property, "HasValue")
-                && SymbolEqualityComparer.Default.Equals(GetSymbol(Unwrap(property.Instance)), transferSymbol))
+                && SymbolEqualityComparer.Default.Equals(GetSymbol(Unwrap(property.Instance)), leaseSymbol))
             {
                 return true;
             }
@@ -3402,11 +3402,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return IsNullLiteral(binary.Left)
                         && ExpressionReferencesSymbol(
                             binary.Right,
-                            transferSymbol)
+                            leaseSymbol)
                     || IsNullLiteral(binary.Right)
                         && ExpressionReferencesSymbol(
                             binary.Left,
-                            transferSymbol);
+                            leaseSymbol);
             }
 
             return condition is IsPatternExpressionSyntax
@@ -3424,7 +3424,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && literal.IsKind(SyntaxKind.NullLiteralExpression)
                 && ExpressionReferencesSymbol(
                     expression,
-                    transferSymbol);
+                    leaseSymbol);
         }
 
         private static bool IsNullLiteral(ExpressionSyntax expression) =>
@@ -3447,7 +3447,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             IInvocationOperation operation)
         {
             IOperation? instance = Unwrap(operation.Instance);
-            TransferState? workspace = GetWorkspace(instance);
+            OwnershipState? workspace = GetWorkspace(instance);
             if (workspace is null)
             {
                 return;
@@ -3455,13 +3455,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (operation.TargetMethod.Name is "GetStatistics" or "CaptureDiagnosticSnapshot"
                 && workspace.HasConstructedControl && !workspace.ConditionalPending
-                && workspace.Status != TransferStatus.Ambiguous)
+                && workspace.Status != OwnershipStatus.Ambiguous)
             {
                 return;
             }
 
             if (operation.IsImplicit
-                && string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal) && workspace.Status == TransferStatus.Disposed)
+                && string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal) && workspace.Status == OwnershipStatus.Disposed)
             {
                 return;
             }
@@ -3476,9 +3476,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal))
             {
-                MarkTransferIdentity(
+                MarkOwnershipIdentity(
                     workspace.OwnershipIdentity,
-                    TransferStatus.Disposed);
+                    OwnershipStatus.Disposed);
             }
         }
 
@@ -3490,10 +3490,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             if (target.Symbol is IFieldSymbol field
                 && IsProvenWorkspaceOwnerField(field))
             {
-                _transfers[target.Symbol] = TransferState.Create(
+                _ownerships[target.Symbol] = OwnershipState.Create(
                     target.Symbol,
                     operation.Syntax,
-                    TransferStatus.Active,
+                    OwnershipStatus.Active,
                     mustEnd: false,
                     isUsing: false,
                     OwnershipKind.Workspace);
@@ -3510,11 +3510,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            ReportActiveTransferOverwrite(target);
-            _transfers[target.Symbol] = TransferState.Create(
+            ReportActiveLeaseOverwrite(target);
+            _ownerships[target.Symbol] = OwnershipState.Create(
                 target.Symbol,
                 operation.Syntax,
-                TransferStatus.Active,
+                OwnershipStatus.Active,
                 mustEnd: true,
                 isUsing: IsUsingSyntax(
                     operation.Syntax,
@@ -3530,9 +3530,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 if (value is not null && IsNativeWorkspace(value.Type) && !IsWorkspaceFactoryOperation(value))
                 {
-                    if (GetWorkspace(value) is TransferState discarded)
+                    if (GetWorkspace(value) is OwnershipState discarded)
                     {
-                        ReportTransferCopy(discarded, target.Syntax, "a discarded value");
+                        ReportOwnershipCopy(discarded, target.Syntax, "a discarded value");
                     }
                     else
                     {
@@ -3545,11 +3545,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (value is null || IsNullValue(value))
             {
-                ReportActiveTransferOverwrite(target);
-                _transfers[target.Symbol] = TransferState.Create(
+                ReportActiveLeaseOverwrite(target);
+                _ownerships[target.Symbol] = OwnershipState.Create(
                     target.Symbol,
                     target.Syntax,
-                    TransferStatus.Unowned,
+                    OwnershipStatus.Unowned,
                     mustEnd: false,
                     isUsing: false,
                     OwnershipKind.Workspace);
@@ -3561,15 +3561,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            TransferState? source = GetWorkspace(value);
+            OwnershipState? source = GetWorkspace(value);
             if (source is null)
             {
-                ReportActiveTransferOverwrite(target);
+                ReportActiveLeaseOverwrite(target);
                 ReportUnknownOwnershipCopy(target.Syntax, target.Symbol.Name);
-                _transfers[target.Symbol] = TransferState.Create(
+                _ownerships[target.Symbol] = OwnershipState.Create(
                     target.Symbol,
                     target.Syntax,
-                    TransferStatus.Ambiguous,
+                    OwnershipStatus.Ambiguous,
                     mustEnd: target.Symbol is ILocalSymbol,
                     isUsing: IsUsingSyntax(target.Syntax, target.Symbol),
                     OwnershipKind.Workspace);
@@ -3581,26 +3581,26 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            ReportActiveTransferOverwrite(target);
-            ReportTransferCopy(source, target.Syntax, target.Symbol.Name);
-            _transfers[target.Symbol] = source.CloneFor(
+            ReportActiveLeaseOverwrite(target);
+            ReportOwnershipCopy(source, target.Syntax, target.Symbol.Name);
+            _ownerships[target.Symbol] = source.CloneFor(
                 target.Symbol,
                 mustEnd: target.Symbol is ILocalSymbol,
                 isUsing: IsUsingSyntax(target.Syntax, target.Symbol),
                 target.Syntax);
         }
 
-        private void ProcessTransferAssignment(
+        private void ProcessLeaseAssignment(
             Target target,
             IOperation? value)
         {
             if (target.Symbol is null)
             {
                 if (value is not null
-                    && IsNativeTransfer(value.Type)
-                    && GetTransfer(value) is TransferState discarded)
+                    && IsChannelLease(value.Type)
+                    && GetOwnershipState(value) is OwnershipState discarded)
                 {
-                    ReportTransferCopy(
+                    ReportOwnershipCopy(
                         discarded,
                         target.Syntax,
                         "a discarded value");
@@ -3610,24 +3610,24 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             if (value is null || IsNullValue(value)
-                || value is IDefaultValueOperation && IsNativeTransfer(value.Type)
-                || value is IObjectCreationOperation creation && IsNativeTransfer(creation.Type) && creation.Arguments.IsEmpty)
+                || value is IDefaultValueOperation && IsChannelLease(value.Type)
+                || value is IObjectCreationOperation creation && IsChannelLease(creation.Type) && creation.Arguments.IsEmpty)
             {
-                ReportActiveTransferOverwrite(target);
-                TransferState unowned = TransferState.Create(
+                ReportActiveLeaseOverwrite(target);
+                OwnershipState unowned = OwnershipState.Create(
                     target.Symbol,
                     target.Syntax,
-                    TransferStatus.Unowned,
+                    OwnershipStatus.Unowned,
                     mustEnd: false,
                     isUsing: false);
                 unowned.MayBePresentWithoutAuthority = value is not null && !IsNullValue(value)
                     && value.Type is not INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T };
-                _transfers[target.Symbol] = unowned;
+                _ownerships[target.Symbol] = unowned;
                 return;
             }
 
-            if (IsNativeTransfer(value.Type)
-                && GetTransfer(value) is TransferState source)
+            if (IsChannelLease(value.Type)
+                && GetOwnershipState(value) is OwnershipState source)
             {
                 if (SymbolEqualityComparer.Default.Equals(
                     source.Symbol,
@@ -3636,8 +3636,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     return;
                 }
 
-                ReportActiveTransferOverwrite(target);
-                if (CheckTransferActive(
+                ReportActiveLeaseOverwrite(target);
+                if (CheckOwnershipActive(
                     source,
                     target.Syntax,
                     "copy"))
@@ -3649,7 +3649,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         target.Symbol.Name);
                 }
 
-                _transfers[target.Symbol] = source.CloneFor(
+                _ownerships[target.Symbol] = source.CloneFor(
                     target.Symbol,
                     mustEnd: target.Symbol is ILocalSymbol,
                     isUsing: IsUsingSyntax(target.Syntax, target.Symbol),
@@ -3657,21 +3657,21 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (IsNativeTransfer(GetSymbolType(target.Symbol)))
+            if (IsChannelLease(GetSymbolType(target.Symbol)))
             {
                 if (target.Symbol is not ILocalSymbol && IsChannelLeaseAcquisition(value))
                 {
                     return;
                 }
 
-                RegisterTransferDestination(
+                RegisterLeaseDestination(
                     target,
                     value.Syntax,
                     mustEnd: target.Symbol is ILocalSymbol,
                     isUsing: IsUsingSyntax(value.Syntax, target.Symbol));
                 if (value is IInvocationOperation channelAcq && IsChannelLeaseAcquisition(channelAcq))
                 {
-                    _transfers[target.Symbol].OriginChannel = GetSymbol(Unwrap(channelAcq.Instance));
+                    _ownerships[target.Symbol].OriginChannel = GetSymbol(Unwrap(channelAcq.Instance));
                 }
             }
         }
@@ -3751,7 +3751,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            TransferState? source = GetTransfer(sourceOperation);
+            OwnershipState? source = GetOwnershipState(sourceOperation);
             if (source is null)
             {
                 Report(
@@ -3782,13 +3782,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (source.Status != TransferStatus.Active)
+            if (source.Status != OwnershipStatus.Active)
             {
                 Report(
                     NativeAllocationDiagnosticDescriptors.InvalidTransferMove,
                     operation.Syntax,
                     source.DisplayName,
-                    DescribeTransferStatus(source.Status));
+                    DescribeOwnershipStatus(source.Status));
                 return;
             }
 
@@ -3807,17 +3807,17 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (isTryWrite)
             {
-                MarkTransferIdentity(source.OwnershipIdentity, TransferStatus.Ambiguous);
+                MarkOwnershipIdentity(source.OwnershipIdentity, OwnershipStatus.Ambiguous);
                 source.LastTryWriteSpan = operation.Syntax.Span;
                 return;
             }
 
-            MarkTransferIdentity(source.OwnershipIdentity, TransferStatus.Moved);
+            MarkOwnershipIdentity(source.OwnershipIdentity, OwnershipStatus.Moved);
             source.HasConstructedControl = false;
             source.LastTryWriteSpan = null;
         }
 
-        private void RegisterTransferDestination(
+        private void RegisterLeaseDestination(
             Target target,
             SyntaxNode origin,
             bool mustEnd,
@@ -3828,22 +3828,22 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            ReportActiveTransferOverwrite(target);
-            _transfers[target.Symbol] = TransferState.Create(
+            ReportActiveLeaseOverwrite(target);
+            _ownerships[target.Symbol] = OwnershipState.Create(
                 target.Symbol,
                 origin,
-                TransferStatus.Active,
+                OwnershipStatus.Active,
                 mustEnd,
                 isUsing);
         }
 
-        private void ReportActiveTransferOverwrite(Target target)
+        private void ReportActiveLeaseOverwrite(Target target)
         {
             if (target.Symbol is null
-                || !_transfers.TryGetValue(
+                || !_ownerships.TryGetValue(
                     target.Symbol,
-                    out TransferState? previous)
-                || previous.Status != TransferStatus.Active)
+                    out OwnershipState? previous)
+                || previous.Status != OwnershipStatus.Active)
             {
                 return;
             }
@@ -3853,9 +3853,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 target.Syntax);
         }
 
-        private TransferState? GetTransfer(IOperation? operation)
+        private OwnershipState? GetOwnershipState(IOperation? operation)
         {
-            if (operation is null || !IsNativeTransfer(operation.Type))
+            if (operation is null || !IsChannelLease(operation.Type))
             {
                 return null;
             }
@@ -3866,23 +3866,23 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return null;
             }
 
-            if (_transfers.TryGetValue(
+            if (_ownerships.TryGetValue(
                 symbol,
-                out TransferState? existing))
+                out OwnershipState? existing))
             {
-                return existing.Kind == OwnershipKind.Transfer
+                return existing.Kind == OwnershipKind.ChannelLease
                     ? existing
                     : null;
             }
 
-            TransferState external = TransferState.CreateExternal(
+            OwnershipState external = OwnershipState.CreateExternal(
                 symbol,
                 operation.Syntax);
-            _transfers.Add(symbol, external);
+            _ownerships.Add(symbol, external);
             return external;
         }
 
-        private TransferState? GetWorkspace(IOperation? operation)
+        private OwnershipState? GetWorkspace(IOperation? operation)
         {
             if (operation is null || !IsNativeWorkspace(operation.Type))
             {
@@ -3895,9 +3895,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return null;
             }
 
-            if (_transfers.TryGetValue(
+            if (_ownerships.TryGetValue(
                 symbol,
-                out TransferState? existing))
+                out OwnershipState? existing))
             {
                 ReportCapturedWorkspaceField(
                     operation,
@@ -3909,11 +3909,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         : null;
             }
 
-            TransferState external = TransferState.CreateExternal(
+            OwnershipState external = OwnershipState.CreateExternal(
                 symbol,
                 operation.Syntax,
                 OwnershipKind.Workspace);
-            _transfers.Add(symbol, external);
+            _ownerships.Add(symbol, external);
             ReportCapturedWorkspaceField(
                 operation,
                 symbol,
@@ -3935,7 +3935,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private void ReportCapturedWorkspaceField(
             IOperation operation,
             ISymbol symbol,
-            TransferState workspace)
+            OwnershipState workspace)
         {
             if (symbol is not IFieldSymbol field
                 || !IsProvenWorkspaceOwnerField(field)
@@ -3946,7 +3946,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            ReportTransferCopy(
+            ReportOwnershipCopy(
                 workspace,
                 operation.Syntax,
                 "a callback capture");
@@ -4086,24 +4086,24 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && statement is ExpressionStatementSyntax;
         }
 
-        private TransferState? GetNativeOwnership(
+        private OwnershipState? GetNativeOwnership(
             IOperation? operation) =>
             IsNativeWorkspace(operation?.Type)
                 ? GetWorkspace(operation)
-                : GetTransfer(operation);
+                : GetOwnershipState(operation);
 
-        private bool CheckTransferActive(
-            TransferState transfer,
+        private bool CheckOwnershipActive(
+            OwnershipState owned,
             SyntaxNode syntax,
             string operation)
         {
-            if (transfer.ConditionalPending)
+            if (owned.ConditionalPending)
             {
                 Report(NativeAllocationDiagnosticDescriptors.PreparedAcquisitionGuard, syntax,
-                    transfer.DisplayName, operation);
+                    owned.DisplayName, operation);
                 return false;
             }
-            if (transfer.Status == TransferStatus.Active)
+            if (owned.Status == OwnershipStatus.Active)
             {
                 return true;
             }
@@ -4111,25 +4111,25 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             Report(
                 NativeAllocationDiagnosticDescriptors.InactiveTransferUse,
                 syntax,
-                transfer.DisplayName,
+                owned.DisplayName,
                 operation,
-                DescribeTransferStatus(transfer.Status));
+                DescribeOwnershipStatus(owned.Status));
             return false;
         }
 
         private bool CheckWorkspaceActive(
-            TransferState workspace,
+            OwnershipState workspace,
             SyntaxNode syntax,
             string operation)
         {
-            if (workspace.Status != TransferStatus.Active)
+            if (workspace.Status != OwnershipStatus.Active)
             {
                 Report(
                     NativeAllocationDiagnosticDescriptors.InactiveWorkspaceUse,
                     syntax,
                     workspace.DisplayName,
                     operation,
-                    DescribeTransferStatus(workspace.Status));
+                    DescribeOwnershipStatus(workspace.Status));
                 return false;
             }
 
@@ -4162,19 +4162,19 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 _ => NativeAllocationDiagnosticDescriptors.TransferLifetime,
             };
 
-        private void ReportTransferCopy(
-            TransferState transfer,
+        private void ReportOwnershipCopy(
+            OwnershipState owned,
             SyntaxNode syntax,
             string destination)
         {
-            bool active = transfer.Kind switch
+            bool active = owned.Kind switch
             {
-                OwnershipKind.Workspace or OwnershipKind.WorkspaceBorrow => CheckWorkspaceActive(transfer, syntax, "copy"),
-                _ => CheckTransferActive(transfer, syntax, "copy"),
+                OwnershipKind.Workspace or OwnershipKind.WorkspaceBorrow => CheckWorkspaceActive(owned, syntax, "copy"),
+                _ => CheckOwnershipActive(owned, syntax, "copy"),
             };
             if (active)
             {
-                Report(AliasDescriptor(transfer.Kind), syntax, transfer.DisplayName, destination);
+                Report(AliasDescriptor(owned.Kind), syntax, owned.DisplayName, destination);
             }
         }
 
@@ -4193,32 +4193,32 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             ReportUnknownOwnershipCopy(syntax, destination);
 
         private void ReportOwnershipLifetime(
-            TransferState ownership,
+            OwnershipState ownership,
             SyntaxNode syntax) =>
             Report(LifetimeDescriptor(ownership.Kind), syntax, ownership.DisplayName);
 
-        private void MarkTransferIdentity(
+        private void MarkOwnershipIdentity(
             string ownershipIdentity,
-            TransferStatus status)
+            OwnershipStatus status)
         {
-            foreach (TransferState transfer in _transfers.Values)
+            foreach (OwnershipState owned in _ownerships.Values)
             {
-                if (string.Equals(transfer.OwnershipIdentity, ownershipIdentity, StringComparison.Ordinal))
+                if (string.Equals(owned.OwnershipIdentity, ownershipIdentity, StringComparison.Ordinal))
                 {
-                    transfer.Status = status;
-                    if (status == TransferStatus.Disposed) transfer.MayBePresentWithoutAuthority = true;
+                    owned.Status = status;
+                    if (status == OwnershipStatus.Disposed) owned.MayBePresentWithoutAuthority = true;
                 }
             }
         }
 
-        private static string DescribeTransferStatus(
-            TransferStatus status) =>
+        private static string DescribeOwnershipStatus(
+            OwnershipStatus status) =>
             status switch
             {
-                TransferStatus.Unowned => "absent",
-                TransferStatus.Moved => "moved",
-                TransferStatus.Disposed => "disposed",
-                TransferStatus.Ambiguous => "not proven active",
+                OwnershipStatus.Unowned => "absent",
+                OwnershipStatus.Moved => "moved",
+                OwnershipStatus.Disposed => "disposed",
+                OwnershipStatus.Ambiguous => "not proven active",
                 _ => "active"
             };
 
@@ -4249,7 +4249,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             IOperation current)
         {
             if (current.Parent is IArgumentOperation directArgument
-                && IsDirectTransferProducerValue(
+                && IsDirectLeaseProducerValue(
                     directArgument.Value,
                     move))
             {
@@ -4262,9 +4262,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return null;
             }
 
-            _sourceTransferDestinationArguments ??=
-                BuildSourceTransferDestinationArguments(_analysisRootOperation);
-            return _sourceTransferDestinationArguments.TryGetValue(
+            _sourceLeaseDestinationArguments ??=
+                BuildSourceLeaseDestinationArguments(_analysisRootOperation);
+            return _sourceLeaseDestinationArguments.TryGetValue(
                 move.Syntax.Span,
                 out IArgumentOperation? sourceArgument)
                     ? sourceArgument
@@ -4272,7 +4272,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         }
 
         private Dictionary<TextSpan, IArgumentOperation>
-            BuildSourceTransferDestinationArguments(IOperation analysisRoot)
+            BuildSourceLeaseDestinationArguments(IOperation analysisRoot)
         {
             Dictionary<TextSpan, IArgumentOperation> arguments = [];
             foreach (IArgumentOperation argument in analysisRoot
@@ -4280,7 +4280,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 .OfType<IArgumentOperation>())
             {
                 IInvocationOperation? producer =
-                    GetDirectTransferProducer(argument.Value);
+                    GetDirectLeaseProducer(argument.Value);
                 if (producer is not null
                     && !arguments.ContainsKey(producer.Syntax.Span))
                 {
@@ -4291,32 +4291,32 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             return arguments;
         }
 
-        private bool IsDirectTransferProducerValue(
+        private bool IsDirectLeaseProducerValue(
             IOperation value,
             IInvocationOperation producer)
         {
             IInvocationOperation? candidate =
-                GetDirectTransferProducer(value);
+                GetDirectLeaseProducer(value);
             return candidate is not null
                 && candidate.Syntax.SyntaxTree == producer.Syntax.SyntaxTree
                 && candidate.Syntax.Span == producer.Syntax.Span;
         }
 
-        private IInvocationOperation? GetDirectTransferProducer(
+        private IInvocationOperation? GetDirectLeaseProducer(
             IOperation value)
         {
             IOperation current = value;
             while (true)
             {
                 if (current is IConversionOperation conversion
-                    && IsNativeTransfer(conversion.Type))
+                    && IsChannelLease(conversion.Type))
                 {
                     current = conversion.Operand;
                     continue;
                 }
 
                 if (current is IParenthesizedOperation parenthesized
-                    && IsNativeTransfer(parenthesized.Type))
+                    && IsChannelLease(parenthesized.Type))
                 {
                     current = parenthesized.Operand;
                     continue;
@@ -4326,7 +4326,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             return current is IInvocationOperation candidate
-                && IsNativeTransfer(candidate.Type)
+                && IsChannelLease(candidate.Type)
                     ? candidate
                     : null;
         }
@@ -5284,10 +5284,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
             }
 
-            foreach (TransferState ownership in _transfers.Values)
+            foreach (OwnershipState ownership in _ownerships.Values)
             {
                 if (ownership.Kind is not (OwnershipKind.Workspace or OwnershipKind.WorkspaceBorrow)
-                    || ownership.Status is not (TransferStatus.Active or TransferStatus.Ambiguous))
+                    || ownership.Status is not (OwnershipStatus.Active or OwnershipStatus.Ambiguous))
                 {
                     continue;
                 }
@@ -6770,7 +6770,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private bool IsOwnerType(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.Owner);
         private bool IsHandleType(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.Handle);
-        private bool IsNativeTransfer(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.Transfer);
+        private bool IsChannelLease(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.ChannelLease);
         private bool IsNativeWorkspace(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.Workspace);
         private bool IsNativePool(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.PoolLike);
         private bool IsNativeRegion(ITypeSymbol? type) => _symbols.HasRole(type, TypeRole.Region);
@@ -7091,7 +7091,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        private enum TransferStatus
+        private enum OwnershipStatus
         {
             Unowned,
             Active,
@@ -7102,18 +7102,18 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private enum OwnershipKind
         {
-            Transfer,
+            ChannelLease,
             Workspace,
             WorkspaceBorrow
         }
 
-        private sealed class TransferState
+        private sealed class OwnershipState
         {
-            private TransferState(
+            private OwnershipState(
                 ISymbol symbol,
                 string ownershipIdentity,
                 OwnershipKind kind,
-                TransferStatus status,
+                OwnershipStatus status,
                 bool mustEnd,
                 bool isUsing,
                 SyntaxNode syntax)
@@ -7122,7 +7122,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 OwnershipIdentity = ownershipIdentity;
                 Kind = kind;
                 Status = status;
-                HasConstructedControl = status == TransferStatus.Active;
+                HasConstructedControl = status == OwnershipStatus.Active;
                 MustEnd = mustEnd;
                 IsUsing = isUsing;
                 Syntax = syntax;
@@ -7131,7 +7131,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             internal ISymbol Symbol { get; private set; }
             internal string OwnershipIdentity { get; }
             internal OwnershipKind Kind { get; }
-            internal TransferStatus Status { get; set; }
+            internal OwnershipStatus Status { get; set; }
             internal bool ConditionalPending { get; set; }
             internal bool MayBePresentWithoutAuthority { get; set; }
             internal bool HasConstructedControl { get; set; }
@@ -7142,27 +7142,27 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             internal SyntaxNode Syntax { get; private set; }
             internal string DisplayName => Symbol.Name;
 
-            internal static TransferState CreateExternal(
+            internal static OwnershipState CreateExternal(
                 ISymbol symbol,
                 SyntaxNode syntax,
-                OwnershipKind kind = OwnershipKind.Transfer,
+                OwnershipKind kind = OwnershipKind.ChannelLease,
                 bool mustEnd = false) =>
                 new(
                     symbol,
                     CreateSymbolIdentity(symbol),
                     kind,
-                    TransferStatus.Active,
+                    OwnershipStatus.Active,
                     mustEnd,
                     isUsing: false,
                     syntax);
 
-            internal static TransferState Create(
+            internal static OwnershipState Create(
                 ISymbol symbol,
                 SyntaxNode origin,
-                TransferStatus status,
+                OwnershipStatus status,
                 bool mustEnd,
                 bool isUsing,
-                OwnershipKind kind = OwnershipKind.Transfer) =>
+                OwnershipKind kind = OwnershipKind.ChannelLease) =>
                 new(
                     symbol,
                     CreateSyntaxIdentity(origin),
@@ -7174,15 +7174,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             // UGG override: UGG4002
             // Why: MemberwiseClone returns this object's own type, and the class is sealed.
-            internal TransferState Clone() => (TransferState)MemberwiseClone();
+            internal OwnershipState Clone() => (OwnershipState)MemberwiseClone();
 
-            internal TransferState CloneFor(
+            internal OwnershipState CloneFor(
                 ISymbol symbol,
                 bool mustEnd,
                 bool isUsing,
                 SyntaxNode syntax)
             {
-                TransferState copy = Clone();
+                OwnershipState copy = Clone();
                 copy.Symbol = symbol;
                 copy.MustEnd = mustEnd;
                 copy.IsUsing = isUsing;
@@ -7207,20 +7207,20 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             internal FlowSnapshot(
                 Dictionary<ISymbol, OwnerState> owners,
                 Dictionary<ISymbol, HandleState> handles,
-                Dictionary<ISymbol, TransferState> transfers,
+                Dictionary<ISymbol, OwnershipState> ownerships,
                 List<RegionScope> regions,
                 HashSet<OwnerState> borrowedOwners)
             {
                 Owners = owners;
                 Handles = handles;
-                Transfers = transfers;
+                Ownerships = ownerships;
                 Regions = regions;
                 BorrowedOwners = borrowedOwners;
             }
 
             internal Dictionary<ISymbol, OwnerState> Owners { get; }
             internal Dictionary<ISymbol, HandleState> Handles { get; }
-            internal Dictionary<ISymbol, TransferState> Transfers { get; }
+            internal Dictionary<ISymbol, OwnershipState> Ownerships { get; }
             internal List<RegionScope> Regions { get; }
             internal HashSet<OwnerState> BorrowedOwners { get; }
         }
