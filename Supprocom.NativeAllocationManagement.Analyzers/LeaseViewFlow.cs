@@ -5,6 +5,7 @@
 // The state maps each carrier (ref-like local or parameter, ref local, flow capture, one field of a ref struct) to a
 // set of facts. A fact is ended when its lease is disposed or moved, or its owner is reset, disposed, recycled
 // (scoped leases) or leaves its region; every use of a carrier whose set holds an ended fact is reported.
+// Owners are places (OwnerPlaces.cs): a call also ends what its method's summary ends.
 // Joins are unions and facts are only ever added or replaced by a write, so each fixpoint ends: there is no budget.
 // Where to add a case: Carry for a new way to derive a view, VisitAssignment and VisitCall for a new way to store
 // one, ApplyEnd for a new way storage ends.
@@ -27,8 +28,8 @@ internal static class LeaseViewFlow
         return operation;
     }
 
-    internal static void Run(ControlFlowGraph graph, Symbols symbols, Action<SyntaxNode, string, string> report) =>
-        new Flow(graph, symbols, report).Run();
+    internal static void Run(ControlFlowGraph graph, Symbols symbols, Action<SyntaxNode, string, string> report, CancellationToken cancellation) =>
+        new Flow(graph, symbols, report, cancellation).Run();
 
     // One fixpoint per control flow graph. Facts only grow at joins, so the loop ends; there is no budget.
     internal sealed class Flow
@@ -44,7 +45,9 @@ internal static class LeaseViewFlow
         private ImmutableArray<ControlFlowRegion> _tryRegions;
         private readonly List<Scope> _active = [];
 
-        internal Flow(ControlFlowGraph graph, Symbols symbols, Action<SyntaxNode, string, string> report)
+        internal PlaceResolver Places { get; }
+
+        internal Flow(ControlFlowGraph graph, Symbols symbols, Action<SyntaxNode, string, string> report, CancellationToken cancellation)
         {
             _graph = graph;
             Symbols = symbols;
@@ -60,6 +63,12 @@ internal static class LeaseViewFlow
                 _captures[capture.Id] = CapturedValues(capture.Id).Add(capture.Value);
             }
 
+            Places = new PlaceResolver(
+                symbols.Owners,
+                PlaceResolver.LocalValues(graph.OriginalOperation),
+                CapturedValues,
+                method => symbols.Owners.SummaryOf(method, cancellation),
+                cancellation);
             foreach (IOperation operation in operations)
             {
                 if (operation is ISimpleAssignmentOperation assignment)
@@ -157,11 +166,12 @@ internal static class LeaseViewFlow
                 case IInvocationOperation invocation:
                     bool acquisition = Symbols.IsAcquisition(invocation.TargetMethod);
                     bool scoped = invocation.TargetMethod.Name.IndexOf("Scoped", StringComparison.Ordinal) >= 0;
-                    ImmutableArray<ISymbol> owners =
+                    ImmutableArray<Place> found =
                     [
-                        .. acquisition ? ResolveSymbols(invocation.Instance) : [],
-                        .. invocation.Arguments.Where(argument => Symbols.IsBumpOwner(Unwrap(argument.Value).Type)).SelectMany(argument => ResolveSymbols(argument.Value))
+                        .. acquisition ? Places.Of(invocation.Instance) : [],
+                        .. invocation.Arguments.Where(argument => Symbols.IsBumpOwner(Unwrap(argument.Value).Type)).SelectMany(argument => Places.Of(argument.Value))
                     ];
+                    ImmutableArray<Place> owners = [.. found.Distinct()];
                     return !acquisition && owners.IsEmpty ? []
                         : owners.IsEmpty ? [new SpanFact(null, null, scoped, null)]
                         : [.. owners.Select(owner => new SpanFact(null, owner, scoped, null))];
@@ -246,6 +256,18 @@ internal static class LeaseViewFlow
             }
         }
 
+        // The variable at the bottom of `o.I.V`: a ref local bound to a field path is grouped with it.
+        private static IOperation Root(IOperation value)
+        {
+            IOperation op = Unwrap(value);
+            while (op is IFieldReferenceOperation { Instance: { Type.IsValueType: true } owner, Field.IsStatic: false })
+            {
+                op = Unwrap(owner);
+            }
+
+            return op;
+        }
+
         private void CollectCall(IOperation? instance, ImmutableArray<IArgumentOperation> arguments, IMethodSymbol? method)
         {
             foreach (IArgumentOperation argument in arguments)
@@ -288,17 +310,37 @@ internal static class LeaseViewFlow
                 // Every assignment to a lease local adds its owners.
                 _origins[local.Local] = [.. OriginOfLocal(local.Local).Union(OriginOf(assignment.Value))];
             }
-            else if (assignment.IsRef
-                && target is ILocalReferenceOperation { Local.Type.IsRefLikeType: true } alias
-                && Unwrap(assignment.Value) is ILocalReferenceOperation or IParameterReferenceOperation)
+            else if (assignment.IsRef && target is ILocalReferenceOperation { Local.Type.IsRefLikeType: true } alias)
             {
-                ISymbol source = ResolveSymbols(assignment.Value)[0];
-                HashSet<ISymbol> group = GroupOf(alias.Local) ?? new(SymbolEqualityComparer.Default) { alias.Local };
-                group.UnionWith(GroupOf(source) ?? [source]);
-                foreach (ISymbol member in group)
+                foreach (ISymbol source in RefSources(assignment.Value))
                 {
-                    _groups[member] = group;
+                    HashSet<ISymbol> group = GroupOf(alias.Local) ?? new(SymbolEqualityComparer.Default) { alias.Local };
+                    group.UnionWith(GroupOf(source) ?? [source]);
+                    foreach (ISymbol member in group)
+                    {
+                        _groups[member] = group;
+                    }
                 }
+            }
+        }
+
+        // The variables a reference can lead to: the one it names, or for a ref-returning call every one it was
+        // passed by a reference that is not `scoped`.
+        internal ImmutableArray<ISymbol> RefSources(IOperation value)
+        {
+            switch (Root(value))
+            {
+                case ILocalReferenceOperation or IParameterReferenceOperation:
+                    return ResolveSymbols(Root(value));
+                case IInvocationOperation { TargetMethod.RefKind: not RefKind.None } invocation:
+                    return
+                    [
+                        .. invocation.Arguments
+                            .Where(argument => argument.Parameter is { RefKind: not (RefKind.None or RefKind.Out), ScopedKind: ScopedKind.None })
+                            .SelectMany(argument => RefSources(argument.Value))
+                    ];
+                default:
+                    return [];
             }
         }
 
@@ -433,6 +475,16 @@ internal static class LeaseViewFlow
                 return None;
             }
 
+            // A reference follows only a location; a computed value (a conversion, an operator result) goes into a
+            // temporary and points nowhere.
+            byRef &= IsLocation(operation);
+
+            // A user-defined conversion is a call: its `scoped` parameters are not carried.
+            if (operation is IConversionOperation { OperatorMethod: { } conversion } converted)
+            {
+                return Symbols.IsRefLike(converted.Type) ? OperatorCarry(conversion, converted.Operand) : None;
+            }
+
             IOperation op = Unwrap(operation);
             if (Symbols.IsLease(op.Type))
             {
@@ -451,12 +503,16 @@ internal static class LeaseViewFlow
                 case IFlowCaptureReferenceOperation capture:
                     return Read(capture.Id);
                 case IFieldReferenceOperation or IPropertyReferenceOperation when FieldOf(op) is { } field:
-                    return CarryField(field, InstanceOf(op));
+                    return CarryField(op, field);
                 case IArrayElementReferenceOperation or ILiteralOperation or IDefaultValueOperation
                     or ICollectionExpressionOperation or IInstanceReferenceOperation:
                     return None;
                 case IInvocationOperation or IPropertyReferenceOperation or IObjectCreationOperation:
                     return Symbols.IsRefLike(op.Type) || (byRef && ReturnsRef(op)) ? Inputs(op) : None;
+                case IBinaryOperation { OperatorMethod: { } binary } binaryOperation:
+                    return OperatorCarry(binary, binaryOperation.LeftOperand, binaryOperation.RightOperand);
+                case IUnaryOperation { OperatorMethod: { } unary } unaryOperation:
+                    return OperatorCarry(unary, unaryOperation.Operand);
                 case IWithOperation with:
                     return Carry(with.Operand, false).Union(CarryInitializer(with.Initializer));
                 case IImplicitIndexerReferenceOperation indexer:
@@ -469,6 +525,16 @@ internal static class LeaseViewFlow
                     return Union(op.ChildOperations.Where(child => byRef || Symbols.IsRefLike(child.Type)).Select(child => Carry(child, byRef)));
             }
         }
+
+        // MemoryExtensions.Trim, TrimStart and TrimEnd return a slice of their first span only: the trim elements are not kept.
+        private static bool DropsTrimElements(ISymbol member, IParameterSymbol parameter) =>
+            parameter.Ordinal > 0 && member.Name is "Trim" or "TrimStart" or "TrimEnd" && member.ContainingType?.ToDisplayString() is "System.MemoryExtensions";
+
+        private static bool IsLocation(IOperation op) =>
+            op is ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or IArrayElementReferenceOperation
+                or IFlowCaptureReferenceOperation or IInlineArrayAccessOperation or IImplicitIndexerReferenceOperation or IInstanceReferenceOperation
+                or ISimpleAssignmentOperation { IsRef: true }
+            || (op is IInvocationOperation or IPropertyReferenceOperation && ReturnsRef(op));
 
         // The compiler's rule: what can a call's result point into?
         private ImmutableHashSet<SpanFact> Inputs(IOperation call)
@@ -512,46 +578,59 @@ internal static class LeaseViewFlow
                 }
             }
 
-            // Unsafe and MemoryMarshal declare `scoped` on purpose to launder a reference: ignore it for them.
-            bool launders = member.ContainingType?.ToDisplayString() is "System.Runtime.CompilerServices.Unsafe" or "System.Runtime.InteropServices.MemoryMarshal";
             foreach (IArgumentOperation argument in arguments)
             {
-                if (argument.Parameter is not { RefKind: not RefKind.Out } parameter)
+                if (argument.Parameter is { } parameter)
                 {
-                    continue;
-                }
-
-                ScopedKind scope = launders ? ScopedKind.None : parameter.ScopedKind;
-                if (Symbols.IsRefLike(parameter.Type) && scope != ScopedKind.ScopedValue)
-                {
-                    result = result.Union(Carry(argument.Value, false));
-                }
-
-                if (parameter.RefKind is RefKind.Ref or RefKind.In or RefKind.RefReadOnlyParameter && scope == ScopedKind.None)
-                {
-                    result = result.Union(Carry(argument.Value, true));
+                    result = result.Union(ArgumentCarry(member, parameter, argument.Value));
                 }
             }
 
             return result;
         }
 
-        // `new T { View = s }` and `t with { View = s }` store what the initializer assigns.
-        private ImmutableHashSet<SpanFact> CarryInitializer(IObjectOrCollectionInitializerOperation? initializer) =>
-            initializer is null
-                ? None
-                : Union(initializer.Initializers.OfType<ISimpleAssignmentOperation>().Select(assigned => Carry(assigned.Value, assigned.IsRef)));
-
-        private ImmutableHashSet<SpanFact> CarryField(IFieldSymbol field, IOperation? instance)
+        // What an argument passes on to a call's result, by the parameter's ref-ness and `scoped`.
+        private ImmutableHashSet<SpanFact> ArgumentCarry(ISymbol member, IParameterSymbol parameter, IOperation value)
         {
-            if (field.IsStatic || instance is not { Type.IsValueType: true })
+            if (parameter.RefKind == RefKind.Out || DropsTrimElements(member, parameter))
             {
                 return None;
             }
 
-            return Carries(field)
-                ? (VariableOf(instance) is { } holder ? ReadField(holder, field) : Carry(instance, false))
-                : Carry(instance, true);
+            // Unsafe and MemoryMarshal declare `scoped` on purpose to launder a reference: ignore it for them.
+            bool launders = member.ContainingType?.ToDisplayString() is "System.Runtime.CompilerServices.Unsafe" or "System.Runtime.InteropServices.MemoryMarshal";
+            ScopedKind scope = launders ? ScopedKind.None : parameter.ScopedKind;
+            ImmutableHashSet<SpanFact> result = Symbols.IsRefLike(parameter.Type) && scope != ScopedKind.ScopedValue ? Carry(value, false) : None;
+            return parameter.RefKind is RefKind.Ref or RefKind.In or RefKind.RefReadOnlyParameter && scope == ScopedKind.None
+                ? result.Union(Carry(value, true))
+                : result;
+        }
+
+        // A user-defined operator or conversion is a call whose arguments are its operands.
+        private ImmutableHashSet<SpanFact> OperatorCarry(IMethodSymbol method, params IOperation[] operands) =>
+            Union(operands.Zip(method.Parameters, (operand, parameter) => ArgumentCarry(method, parameter, operand)));
+
+        // `new T { View = s }` and `t with { View = s }` store what the initializer assigns.
+        private ImmutableHashSet<SpanFact> CarryInitializer(IObjectOrCollectionInitializerOperation? initializer) =>
+            initializer is null
+                ? None
+                : Union(initializer.Initializers.Select(item => item switch
+                {
+                    ISimpleAssignmentOperation assigned => Carry(assigned.Value, assigned.IsRef),
+                    IMemberInitializerOperation nested => CarryInitializer(nested.Initializer),
+                    _ => None
+                }));
+
+        private ImmutableHashSet<SpanFact> CarryField(IOperation op, IFieldSymbol field)
+        {
+            if (field.IsStatic || InstanceOf(op) is not { Type.IsValueType: true } instance)
+            {
+                return None;
+            }
+
+            return !Carries(field) ? Carry(instance, true)
+                : PathOf(op) is { } path ? Read(path.Variable, path.Path)
+                : Carry(instance, false);
         }
 
         // A field reference, or an auto-property reference, which behaves like its backing field.
@@ -618,69 +697,100 @@ internal static class LeaseViewFlow
             _ => null
         };
 
-        private ImmutableHashSet<SpanFact> Read(object variable) =>
-            Union(_state.Map.Where(pair => Key.SameVariable(pair.Key.Variable, variable)).Select(pair => pair.Value));
+        // A variable and the fields below it: entries on a path cover the paths above and below it.
+        private ImmutableHashSet<SpanFact> Read(object variable, ImmutableArray<IFieldSymbol> path = default) =>
+            Union(_state.Map.Where(pair => Key.SameVariable(pair.Key.Variable, variable) && Related(pair.Key.Path, Key.Normal(path))).Select(pair => pair.Value));
 
-        // A field's own entry and the whole-variable entry can both exist (after a join or a mutating call).
-        private ImmutableHashSet<SpanFact> ReadField(object variable, IFieldSymbol field) =>
-            Entry(variable, field).Union(Entry(variable, null));
+        private static bool Related(ImmutableArray<IFieldSymbol> a, ImmutableArray<IFieldSymbol> b) =>
+            a.Zip(b, (x, y) => SymbolEqualityComparer.Default.Equals(x, y)).All(same => same);
 
-        private ImmutableHashSet<SpanFact> Entry(object variable, IFieldSymbol? field) =>
-            _state.Map.TryGetValue(new Key(variable, field), out ImmutableHashSet<SpanFact>? facts) ? facts : None;
-
-        private void Put(object variable, IFieldSymbol? field, ImmutableHashSet<SpanFact> facts)
+        // The variable an expression names with the fields it goes through (`o.I.V` is o, [I, V]), and the variable's type.
+        private (object Variable, ImmutableArray<IFieldSymbol> Path, ITypeSymbol? Root)? PathOf(IOperation? operation)
         {
+            if (operation is null)
+            {
+                return null;
+            }
+
+            IOperation op = _flow.Resolved(operation);
+            if (FieldOf(op) is { IsStatic: false } field && InstanceOf(op) is { Type.IsValueType: true } instance && PathOf(instance) is { } inner)
+            {
+                return (inner.Variable, inner.Path.Add(field), inner.Root);
+            }
+
+            return VariableOf(op) is { } variable ? (variable, ImmutableArray<IFieldSymbol>.Empty, op.Type) : null;
+        }
+
+        private void Put(object variable, ImmutableArray<IFieldSymbol> path, ImmutableHashSet<SpanFact> facts)
+        {
+            Key key = new(variable, path);
             if (facts.IsEmpty)
             {
-                _state.Map.Remove(new Key(variable, field));
+                _state.Map.Remove(key);
             }
             else
             {
-                _state.Map[new Key(variable, field)] = facts;
+                _state.Map[key] = facts;
             }
         }
+
+        private ImmutableHashSet<SpanFact> Entry(object variable, ImmutableArray<IFieldSymbol> path) =>
+            _state.Map.TryGetValue(new Key(variable, path), out ImmutableHashSet<SpanFact>? facts) ? facts : None;
 
         private IEnumerable<object> Members(object variable) =>
             variable is ISymbol symbol && _flow.GroupOf(symbol) is { } group ? group.Cast<object>() : [variable];
 
-        private bool IsGrouped(object variable) => variable is ISymbol symbol && _flow.GroupOf(symbol) is not null;
-
-        // A plain write replaces what the variable held (also its field entries); `add` and grouped variables only add.
-        private void Assign(object variable, ImmutableHashSet<SpanFact> facts, bool add = false)
+        // A plain write replaces what the path held, and what is below it; `add` and grouped variables only add,
+        // to the variable's whole entry (a write through an alias may land anywhere below it).
+        private void Write(object variable, ImmutableArray<IFieldSymbol> path, ITypeSymbol? root, ImmutableHashSet<SpanFact> facts, bool add = false)
         {
+            path = Key.Normal(path);
+            bool grouped = variable is ISymbol symbol && _flow.GroupOf(symbol) is not null;
             foreach (object member in Members(variable))
             {
-                if (!add && !IsGrouped(variable))
+                if (add || grouped)
                 {
-                    foreach (Key key in _state.Map.Keys.Where(key => Key.SameVariable(key.Variable, member)).ToArray())
-                    {
-                        _state.Map.Remove(key);
-                    }
+                    Put(member, [], Entry(member, []).Union(facts));
+                    continue;
                 }
 
-                Put(member, null, Entry(member, null).Union(facts));
+                // An entry above the path covers it: hand its facts to the other carrying fields on the way down.
+                ITypeSymbol? level = root;
+                for (int depth = 0; depth < path.Length && level is not null; depth++)
+                {
+                    ImmutableArray<IFieldSymbol> above = path.Take(depth).ToImmutableArray();
+                    ImmutableHashSet<SpanFact> covering = Entry(member, above);
+                    if (!covering.IsEmpty)
+                    {
+                        Put(member, above, None);
+                        ITypeSymbol? split = level;
+                        for (int step = depth; step < path.Length && split is not null; step++)
+                        {
+                            foreach (IFieldSymbol other in split.GetMembers().OfType<IFieldSymbol>()
+                                .Where(candidate => !candidate.IsStatic && Carries(candidate) && !SymbolEqualityComparer.Default.Equals(candidate, path[step])))
+                            {
+                                ImmutableArray<IFieldSymbol> sibling = path.Take(step).Append(other).ToImmutableArray();
+                                Put(member, sibling, Entry(member, sibling).Union(covering));
+                            }
+
+                            split = path[step].Type;
+                        }
+                    }
+
+                    level = path[depth].Type;
+                }
+
+                foreach (Key key in _state.Map.Keys.Where(key => Key.SameVariable(key.Variable, member) && key.Path.Length >= path.Length && Related(key.Path, path)).ToArray())
+                {
+                    _state.Map.Remove(key);
+                }
+
+                Put(member, path, facts);
             }
         }
 
-        private void AssignField(object variable, ITypeSymbol holder, IFieldSymbol field, ImmutableHashSet<SpanFact> facts)
-        {
-            foreach (object member in Members(variable))
-            {
-                ImmutableHashSet<SpanFact> whole = Entry(member, null);
-                if (!whole.IsEmpty)
-                {
-                    foreach (IFieldSymbol other in holder.GetMembers().OfType<IFieldSymbol>()
-                        .Where(candidate => !candidate.IsStatic && Carries(candidate) && !SymbolEqualityComparer.Default.Equals(candidate, field)))
-                    {
-                        Put(member, other, Entry(member, other).Union(whole));
-                    }
-
-                    Put(member, null, None);
-                }
-
-                Put(member, field, IsGrouped(variable) ? Entry(member, field).Union(facts) : facts);
-            }
-        }
+        private void Assign(object variable, ImmutableHashSet<SpanFact> facts, bool add = false) =>
+            Write(variable, [], null, facts, add);
 
         private void Visit(IOperation? operation)
         {
@@ -695,22 +805,47 @@ internal static class LeaseViewFlow
                     VisitCapture(capture);
                     return;
                 case ILocalReferenceOperation or IParameterReferenceOperation or IFlowCaptureReferenceOperation:
-                    Use(operation, VariableOf(operation), null);
+                    Use(operation, VariableOf(operation));
                     return;
-                case IFieldReferenceOperation or IPropertyReferenceOperation when FieldOf(operation) is { IsStatic: false } field && VariableOf(InstanceOf(operation)) is { } holder:
+                case IFieldReferenceOperation or IPropertyReferenceOperation when FieldOf(operation) is { IsStatic: false } field && PathOf(operation) is { } path:
                     // Reading a field that cannot carry a view (h.Count) is not a use of the view.
                     if (Carries(field))
                     {
-                        Use(operation, holder, field);
+                        Use(operation, path.Variable, path.Path);
+                    }
+
+                    return;
+                case ICompoundAssignmentOperation { OperatorMethod: { } compoundOperator } compound:
+                    Visit(compound.Target);
+                    Visit(compound.Value);
+                    // An instance operator (`void operator +=(Span<int> s)`) keeps what the target has and may add the value.
+                    StoreResult(
+                        compound.Target,
+                        compoundOperator.IsStatic
+                            ? OperatorCarry(compoundOperator, compound.Target, compound.Value)
+                            : Carry(compound.Target, false).Union(ArgumentCarry(compoundOperator, compoundOperator.Parameters[0], compound.Value)));
+                    return;
+                case IIncrementOrDecrementOperation { OperatorMethod: { } stepOperator } step:
+                    Visit(step.Target);
+                    if (stepOperator.IsStatic)
+                    {
+                        StoreResult(step.Target, OperatorCarry(stepOperator, step.Target));
                     }
 
                     return;
                 case IIsPatternOperation isPattern:
                     // Every ref-like local a pattern declares may hold what was matched.
                     Visit(isPattern.Value);
-                    foreach (IDeclarationPatternOperation declared in isPattern.Pattern.DescendantsAndSelf().OfType<IDeclarationPatternOperation>())
+                    foreach (IOperation pattern in isPattern.Pattern.DescendantsAndSelf())
                     {
-                        if (declared.DeclaredSymbol is ILocalSymbol { Type.IsRefLikeType: true } local)
+                        ISymbol? declared = pattern switch
+                        {
+                            IDeclarationPatternOperation declaration => declaration.DeclaredSymbol,
+                            IRecursivePatternOperation recursive => recursive.DeclaredSymbol,
+                            IListPatternOperation list => list.DeclaredSymbol,
+                            _ => null
+                        };
+                        if (declared is ILocalSymbol { Type.IsRefLikeType: true } local)
                         {
                             Assign(local, Carry(isPattern.Value, false));
                         }
@@ -734,7 +869,16 @@ internal static class LeaseViewFlow
                     return;
                 case IObjectCreationOperation creation:
                     VisitCall(creation, null, creation.Arguments, null);
+                    ApplyCall(creation);
                     Visit(creation.Initializer);
+                    return;
+                case IPropertyReferenceOperation getter:
+                    foreach (IOperation child in getter.ChildOperations)
+                    {
+                        Visit(child);
+                    }
+
+                    ApplyCall(getter);
                     return;
             }
 
@@ -744,14 +888,23 @@ internal static class LeaseViewFlow
             }
         }
 
-        private void Use(IOperation reference, object? variable, IFieldSymbol? field)
+        // `n += s` and `n++` with a user-defined operator store the operator's result in n.
+        private void StoreResult(IOperation target, ImmutableHashSet<SpanFact> facts)
+        {
+            if (Symbols.IsRefLike(target.Type) && PathOf(target) is { } written)
+            {
+                Write(written.Variable, written.Path, written.Root, facts);
+            }
+        }
+
+        private void Use(IOperation reference, object? variable, ImmutableArray<IFieldSymbol> path = default)
         {
             if (variable is null || (reference is IFlowCaptureReferenceOperation capture && (_flow.IsTarget(capture.Id) || !Symbols.IsRefLike(capture.Type))))
             {
                 return;
             }
 
-            SpanFact? ended = (field is null ? Read(variable) : ReadField(variable, field))
+            SpanFact? ended = Read(variable, path)
                 .Where(fact => fact.EndedBy is not null)
                 .OrderBy(fact => fact.EndedBy, StringComparer.Ordinal)
                 .FirstOrDefault();
@@ -778,15 +931,24 @@ internal static class LeaseViewFlow
                 case IParameterReferenceOperation { Parameter: var parameter } when !Symbols.IsLease(parameter.Type):
                     Write(parameter, parameter.RefKind, parameter.Type, assignment, target);
                     break;
-                case IFieldReferenceOperation or IPropertyReferenceOperation when FieldOf(target) is { IsStatic: false } field && VariableOf(InstanceOf(target)) is { } holder:
+                case IFieldReferenceOperation or IPropertyReferenceOperation when FieldOf(target) is { IsStatic: false } field && PathOf(target) is { } path:
                     if (field.RefKind != RefKind.None && !assignment.IsRef)
                     {
                         // `h.R = 5` writes through the ref field: a use of h.R.
-                        Use(target, holder, field);
+                        Use(target, path.Variable, path.Path);
                     }
-                    else if (Carries(field) && InstanceOf(target)!.Type is { IsRefLikeType: true } holderType)
+                    else if (Carries(field) && InstanceOf(target)!.Type is { IsRefLikeType: true })
                     {
-                        AssignField(holder, holderType, field, Carry(assignment.Value, assignment.IsRef).Union(Carry(assignment.Value, false)));
+                        Write(path.Variable, path.Path, path.Root, Carry(assignment.Value, assignment.IsRef).Union(Carry(assignment.Value, false)));
+                    }
+
+                    break;
+                case IFieldReferenceOperation { Instance: IInvocationOperation holder } when !_flow.RefSources(holder).IsEmpty:
+                    // `Same(ref h).View = s` stores into whatever the call returned a reference to.
+                    Visit(holder);
+                    foreach (ISymbol source in _flow.RefSources(holder))
+                    {
+                        Assign(source, Carry(assignment.Value, false), add: true);
                     }
 
                     break;
@@ -805,6 +967,7 @@ internal static class LeaseViewFlow
                         Assign(receiver, Carry(assignment.Value, false), add: true);
                     }
 
+                    ApplyCall(property);
                     break;
                 default:
                     Visit(target);
@@ -821,7 +984,7 @@ internal static class LeaseViewFlow
             else if (refKind != RefKind.None)
             {
                 // `r = 5` writes through the reference: a use of r.
-                Use(target, variable, null);
+                Use(target, variable);
                 if (Symbols.IsRefLike(type))
                 {
                     Assign(variable, Carry(assignment.Value, false), add: true);
@@ -853,7 +1016,7 @@ internal static class LeaseViewFlow
             Visit(instance);
             foreach (IArgumentOperation argument in arguments)
             {
-                if (argument.Parameter?.RefKind != RefKind.Out || VariableOf(argument.Value) is null)
+                if (argument.Parameter?.RefKind != RefKind.Out || PathOf(argument.Value) is null)
                 {
                     Visit(argument.Value);
                 }
@@ -865,16 +1028,16 @@ internal static class LeaseViewFlow
             {
                 if (argument.Parameter?.RefKind is RefKind.Out or RefKind.Ref
                     && Symbols.IsRefLike(argument.Value.Type)
-                    && VariableOf(argument.Value) is { } written)
+                    && PathOf(argument.Value) is { } written)
                 {
-                    Assign(written, inputs, add: argument.Parameter.RefKind == RefKind.Ref);
+                    Write(written.Variable, written.Path, written.Root, inputs, add: argument.Parameter.RefKind == RefKind.Ref);
                 }
             }
 
             if (instance is not null && method is { IsReadOnly: false, ContainingType.IsReadOnly: false }
-                && Symbols.IsRefLike(instance.Type) && VariableOf(instance) is { } receiver)
+                && Symbols.IsRefLike(instance.Type) && PathOf(instance) is { } receiver)
             {
-                Assign(receiver, inputs, add: true);
+                Write(receiver.Variable, receiver.Path, receiver.Root, inputs, add: true);
             }
         }
 
@@ -896,31 +1059,60 @@ internal static class LeaseViewFlow
                 return;
             }
 
-            if (invocation.Instance is null)
+            if (invocation.Instance is not null)
+            {
+                // A conversion on the receiver does not change which storage it ends: use the operand's type.
+                ITypeSymbol? type = Unwrap(invocation.Instance).Type;
+                if (string.Equals(name, "Dispose", StringComparison.Ordinal) && Symbols.IsLease(type))
+                {
+                    foreach (ISymbol receiver in _flow.ResolveSymbols(invocation.Instance))
+                    {
+                        End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, receiver), receiver.Name + ".Dispose()");
+                    }
+                }
+                else if (Symbols.IsBumpOwner(type) && name is "Reset" or "Dispose" or "RecycleScoped")
+                {
+                    bool scopedOnly = string.Equals(name, "RecycleScoped", StringComparison.Ordinal);
+                    ImmutableArray<Place> places = _flow.Places.Of(invocation.Instance);
+                    End(
+                        fact => (!scopedOnly || fact.Scoped) && fact.Owner is { } owner && places.Contains(owner),
+                        NameOf(invocation.Instance) + "." + name + "()");
+                }
+            }
+
+            ApplyCall(invocation);
+        }
+
+        // What the body of the called method ends. Only asked while a view of some arena or region is current.
+        private void ApplyCall(IOperation operation)
+        {
+            if (!_state.Map.Values.Any(facts => facts.Any(fact => fact.EndedBy is null && fact.Owner is not null))
+                || Call.Of(operation) is not { } call)
             {
                 return;
             }
 
-            // A conversion on the receiver does not change which storage it ends: use the operand's type.
-            ITypeSymbol? type = Unwrap(invocation.Instance).Type;
-            foreach (ISymbol receiver in _flow.ResolveSymbols(invocation.Instance))
+            ImmutableArray<(Place Place, bool ScopedOnly)> ends = _flow.Places.EndsOf(call);
+            if (ends.IsEmpty)
             {
-                if (string.Equals(name, "Dispose", StringComparison.Ordinal) && Symbols.IsLease(type))
-                {
-                    End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, receiver), receiver.Name + ".Dispose()");
-                }
-                else if (Symbols.IsBumpOwner(type))
-                {
-                    if (name is "Reset" or "Dispose")
-                    {
-                        End(fact => SymbolEqualityComparer.Default.Equals(fact.Owner, receiver), receiver.Name + "." + name + "()");
-                    }
-                    else if (string.Equals(name, "RecycleScoped", StringComparison.Ordinal))
-                    {
-                        End(fact => fact.Scoped && SymbolEqualityComparer.Default.Equals(fact.Owner, receiver), receiver.Name + ".RecycleScoped()");
-                    }
-                }
+                return;
             }
+
+            string name = call.Method.MethodKind == MethodKind.Constructor
+                ? call.Method.ContainingType.Name
+                : call.Method.AssociatedSymbol?.Name ?? call.Method.Name;
+            string reason = call.Instance is null || Unwrap(call.Instance) is IInstanceReferenceOperation
+                ? name + "()"
+                : NameOf(call.Instance) + "." + name + "()";
+            End(
+                fact => fact.Owner is { } owner && ends.Any(end => (!end.ScopedOnly || fact.Scoped) && end.Place.Equals(owner)),
+                reason);
+        }
+
+        private string NameOf(IOperation receiver)
+        {
+            ImmutableArray<ISymbol> symbols = _flow.ResolveSymbols(receiver);
+            return symbols.IsEmpty ? receiver.Syntax.ToString() : symbols[0].Name;
         }
 
         private void End(Func<SpanFact, bool> affected, string reason)
@@ -940,7 +1132,7 @@ internal static class LeaseViewFlow
 
     internal sealed class SpanFact : IEquatable<SpanFact>
     {
-        internal SpanFact(ISymbol? lease, ISymbol? owner, bool scoped, string? endedBy)
+        internal SpanFact(ISymbol? lease, Place? owner, bool scoped, string? endedBy)
         {
             Lease = lease;
             Owner = owner;
@@ -950,7 +1142,7 @@ internal static class LeaseViewFlow
 
         internal ISymbol? Lease { get; }
 
-        internal ISymbol? Owner { get; }
+        internal Place? Owner { get; }
 
         internal bool Scoped { get; }
 
@@ -961,7 +1153,7 @@ internal static class LeaseViewFlow
         public bool Equals(SpanFact? other) =>
             other is not null
             && SymbolEqualityComparer.Default.Equals(Lease, other.Lease)
-            && SymbolEqualityComparer.Default.Equals(Owner, other.Owner)
+            && EqualityComparer<Place?>.Default.Equals(Owner, other.Owner)
             && Scoped == other.Scoped
             && string.Equals(EndedBy, other.EndedBy, StringComparison.Ordinal);
 
@@ -969,34 +1161,37 @@ internal static class LeaseViewFlow
 
         public override int GetHashCode() =>
             (SymbolEqualityComparer.Default.GetHashCode(Lease) * 397)
-            ^ SymbolEqualityComparer.Default.GetHashCode(Owner)
+            ^ (Owner?.GetHashCode() ?? 0)
             ^ (Scoped ? 1 : 0);
     }
 
     // A variable (local, parameter or flow capture) or one field of a ref struct variable.
     internal sealed class Key : IEquatable<Key>
     {
-        internal Key(object variable, IFieldSymbol? field)
+        internal Key(object variable, ImmutableArray<IFieldSymbol> path)
         {
             Variable = variable;
-            Field = field;
+            Path = Normal(path);
         }
 
         internal object Variable { get; }
 
-        internal IFieldSymbol? Field { get; }
+        internal ImmutableArray<IFieldSymbol> Path { get; }
+
+        internal static ImmutableArray<IFieldSymbol> Normal(ImmutableArray<IFieldSymbol> path) => path.IsDefault ? [] : path;
 
         internal static bool SameVariable(object a, object b) =>
             a is ISymbol x && b is ISymbol y ? SymbolEqualityComparer.Default.Equals(x, y) : a.Equals(b);
 
         public bool Equals(Key? other) =>
-            other is not null && SameVariable(Variable, other.Variable) && SymbolEqualityComparer.Default.Equals(Field, other.Field);
+            other is not null && SameVariable(Variable, other.Variable) && Path.SequenceEqual<IFieldSymbol>(other.Path, SymbolEqualityComparer.Default);
 
         public override bool Equals(object? obj) => Equals(obj as Key);
 
         public override int GetHashCode() =>
-            ((Variable is ISymbol symbol ? SymbolEqualityComparer.Default.GetHashCode(symbol) : Variable.GetHashCode()) * 31)
-            ^ SymbolEqualityComparer.Default.GetHashCode(Field);
+            Path.Aggregate(
+                (Variable is ISymbol symbol ? SymbolEqualityComparer.Default.GetHashCode(symbol) : Variable.GetHashCode()) * 31,
+                (hash, field) => (hash * 31) ^ SymbolEqualityComparer.Default.GetHashCode(field));
     }
 
     // The set of facts per key. A view may point into several leases, so a join is a union.
@@ -1047,6 +1242,7 @@ internal static class LeaseViewFlow
 
         internal Symbols(Compilation compilation)
         {
+            Owners = new OwnerSummaries(compilation, IsBumpOwner);
             _pooled = compilation.GetTypeByMetadataName(Namespace + "Pooled`1");
             IAssemblySymbol? runtime = _pooled?.ContainingAssembly;
             if (runtime is null)
@@ -1060,6 +1256,8 @@ internal static class LeaseViewFlow
             _arena = runtime.GetTypeByMetadataName(Namespace + "NativeArena");
             _region = runtime.GetTypeByMetadataName(Namespace + "NativeRegion");
         }
+
+        internal OwnerSummaries Owners { get; }
 
         internal bool IsAvailable => _pooled is not null;
 

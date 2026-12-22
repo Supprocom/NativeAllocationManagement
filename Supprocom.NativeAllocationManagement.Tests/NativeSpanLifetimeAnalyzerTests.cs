@@ -191,14 +191,115 @@ public sealed class NativeSpanLifetimeAnalyzerTests
         Bytes + "Utf8JsonReader r = new Utf8JsonReader(lease.AsSpan()); ReadOnlySpan<byte> v = r.ValueSpan; lease.Dispose(); _ = v.Length;",
         P + S + "Holder h0 = default; Holder h = h0 with { View = s }; lease.Dispose(); h.View[0] = 1;",
         P + "scoped Span<int> t = lease.AsSpan(); lease.Dispose(); t[0] = 1;",
-        P + "using DisposableHolder h = new DisposableHolder(lease.AsSpan()); lease.Dispose();");
+        P + "using DisposableHolder h = new DisposableHolder(lease.AsSpan()); lease.Dispose();",
+        P + S + "Holder h = default; RefSpan(s, ref h.View); lease.Dispose(); h.View[0] = 1;",
+        P + S + "Holder h = default; OutSpan(s, out h.View); lease.Dispose(); h.View[0] = 1;",
+        P + S + "Holder h = default; ref Holder r = ref SameHolder(ref h); r.View = s; lease.Dispose(); h.View[0] = 1;",
+        P + S + "Holder h = default; SameHolder(ref h).View = s; lease.Dispose(); h.View[0] = 1;",
+        P + S + "Boxed b = default; b.H.Put(s); lease.Dispose(); b.H.View[0] = 1;");
 
     public static IEnumerable<object[]> ExtraAccepted() => Label(
         P + S + "lease.Dispose(); string n = nameof(s); _ = n;",
         Chars + "ReadOnlySpan<char> text = lease.AsSpan(); string str = $\"{text}\"; lease.Dispose(); _ = str.Length;",
         Chars + "ReadOnlySpan<char> text = lease.AsSpan(); DefaultInterpolatedStringHandler h = new(0, 1); h.AppendFormatted(text); string str = h.ToStringAndClear(); lease.Dispose(); _ = str.Length;",
         Bytes + "Utf8JsonReader r = new Utf8JsonReader(lease.AsSpan()); string t = r.GetString(); lease.Dispose(); _ = t;",
-        P + S + "int i = s.IndexOf(1); lease.Dispose(); _ = i;");
+        P + S + "int i = s.IndexOf(1); lease.Dispose(); _ = i;",
+        P + S + "Holder h = new Holder(s); lease.Dispose(); OutSpan(new int[4], out h.View); h.View[0] = 1;");
+
+    // <r3-trim>
+    // MemoryExtensions.Trim, TrimStart and TrimEnd keep a slice of their first span only: trim elements from a lease are not held.
+    public static IEnumerable<object[]> TrimAccepted() => Label(
+        Chars + "ReadOnlySpan<char> text = \"abc\"; ReadOnlySpan<char> name = text.Trim(lease.AsSpan()); lease.Dispose(); _ = name.Length;",
+        Chars + "ReadOnlySpan<char> text = \"abc\"; ReadOnlySpan<char> name = text.TrimStart(lease.AsSpan()); lease.Dispose(); _ = name.Length;",
+        Chars + "ReadOnlySpan<char> text = \"abc\"; ReadOnlySpan<char> name = text.TrimEnd(lease.AsSpan()); lease.Dispose(); _ = name.Length;",
+        Chars + "Span<char> text = new char[4]; Span<char> name = text.Trim((ReadOnlySpan<char>)lease.AsSpan()); lease.Dispose(); _ = name.Length;",
+        Chars + "Span<char> text = new char[4]; Span<char> name = text.TrimStart((ReadOnlySpan<char>)lease.AsSpan()); lease.Dispose(); _ = name.Length;",
+        Chars + "Span<char> text = new char[4]; Span<char> name = text.TrimEnd((ReadOnlySpan<char>)lease.AsSpan()); lease.Dispose(); _ = name.Length;",
+        Chars + "ReadOnlySpan<char> text = \"abc\"; ReadOnlySpan<char> name = MemoryExtensions.Trim(text, lease.AsSpan()); lease.Dispose(); _ = name.Length;",
+        Chars + "ReadOnlySpan<char> text = \"abc\"; ReadOnlySpan<char> name = MemoryExtensions.TrimStart(text, lease.AsSpan()); lease.Dispose(); _ = name.Length;",
+        Chars + "ReadOnlySpan<char> text = \"abc\"; ReadOnlySpan<char> name = MemoryExtensions.TrimEnd(text, lease.AsSpan()); lease.Dispose(); _ = name.Length;",
+        Chars + "ReadOnlySpan<char> text = lease.AsSpan(); ReadOnlySpan<char> name = text.Trim(' '); _ = name.Length; lease.Dispose();",
+        Chars + "ReadOnlySpan<char> text = \"abc\"; ReadOnlySpan<char> name = PickScoped(text, lease.AsSpan()); lease.Dispose(); _ = name.Length;");
+
+    public static IEnumerable<object[]> TrimRejected() => Label(
+        Chars + "ReadOnlySpan<char> trim = \"ab\"; ReadOnlySpan<char> name = ((ReadOnlySpan<char>)lease.AsSpan()).Trim(trim); lease.Dispose(); _ = name.Length;",
+        Chars + "ReadOnlySpan<char> trim = \"ab\"; ReadOnlySpan<char> name = ((ReadOnlySpan<char>)lease.AsSpan()).TrimStart(trim); lease.Dispose(); _ = name.Length;",
+        Chars + "ReadOnlySpan<char> trim = \"ab\"; ReadOnlySpan<char> name = ((ReadOnlySpan<char>)lease.AsSpan()).TrimEnd(trim); lease.Dispose(); _ = name.Length;",
+        Chars + "ReadOnlySpan<char> trim = \"ab\"; ReadOnlySpan<char> name = MemoryExtensions.Trim((ReadOnlySpan<char>)lease.AsSpan(), trim); lease.Dispose(); _ = name.Length;",
+        Chars + "ReadOnlySpan<char> trim = \"ab\"; Span<char> name = lease.AsSpan().Trim(trim); lease.Dispose(); _ = name.Length;",
+        // A helper of the same shape stays an error: `scoped` on the parameter is the way out (see TrimAccepted).
+        Chars + "ReadOnlySpan<char> text = \"abc\"; ReadOnlySpan<char> name = Pick(text, lease.AsSpan()); lease.Dispose(); _ = name.Length;");
+    // </r3-trim>
+
+    // <r3-patterns>
+    // Round 3, patterns with a designation: recursive and list patterns declare views too.
+    public static IEnumerable<object[]> PatternRejected() => Label(
+        P + S + "Holder h = new Holder(s); if (h is { View: { Length: 4 } v }) { lease.Dispose(); v[0] = 99; }",
+        P + S + "Holder h = new Holder(s); if (h is { } hh) { lease.Dispose(); hh.View[0] = 1; }",
+        P + S + "if (s is [var a, ..] whole) { lease.Dispose(); whole[0] = 1; }",
+        P + S + "if (s is [..] v) { lease.Dispose(); v[0] = 1; }",
+        P + S + "if (s is { Length: 4 } v) { lease.Dispose(); v[0] = 1; }",
+        P + S + "if (s is [..] a and { Length: 4 }) { lease.Dispose(); a[0] = 1; }",
+        P + S + "Holder h = new Holder(s); if (h is not { Count: 5 } and { View: { Length: 4 } v }) { lease.Dispose(); v[0] = 1; }",
+        P + S + "Holder h = new Holder(s); switch (h) { case { View: { Length: 4 } v }: lease.Dispose(); v[0] = 1; break; }",
+        P + S + "switch (s) { case [..] v: lease.Dispose(); v[0] = 1; break; }",
+        P + S + "Holder h = new Holder(s); Span<int> outer = default; _ = h switch { { View: { Length: 4 } v } => (outer = v).Length, _ => 0 }; lease.Dispose(); outer[0] = 1;",
+        P + S + "Span<int> outer = default; _ = s switch { [..] v => (outer = v).Length }; lease.Dispose(); outer[0] = 1;");
+
+    public static IEnumerable<object[]> PatternAccepted() => Label(
+        P + S + "Holder h = new Holder(s); if (h is { View: { Length: 4 } v }) { v[0] = 99; lease.Dispose(); }",
+        P + S + "if (s is [var a, ..] whole) { whole[0] = 1; lease.Dispose(); }",
+        P + S + "if (s is [var first, ..] whole) { lease.Dispose(); _ = first; }",
+        P + S + "Holder h = new Holder(s); if (h is { Count: var n }) { lease.Dispose(); _ = n; }");
+    // </r3-patterns>
+
+    // <r3-operators>
+    // Round 3, user-defined operators and conversions carry what the operator can return.
+    public static IEnumerable<object[]> OperatorRejected() => Label(
+        P + S + "Num n = default; n += s; lease.Dispose(); Span<int> t = (Span<int>)n; t[0] = 1;",
+        P + S + "Num n = default; Num m = n + s; lease.Dispose(); Span<int> t = (Span<int>)m; t[0] = 1;",
+        P + S + "Num m = (Num)s; lease.Dispose(); Span<int> t = (Span<int>)m; t[0] = 1;",
+        P + S + "Num n = new Num { V = s }; n++; lease.Dispose(); Span<int> t = (Span<int>)n; t[0] = 1;");
+
+    public static IEnumerable<object[]> OperatorAccepted() => Label(
+        P + S + "Num n = default; n += s; Span<int> t = (Span<int>)n; t[0] = 1; lease.Dispose();",
+        P + S + "Num n = default; n -= s; lease.Dispose(); Span<int> t = (Span<int>)n; _ = t.Length;",
+        P + S + "Num n = default; Num m = n - s; lease.Dispose(); _ = (Span<int>)m;",
+        P + S + "ScopedNum m = (ScopedNum)s; lease.Dispose(); _ = m.Count;");
+    // </r3-operators>
+
+    // <r3-in>
+    // Round 3: a computed value passed to an `in` parameter goes into a temporary and points nowhere.
+    public static IEnumerable<object[]> InAccepted() => Label(
+        P + S + "Pooled<int> other = pool.Rent(4, 0); Span<int> t = Take(other.AsSpan(), s[0] + 1); lease.Dispose(); t[0] = 1; other.Dispose();",
+        "using NativePool<int> pool = new(4); using NativePool<long> longPool = new(4); Pooled<int> other = pool.Rent(4, 0); Pooled<long> source = longPool.Rent(4, 0L); Span<long> longs = source.AsSpan(); Span<int> t = Take(other.AsSpan(), (int)longs[0]); source.Dispose(); t[0] = 1; other.Dispose();",
+        P + S + "Pooled<int> other = pool.Rent(4, 0); Num n = default; Span<int> t = Take(other.AsSpan(), n * s); lease.Dispose(); t[0] = 1; other.Dispose();");
+
+    public static IEnumerable<object[]> InRejected() => Label(
+        P + S + "ref readonly int r = ref First(in s[0]); lease.Dispose(); _ = r;");
+    // </r3-in>
+
+    // <r3-paths>
+    // Round 3, nested fields: a view stored two levels down.
+    public static IEnumerable<object[]> PathRejected() => Label(
+        P + S + "Outer o = default; o.I.V = s; lease.Dispose(); o.I.V[0] = 1;",
+        P + S + "Outer o = new Outer { I = { V = s } }; lease.Dispose(); o.I.V[0] = 1;",
+        P + S + "Outer o = default; ref Inner ri = ref o.I; ri.V = s; lease.Dispose(); o.I.V[0] = 1;",
+        P + S + "Outer o = default; o.I.V = s; Inner i = o.I; lease.Dispose(); i.V[0] = 1;",
+        P + S + "Outer o = default; o.I = new Inner { V = s }; lease.Dispose(); o.I.V[0] = 1;",
+        P + S + "NumHolder h = default; h.N += s; lease.Dispose(); Span<int> t = (Span<int>)h.N; t[0] = 1;",
+        P + S + "NumOuter o = default; o.H.N += s; lease.Dispose(); Span<int> t = (Span<int>)o.H.N; t[0] = 1;");
+
+    public static IEnumerable<object[]> PathAccepted() => Label(
+        P + S + "Outer o = default; o.I.V = s; lease.Dispose(); Pooled<int> fresh = pool.Rent(4, 0); o.I.V = fresh.AsSpan(); o.I.V[0] = 1; fresh.Dispose();",
+        P + S + "Outer o = default; o.I.V = s; lease.Dispose(); o.S[0] = 1;",
+        P + S + "Outer o = default; o.I.V = s; lease.Dispose(); Pooled<int> fresh = pool.Rent(4, 0); o.I = new Inner { V = fresh.AsSpan() }; o.I.V[0] = 1; fresh.Dispose();",
+        P + S + "Outer o = default; o.I.V = s; lease.Dispose(); o = default; Pooled<int> fresh = pool.Rent(4, 0); o.I.V = fresh.AsSpan(); o.I.V[0] = 1; fresh.Dispose();",
+        P + S + "Outer o = default; o.I.V = s; o.I.W = s; lease.Dispose(); Pooled<int> fresh = pool.Rent(4, 0); o.I.V = fresh.AsSpan(); o.I.V[0] = 1; fresh.Dispose();",
+        P + S + "Outer o = default; o.I.V = s; o.I.V[0] = 1; lease.Dispose();",
+        P + S + "NumHolder h = default; h.N += s; Span<int> t = (Span<int>)h.N; t[0] = 1; lease.Dispose();",
+        P + S + "NumOuter o = default; o.H.N -= s; lease.Dispose(); _ = (Span<int>)o.H.N;");
+    // </r3-paths>
 
     [Theory]
     [MemberData(nameof(ViewCases))]
@@ -224,6 +325,11 @@ public sealed class NativeSpanLifetimeAnalyzerTests
     [MemberData(nameof(EndCases))]
     [MemberData(nameof(Round2Rejected))]
     [MemberData(nameof(ExtraRejected))]
+    [MemberData(nameof(TrimRejected))] // r3-trim
+    [MemberData(nameof(PatternRejected))] // r3-patterns
+    [MemberData(nameof(OperatorRejected))] // r3-operators
+    [MemberData(nameof(InRejected))] // r3-in
+    [MemberData(nameof(PathRejected))] // r3-paths
     public async Task EndsAndControlFlowFormsAreRejected(string label, string body)
     {
         Assert.NotEmpty(label);
@@ -235,6 +341,11 @@ public sealed class NativeSpanLifetimeAnalyzerTests
     [MemberData(nameof(AcceptedCases))]
     [MemberData(nameof(Round2Accepted))]
     [MemberData(nameof(ExtraAccepted))]
+    [MemberData(nameof(TrimAccepted))] // r3-trim
+    [MemberData(nameof(PatternAccepted))] // r3-patterns
+    [MemberData(nameof(OperatorAccepted))] // r3-operators
+    [MemberData(nameof(InAccepted))] // r3-in
+    [MemberData(nameof(PathAccepted))] // r3-paths
     public async Task ValuesCopiesRefreshedViewsAndScopedHelpersAreAccepted(string label, string body)
     {
         Assert.NotEmpty(label);
@@ -310,6 +421,39 @@ public sealed class NativeSpanLifetimeAnalyzerTests
         public static void RefFirst(ref Span<int> dst, Span<int> src) => dst = src;
         public static void OutFirst(out Span<int> dst, Span<int> src) => dst = src;
         public static int Finish(Pooled<int> l) => 0;
+        // <r3-trim>
+        public static ReadOnlySpan<char> Pick(ReadOnlySpan<char> text, ReadOnlySpan<char> trim) => text;
+        public static ReadOnlySpan<char> PickScoped(ReadOnlySpan<char> text, scoped ReadOnlySpan<char> trim) => text;
+        // </r3-trim>
+        // <r3-operators>
+        public ref struct Num
+        {
+            public Span<int> V;
+            public static Num operator +(Num n, Span<int> s) { n.V = s; return n; }
+            public static Num operator -(Num n, scoped Span<int> s) => n;
+            public static Num operator ++(Num n) => n;
+            public static int operator *(Num n, Span<int> s) => 0;
+            public static explicit operator Span<int>(Num n) => n.V;
+            public static explicit operator Num(Span<int> s) { Num n = default; n.V = s; return n; }
+        }
+        public ref struct ScopedNum
+        {
+            public int Count;
+            public static explicit operator ScopedNum(scoped Span<int> s) => default;
+        }
+        // </r3-operators>
+        // <r3-in>
+        public static Span<int> Take(Span<int> values, in int count) => values[..count];
+        public static ref readonly int First(in int x) => ref x;
+        // </r3-in>
+        // <r3-paths>
+        public ref struct NumHolder { public Num N; }
+        public ref struct NumOuter { public NumHolder H; }
+        public ref struct Inner { public Span<int> V; public Span<int> W; public int N; }
+        public ref struct Outer { public Inner I; public Span<int> S; public Span<int> W; }
+        // </r3-paths>
+        public static ref Holder SameHolder(ref Holder h) => ref h;
+        public ref struct Boxed { public Holder H; }
         public static void Touch() { }
         """;
 

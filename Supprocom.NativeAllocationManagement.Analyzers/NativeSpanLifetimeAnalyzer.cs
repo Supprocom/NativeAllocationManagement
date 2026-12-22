@@ -81,7 +81,7 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             {
                 context.ReportDiagnostic(Diagnostic.Create(SpanAfterLeaseEnd, location, span, reason));
             }
-        });
+        }, context.CancellationToken);
 
         foreach (IMethodSymbol localFunction in graph.LocalFunctions)
         {
