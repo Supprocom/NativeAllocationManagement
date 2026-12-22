@@ -27,39 +27,12 @@ internal static class NativeTraceDiagnosticOracle
             }
         }
 
-        NativeLayoutBuilder shape = new(1);
-        NativeLayoutField<byte> field = shape.Add<byte>(8);
-        NativeLayout layout = shape.Build();
-        if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _))
-            throw new InvalidOperationException("Declared layout reservation was refused.");
-        long layoutOwner = permission.Value.Id;
-        NativeLayoutOwner? source = NativeLayoutReservation.Activate(ref permission, field, static (writer, target) => writer.Region(target).Fill(42));
-        try
-        {
-            NativeLayoutOwner moved = NativeLayoutOwner.Move(ref source);
-            try
-            {
-                if (moved.Read(field, static (view, target) => view.Region(target)[0]) != 42)
-                    throw new InvalidOperationException("Move changed initialized output.");
-            }
-            finally { moved.Dispose(); }
-        }
-        finally { source?.Dispose(); permission?.Dispose(); }
         Expected[] expected =
         [
             Event(1, before, budget.Id, workspaceOwner, NativeMemoryTraceKind.Admitted, 8, 0, 8),
             Event(2, before, budget.Id, workspaceOwner, NativeMemoryTraceKind.Allocated, 8, 8, 0, ordinal: 1),
             Event(3, before, budget.Id, null, NativeMemoryTraceKind.Rejected, 20, 8, 0),
-            Event(4, before, budget.Id, workspaceOwner, NativeMemoryTraceKind.Released, 8, 0, 0, ordinal: 1),
-            Event(5, before, budget.Id, layoutOwner, NativeMemoryTraceKind.ReservationAdmitted, 8, 0, 8, correlation: layoutOwner),
-            Event(6, before, budget.Id, layoutOwner, NativeMemoryTraceKind.Allocated, 8, 8, 0, ordinal: 1),
-            Event(7, before, budget.Id, layoutOwner, NativeMemoryTraceKind.ReservationBackingPrepared, 8, 8, 0, ordinal: 1, correlation: layoutOwner),
-            Event(8, before, budget.Id, layoutOwner, NativeMemoryTraceKind.LayoutPrepared, 8, 8, 0, ordinal: 1, correlation: layout.Id),
-            Event(9, before, budget.Id, layoutOwner, NativeMemoryTraceKind.LayoutInitialized, 8, 8, 0, ordinal: 1, correlation: layout.Id),
-            Event(10, before, budget.Id, layoutOwner, NativeMemoryTraceKind.ReservationActivated, 8, 8, 0, ordinal: 1, correlation: layoutOwner),
-            Event(11, before, budget.Id, layoutOwner, NativeMemoryTraceKind.Moved, 8, 8, 0, ordinal: 1, correlation: layoutOwner),
-            Event(12, before, budget.Id, layoutOwner, NativeMemoryTraceKind.Released, 8, 0, 0, ordinal: 1),
-            Event(13, before, budget.Id, layoutOwner, NativeMemoryTraceKind.UniqueReturned, 8, 0, 0, ordinal: 1, correlation: layoutOwner)
+            Event(4, before, budget.Id, workspaceOwner, NativeMemoryTraceKind.Released, 8, 0, 0, ordinal: 1)
         ];
         VerifyHistory(budget, expected, Stopwatch.GetTimestamp());
     }

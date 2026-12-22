@@ -158,11 +158,6 @@ internal static class Program
             return NativePreparedPageMeasurement.RunCommand(args);
         }
 
-        if (args.Length != 0 && string.Equals(args[0], "--layout-full-cost-worker", StringComparison.Ordinal))
-        {
-            return NativeLayoutFullCostMeasurement.RunCommand(args);
-        }
-
         if (args is ["--detailed-counters-probe"])
         {
             return DetailedCountersProbe.Run();

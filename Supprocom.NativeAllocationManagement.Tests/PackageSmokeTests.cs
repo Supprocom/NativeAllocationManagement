@@ -115,10 +115,9 @@ public sealed class PackageSmokeTests
                     NativeEventDiagnosticOracle.RunPermission(capacity);
                     NativeEventDiagnosticOracle.RunCancelled(capacity, false);
                     NativeEventDiagnosticOracle.RunCancelled(capacity, true);
-                    NativeEventDiagnosticOracle.RunLayout(capacity);
                     NativeEventDiagnosticOracle.RunPreparedPages(capacity);
                 }
-                System.Console.WriteLine("event-oracle normal-families=6 event-fields=12 tracing-modes=2 histories=complete cleanup=complete");
+                System.Console.WriteLine("event-oracle normal-families=5 event-fields=12 tracing-modes=2 histories=complete cleanup=complete");
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
             CommandResult restore = await RunDotnetAsync(
@@ -128,45 +127,7 @@ public sealed class PackageSmokeTests
             Assert.True(build.ExitCode == 0, build.Output);
             CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
-            Assert.Contains("event-oracle normal-families=6 event-fields=12 tracing-modes=2 histories=complete cleanup=complete", run.Output, StringComparison.Ordinal);
-        }
-        finally { DeleteConsumerRoot(consumerRoot); }
-    }
-
-    [Fact]
-    public async Task PackageLayoutDiagnosticOracleMatchesEveryField()
-    {
-        PackageEvidence package = await GetPackageAsync();
-        WriteEvidence(package);
-        string consumerRoot = CreateConsumerRoot();
-        try
-        {
-            WriteConsumerProject(consumerRoot, package, excludeAnalyzer: false, suppressDiagnostics: false,
-                executable: true, treatWarningsAsErrors: true);
-            foreach (string name in new[] { "layout", "admission" })
-                File.Copy(Path.Combine(FindRepositoryRoot(), "conformance", "native-" + name + "-diagnostic-oracle.cs"),
-                    Path.Combine(consumerRoot, "Native" + char.ToUpperInvariant(name[0]) + name[1..] + "DiagnosticOracle.cs"));
-            await File.WriteAllTextAsync(Path.Combine(consumerRoot, "Program.cs"),
-                """
-                using Supprocom.NativeAllocationManagement.Conformance;
-
-                foreach (int capacity in new[] { 0, 16 })
-                {
-                    NativeLayoutDiagnosticOracle.Run(capacity);
-                    NativeLayoutDiagnosticOracle.RunEmpty(capacity, false);
-                    NativeLayoutDiagnosticOracle.RunEmpty(capacity, true);
-                }
-                System.Console.WriteLine("layout-oracle schemas=2 fields=24 nested-fields=38 tracing-modes=2 paths=prepared,moved,detached,empty cleanup=complete");
-                """);
-            string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"", consumerRoot);
-            Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
-            Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
-            Assert.True(run.ExitCode == 0, run.Output);
-            Assert.Contains("layout-oracle schemas=2 fields=24 nested-fields=38 tracing-modes=2 paths=prepared,moved,detached,empty cleanup=complete", run.Output, StringComparison.Ordinal);
+            Assert.Contains("event-oracle normal-families=5 event-fields=12 tracing-modes=2 histories=complete cleanup=complete", run.Output, StringComparison.Ordinal);
         }
         finally { DeleteConsumerRoot(consumerRoot); }
     }
@@ -601,33 +562,18 @@ public sealed class PackageSmokeTests
                             }
                         }
 
-                        NativeLayoutBuilder shape = new(1);
-                        NativeLayoutField<byte> field = shape.Add<byte>(32);
-                        NativeLayout layout = shape.Build();
-                        if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _))
+                        if (!budget.TryReserve<byte>(32, out NativeMemoryReservation<byte>? permission, out _))
                         {
                             return 2;
                         }
 
-                        long layoutOwnerId = permission.Value.Id;
+                        long reservationId = permission.Value.Id;
                         try
                         {
-                            NativeLayoutOwner layoutOwner = NativeLayoutReservation.Activate(
-                                ref permission,
-                                field,
-                                static (writer, target) => writer.Region(target).Fill(42));
-                            try
+                            permission.Value.PrepareBacking();
+                            if (budget.CaptureStatistics().CommittedBytes != 32)
                             {
-                                if (layoutOwner.Id != layoutOwnerId
-                                    || layoutOwner.Read(field, static (view, target) => view.Region(target)[0]) != 42
-                                    || budget.CaptureStatistics().CommittedBytes != 32)
-                                {
-                                    return 3;
-                                }
-                            }
-                            finally
-                            {
-                                layoutOwner.Dispose();
+                                return 3;
                             }
                         }
                         finally
@@ -644,14 +590,14 @@ public sealed class PackageSmokeTests
                         if (snapshot.CommittedBytes != 0
                             || snapshot.TraceCapacity != 8
                             || snapshot.TraceCount != 8
-                            || snapshot.DroppedTraceEventCount != 4
+                            || snapshot.DroppedTraceEventCount != 1
                             || snapshot.TraceOverflowed
                             || copied != 4
                             || events[2].Kind != NativeMemoryTraceKind.Released
-                            || events[2].OwnerId != layoutOwnerId
-                            || events[3].Kind != NativeMemoryTraceKind.UniqueReturned
-                            || events[3].OwnerId != layoutOwnerId
-                            || events[3].CorrelationId != layoutOwnerId
+                            || events[2].OwnerId != reservationId
+                            || events[3].Kind != NativeMemoryTraceKind.ReservationCancelled
+                            || events[3].OwnerId != reservationId
+                            || events[3].CorrelationId != reservationId
                             || events[3].RequestedBytes != 32
                             || events[3].CommittedBytes != 0)
                         {
@@ -838,31 +784,6 @@ public sealed class PackageSmokeTests
                             || admissionBudget.CaptureStatistics().AllocationCount != 1
                             || admissionBudget.CaptureStatistics().FreeCount != 1) return 37;
                         System.Console.WriteLine("admitted=1; prepared=1; cancelled=1; final-charge=0");
-                        NativeLayoutBuilder layoutBuilder = new(2);
-                        NativeLayoutField<byte> layoutBytes = layoutBuilder.Add<byte>(3);
-                        NativeLayoutField<int> layoutIntegers = layoutBuilder.Add<int>(2, 16);
-                        NativeLayout layout = layoutBuilder.Build();
-                        NativeMemoryBudget layoutBudget = new(layout.BackingBytes, 32);
-                        if (!layout.TryReserve(layoutBudget, out NativeLayoutReservation? layoutPermission, out _)) return 38;
-                        try
-                        {
-                            layoutPermission.Value.PrepareBacking();
-                            using NativeLayoutOwner layoutOwner = NativeLayoutReservation.Activate(ref layoutPermission,
-                                (layoutBytes, layoutIntegers), static (writer, fields) =>
-                                { writer.Region(fields.layoutBytes).Fill(7); writer.Region(fields.layoutIntegers).Fill(47); });
-                            if (layoutOwner.Read((layoutBytes, layoutIntegers), static (view, fields) =>
-                                view.Region(fields.layoutBytes)[0] + view.Region(fields.layoutIntegers)[0] + view.Region(fields.layoutIntegers)[1]) != 101) return 39;
-                            NativeLayoutStatistics layoutObserved = layoutOwner.CaptureSnapshot();
-                            if (layoutObserved.RegionCount != 2
-                                || layoutObserved.InitializedRegionCount != 2 || layoutObserved.LogicalInitializedBytes != 11
-                                || layoutObserved.CopiedBytes != 0 || layoutObserved.DetachedOwnerCount != 0
-                                || !layoutObserved.LayoutIsPrepared || !layoutObserved.InitializationCompleted
-                                || layoutObserved.Reservation.OwnedBackingBytes != layout.BackingBytes) return 40;
-                        }
-                        finally { layoutPermission?.Dispose(); }
-                        if (layoutBudget.CaptureStatistics().CommittedBytes != 0 || layoutBudget.CaptureStatistics().ReservedBytes != 0
-                            || layoutBudget.CaptureStatistics().AllocationCount != 1 || layoutBudget.CaptureStatistics().FreeCount != 1) return 41;
-                        System.Console.WriteLine("typed-layout-output=101; fields=2; final-charge=0");
                         NativeMemoryBudget retentionBudget = new(2_000_000);
                         using (NativeArena retention = new(retentionBudget, new NativeArenaRetentionPolicy(4096, 4160), 0, NativeMemoryReturn.Free))
                         {
@@ -971,25 +892,6 @@ public sealed class PackageSmokeTests
                 {
                     public static void Main()
                     {
-                        NativeLayoutBuilder builder = new(1);
-                        builder.Add<int>(1);
-                        NativeLayout layout = builder.Build();
-                        layout.TryReserve(new(layout.BackingBytes), out NativeLayoutReservation? permission, out _);
-                        permission!.Value.PrepareBacking();
-                    }
-                }
-                """);
-            CommandResult invalidLayout = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo -t:Rebuild", consumerRoot);
-            _output.WriteLine(invalidLayout.Output);
-            Assert.NotEqual(0, invalidLayout.ExitCode);
-            Assert.Contains("error NAM1050", invalidLayout.Output, StringComparison.OrdinalIgnoreCase);
-            await File.WriteAllTextAsync(program,
-                """
-                using Supprocom.NativeAllocationManagement;
-                public static class Consumer
-                {
-                    public static void Main()
-                    {
                         using NativeArena arena = new(new NativeArenaPreparation(16, 16), new NativeMemoryBudget(512));
                         ArenaLease<int> input = arena.Scratch<int>(1, static writer => writer.Write(17));
                         try
@@ -1015,29 +917,17 @@ public sealed class PackageSmokeTests
                 {
                     public static void Main()
                     {
-                        NativeLayoutBuilder builder = new(1);
-                        NativeLayoutField<int> field = builder.Add<int>(1);
-                        NativeLayout layout = builder.Build();
-                        if (!layout.TryReserve(new(layout.BackingBytes), out NativeLayoutReservation? permission, out _)) return;
-                        try
-                        {
-                            using NativeLayoutOwner owner = NativeLayoutReservation.Activate(
-                                ref permission,
-                                field,
-                                static (writer, target) => writer.Region(target).Fill(42));
-                            NativeLayoutOwner[] aliases = [owner];
-                        }
-                        finally
-                        {
-                            permission?.Dispose();
-                        }
+                        NativeMemoryBudget budget = new(4);
+                        if (!budget.TryReserve<int>(1, out NativeMemoryReservation<int>? permission, out _)) return;
+                        using NativeMemoryReservation<int> owner = NativeMemoryReservation<int>.Move(ref permission);
+                        NativeMemoryReservation<int>[] aliases = [owner];
                     }
                 }
                 """);
-            CommandResult layoutAlias = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo -t:Rebuild", consumerRoot);
-            _output.WriteLine(layoutAlias.Output);
-            Assert.NotEqual(0, layoutAlias.ExitCode);
-            Assert.Contains("error NAM1021", layoutAlias.Output, StringComparison.OrdinalIgnoreCase);
+            CommandResult ownerAlias = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo -t:Rebuild", consumerRoot);
+            _output.WriteLine(ownerAlias.Output);
+            Assert.NotEqual(0, ownerAlias.ExitCode);
+            Assert.Contains("error NAM1021", ownerAlias.Output, StringComparison.OrdinalIgnoreCase);
             await File.WriteAllTextAsync(program,
                 """
                 using Supprocom.NativeAllocationManagement;
@@ -2049,8 +1939,6 @@ public sealed class PackageSmokeTests
 
     [Theory]
     [InlineData("NativeMemoryReservation<int>")]
-    [InlineData("NativeLayoutOwner")]
-    [InlineData("NativeLayoutReservation")]
     public async Task PackageAnalyzerEnforcesGeneratedParameterAndControlIdentityPrograms(string type)
     {
         ArgumentNullException.ThrowIfNull(type);
@@ -2181,7 +2069,7 @@ public sealed class PackageSmokeTests
         string ownershipDiagnostics = string.Join(", ", new Analyzers.NativeAllocationAnalyzer().SupportedDiagnostics
             .Concat(new Analyzers.NativeThreadConfinementAnalyzer().SupportedDiagnostics)
             .Select(static descriptor => descriptor.Id).Order(StringComparer.Ordinal));
-        foreach (string source in new[] { "NativeGeneratedScenarios.cs", "NativeGeneratedScenarios.Concurrent.cs",
+        foreach (string source in new[] { "NativeGeneratedScenarios.cs",
             "NativeGeneratedScenarios.StorageBoundaries.cs", "NativeGeneratedScenarios.MappedBoundaries.cs" })
         {
             string text = await File.ReadAllTextAsync(Path.Combine(RepositoryTestPaths.Root, "Supprocom.NativeAllocationManagement.Tests", source)).ConfigureAwait(false);
@@ -2194,7 +2082,7 @@ public sealed class PackageSmokeTests
             using Supprocom.NativeAllocationManagement.Tests;
             public static class Consumer
             {
-                public static async System.Threading.Tasks.Task<int> Main()
+                public static int Main()
                 {
                     System.Console.WriteLine($"hostRid={System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier}");
                     System.Console.WriteLine($"dynamicCodeSupported={System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported}");
@@ -2204,10 +2092,8 @@ public sealed class PackageSmokeTests
                         NativeGeneratedScenarios.RunAdmission(seed, 2048, System.Console.WriteLine);
                         NativeGeneratedScenarios.RunPreparedPool(seed, 512, System.Console.WriteLine);
                         NativeGeneratedScenarios.RunPreparedArena(seed, 512, System.Console.WriteLine);
-                        NativeGeneratedScenarios.RunLayouts(seed, 64, System.Console.WriteLine);
                         NativeGeneratedScenarios.RunOutliers(seed, 128, System.Console.WriteLine);
                         NativeGeneratedScenarios.RunDirectOwners(seed, 128, System.Console.WriteLine);
-                        await NativeGeneratedScenarios.RunBorrowReturnSchedulesAsync(seed, 16, System.Console.WriteLine);
                     }
                     System.Console.WriteLine("generatedRuntimeModels=passed;seeds=3;projectReferences=0");
                     foreach (int seed in new[] { 23, 149, 541, 887 })

@@ -49,22 +49,6 @@ public sealed unsafe class NativeBudgetedLargeBlockTests
     }
 
     [Fact]
-    public void ABudgetedLayoutTakesTheBlockTheLastOneReturned()
-    {
-        NativeLayoutBuilder shape = new(1);
-        NativeLayoutField<byte> field = shape.Add<byte>(Bytes);
-        NativeLayout layout = shape.Build();
-        NativeMemoryBudget budget = new(Capacity);
-        Assert.True(ReusedWithinAttempts(() =>
-        {
-            Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
-            using NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref permission, field, static (writer, target) => writer.Region(target).Fill(1));
-            return owner.Read(field, static (view, target) => (nint)Unsafe.AsPointer(ref Unsafe.AsRef(in view.Region(target)[0])));
-        }));
-        AssertSettled(budget);
-    }
-
-    [Fact]
     public void TwoBudgetedWorkspacesEachReachTheirShareAfterALargerBlockWasKept()
     {
         using (NativeArena arena = new(new NativeMemoryBudget(16_000_000), 0, NativeMemoryReturn.Reuse))

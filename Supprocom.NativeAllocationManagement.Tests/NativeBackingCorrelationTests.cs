@@ -10,21 +10,17 @@ public sealed class NativeBackingCorrelationTests
     {
         NativeMemoryBudget budget = new(256, traceCapacity: 32);
         using NativeWorkspace<byte> workspace = new(budget, 8);
-        NativeLayoutBuilder shape = new(1);
-        NativeLayoutField<int> field = shape.Add<int>(4);
-        NativeLayout layout = shape.Build();
-        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? permission, out _));
+        Assert.True(budget.TryReserve<int>(4, out NativeMemoryReservation<int>? source, out _));
         long workspaceId = workspace.Id;
-        long layoutOwnerId = permission.Value.Id;
-        Assert.NotEqual(workspaceId, layoutOwnerId);
+        long reservationId = source.Value.Id;
+        Assert.NotEqual(workspaceId, reservationId);
         workspace.Dispose();
-        NativeLayoutOwner? source = NativeLayoutReservation.Activate(ref permission, field, static (w, f) => w.Region(f).Fill(42));
-        NativeLayoutOwner moved = NativeLayoutOwner.Move(ref source);
+        source.Value.PrepareBacking();
+        NativeMemoryReservation<int> moved = NativeMemoryReservation<int>.Move(ref source);
         try
         {
             Assert.Null(source);
-            Assert.Equal(layoutOwnerId, moved.Id);
-            Assert.Equal(42, moved.Read(field, static (view, f) => view.Region(f)[0]));
+            Assert.Equal(reservationId, moved.Id);
         }
         finally { moved.Dispose(); }
 
@@ -36,7 +32,7 @@ public sealed class NativeBackingCorrelationTests
             if (entry.Kind is NativeMemoryTraceKind.Allocated or NativeMemoryTraceKind.Reallocated or NativeMemoryTraceKind.Released)
             {
                 Assert.Equal(1L, entry.AllocationOrdinal);
-                Assert.True(entry.OwnerId == workspaceId || entry.OwnerId == layoutOwnerId);
+                Assert.True(entry.OwnerId == workspaceId || entry.OwnerId == reservationId);
                 Assert.NotEqual((nuint)0, entry.RequestedBytes);
                 physicalEvents++;
             }

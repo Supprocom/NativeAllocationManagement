@@ -482,25 +482,19 @@ public sealed class NativeThreadConfinementAnalyzerTests
                 public void Dispose() => _pool.Dispose();
             }
 
-            public sealed class LayoutEnvelope : IDisposable
+            public sealed class ReservationEnvelope : IDisposable
             {
-                private NativeLayoutOwner? _payload;
-                public LayoutEnvelope(int size)
+                private NativeMemoryReservation<byte>? _payload;
+                public ReservationEnvelope(int size)
                 {
-                    NativeLayoutBuilder shape = new(1);
-                    NativeLayoutField<byte> field = shape.Add<byte>(size);
-                    NativeLayout layout = shape.Build();
-                    NativeMemoryBudget budget = new(layout.BackingBytes);
-                    if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _)) return;
-                    NativeLayoutOwner? temp = null;
+                    NativeMemoryBudget budget = new(size);
+                    if (!budget.TryReserve<byte>(size, out NativeMemoryReservation<byte>? permission, out _)) return;
                     try
                     {
-                        temp = NativeLayoutReservation.Activate(ref permission, field, static (w, f) => w.Region(f).Fill(1));
-                        _payload = NativeLayoutOwner.Move(ref temp);
+                        _payload = NativeMemoryReservation<byte>.Move(ref permission);
                     }
                     finally
                     {
-                        temp?.Dispose();
                         permission?.Dispose();
                     }
                 }
@@ -540,7 +534,7 @@ public sealed class NativeThreadConfinementAnalyzerTests
                         after = second.Read(static v => v[0]);
                     }
 
-                    using LayoutEnvelope envelope = new(64);
+                    using ReservationEnvelope envelope = new(64);
                     return before + after;
                 }
             }

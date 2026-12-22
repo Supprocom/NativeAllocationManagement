@@ -108,7 +108,7 @@ public sealed class AnalyzerMessageTests
     }
 
     [Theory]
-    [InlineData("NAM1027", "NativeLayoutOwner", "ref NativeLayoutOwner value")]
+    [InlineData("NAM1027", "NativeMemoryReservation<int>", "ref NativeMemoryReservation<int> value")]
     [InlineData("NAM1040", "NativeWorkspace<int>", "NativeWorkspace<int> value")]
     public async Task ParameterRulesApplyInLocalFunctions(string id, string type, string parameter)
     {

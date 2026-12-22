@@ -20,12 +20,9 @@ public sealed class Section6FixesAndCompilerProbeTests
             {
                 public static void Run()
                 {
-                    NativeLayoutBuilder shape = new(1);
-                    NativeLayoutField<int> field = shape.Add<int>(4);
-                    NativeLayout layout = shape.Build();
-                    NativeMemoryBudget budget = new(layout.BackingBytes);
-                    if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _)) return;
-                    using NativeLayoutOwner t = NativeLayoutReservation.Activate(ref permission, field, static (w, f) => w.Region(f).Fill(1));
+                    NativeMemoryBudget budget = new(16);
+                    if (!budget.TryReserve<int>(4, out NativeMemoryReservation<int>? permission, out _)) return;
+                    using NativeMemoryReservation<int> t = NativeMemoryReservation<int>.Move(ref permission);
                     {{patternSite}}
                 }
             }
@@ -199,32 +196,7 @@ public sealed class Section6FixesAndCompilerProbeTests
             public static Pooled<int> Escape() => NativePool<int>.Shared.Rent(4, 0);
         }
         """)]
-    // 3. NAM1024 callback view returned from static helper: csc compiles returning NativeLayoutView cleanly (0 csc errors)!
-    [InlineData(
-        "NAM1024",
-        """
-        using Supprocom.NativeAllocationManagement;
-        public static class CscProbe
-        {
-            public static int Run()
-            {
-                NativeLayoutBuilder shape = new(1);
-                NativeLayoutField<int> field = shape.Add<int>(2);
-                NativeLayout layout = shape.Build();
-                NativeMemoryBudget budget = new(layout.BackingBytes);
-                if (!layout.TryReserve(budget, out NativeLayoutReservation? permission, out _)) return 0;
-                using NativeLayoutOwner values = NativeLayoutReservation.Activate(ref permission, field, static (w, f) => w.Region(f).Fill(1));
-                return values.Read(field, static (view, f) =>
-                {
-                    _ = Echo(view);
-                    return view.Region(f)[0];
-                });
-            }
-
-            private static NativeLayoutView Echo(NativeLayoutView view) => view;
-        }
-        """)]
-    // 4. NAM1051: Span<int> held across arena.Reset() compiles cleanly in csc (0 csc errors)!
+    // 3. NAM1051: Span<int> held across arena.Reset() compiles cleanly in csc (0 csc errors)!
     [InlineData(
         "NAM1051",
         """

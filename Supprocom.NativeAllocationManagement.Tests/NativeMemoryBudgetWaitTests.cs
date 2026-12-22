@@ -61,23 +61,26 @@ public sealed class NativeMemoryBudgetWaitTests
     [Fact]
     public async Task AReleasedOwnerChargeReleasesTheWaiter()
     {
-        NativeLayoutBuilder shape = new(1);
-        NativeLayoutField<byte> field = shape.Add<byte>(1000);
-        NativeLayout layout = shape.Build();
+        DisposeAWorkspaceUnderAWaiter(out Task<bool> waiter);
+        Assert.True(await waiter.WaitAsync(Patience).ConfigureAwait(true));
+    }
+
+    // The workspace is thread-confined, so it is made and disposed with no await between.
+    private static void DisposeAWorkspaceUnderAWaiter(out Task<bool> waiter)
+    {
         NativeMemoryBudget budget = new(1 << 20);
-        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? held, out _));
-        NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref held, field, static (writer, target) => writer.Region(target).Fill(1));
+        NativeWorkspace<byte> owner = new(budget, 1000);
         long charged = budget.CaptureStatistics().CommittedBytes;
         Assert.True(charged > 0);
-        Task<bool> waiter = Task.Run(() =>
+        waiter = Task.Run(() =>
         {
             bool admitted = budget.TryReserve<byte>((int)((1 << 20) - charged + 1), Patience, CancellationToken.None, out NativeMemoryReservation<byte>? permission, out _);
             permission?.Dispose();
             return admitted;
         });
-        await WaitUntilWaitingAsync(waiter).ConfigureAwait(true);
+        Thread.Sleep(200);
+        Assert.False(waiter.IsCompleted);
         owner.Dispose();
-        Assert.True(await waiter.WaitAsync(Patience).ConfigureAwait(true));
     }
 
     [Fact]

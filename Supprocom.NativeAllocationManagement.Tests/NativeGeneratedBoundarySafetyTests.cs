@@ -28,18 +28,6 @@ public sealed class NativeGeneratedBoundarySafetyTests(ITestOutputHelper output)
     public void MappedProviderAndCompositeFailureKeepEveryRealBackingObligation(int seed, int traceCapacity) =>
         Run(seed, traceCapacity, "mapped-groups", NativeGeneratedScenarios.RunMappedCompositeFailures);
 
-    [Theory]
-    [InlineData(23, 0)]
-    [InlineData(149, 0)]
-    [InlineData(541, 0)]
-    [InlineData(887, 0)]
-    [InlineData(23, 64)]
-    [InlineData(149, 64)]
-    [InlineData(541, 64)]
-    [InlineData(887, 64)]
-    public void LayoutFailuresMatchIndependentFullFieldModelsAtEveryPublicationBoundary(int seed, int traceCapacity) =>
-        Run(seed, traceCapacity, "layout-faults", NativeGeneratedScenarios.RunLayoutFaultPrograms);
-
     private void Run(int seed, int traceCapacity, string family, Action<int, int, int, Action<string>> scenario)
     {
         List<string> trace = [];

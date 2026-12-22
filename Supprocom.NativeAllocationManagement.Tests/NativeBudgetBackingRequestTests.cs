@@ -76,7 +76,7 @@ public sealed class NativeBudgetBackingRequestTests
     }
 
     [Fact]
-    public void PendingFailedPreparedAndActivatedPermissionCountBackingExactlyOnce()
+    public void PendingFailedAndPreparedPermissionCountBackingExactlyOnce()
     {
         NativeMemoryBudget budget = new(16);
         Assert.True(budget.TryReserve<int>(4, out NativeMemoryReservation<int>? permission, out _));
@@ -91,18 +91,6 @@ public sealed class NativeBudgetBackingRequestTests
             Assert.Equal(16, budget.CaptureStatistics().AcquiredBackingBytes);
         }
         Assert.Equal(16, budget.CaptureStatistics().AcquiredBackingBytes);
-        NativeLayoutBuilder shape = new(1);
-        NativeLayoutField<byte> field = shape.Add<byte>(16);
-        NativeLayout layout = shape.Build();
-        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? layoutPermission, out _));
-        NativeLayoutOwner owner = NativeLayoutReservation.Activate(ref layoutPermission, field, static (writer, target) => writer.Region(target).Fill(42));
-        try
-        {
-            Assert.Equal(32, budget.CaptureStatistics().AcquiredBackingBytes);
-            Assert.Equal(0, budget.CaptureStatistics().ReplacementBackingBytes);
-            Assert.Equal(42, owner.Read(field, static (view, target) => view.Region(target)[0]));
-        }
-        finally { owner.Dispose(); }
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 

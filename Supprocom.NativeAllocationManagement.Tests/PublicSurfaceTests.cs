@@ -62,10 +62,6 @@ public sealed class PublicSurfaceTests
         Assert.All(
             typeof(NativeMemoryReservation<int>).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(static m => string.Equals(m.Name, "Activate", StringComparison.Ordinal)),
             static method => Assert.True(method.GetCustomAttribute<ObsoleteAttribute>()?.IsError == true));
-        Assert.All(
-            typeof(NativeLayoutOwner).GetMethods(BindingFlags.Public | BindingFlags.Instance).Where(static m => string.Equals(m.Name, "DetachField", StringComparison.Ordinal)),
-            static method => Assert.True(method.GetCustomAttribute<ObsoleteAttribute>()?.IsError == true));
-        Assert.True(typeof(NativeLayoutStatistics).GetProperty("Ownership")?.GetCustomAttribute<ObsoleteAttribute>()?.IsError == true);
         Assert.True(typeof(NativeOwnerModel).GetField("SingleWriterBuilder")?.GetCustomAttribute<ObsoleteAttribute>()?.IsError == true);
         Assert.Contains(typeof(NativeRegion).GetMethods(), static method => string.Equals(method.Name, "Lease", StringComparison.Ordinal));
         Assert.NotNull(typeof(NativePool<int>).GetMethod("GetStatistics"));

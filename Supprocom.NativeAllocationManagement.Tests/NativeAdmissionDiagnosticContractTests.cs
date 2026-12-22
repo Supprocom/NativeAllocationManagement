@@ -12,53 +12,21 @@ public sealed class NativeAdmissionDiagnosticContractTests
     public void PublicTransitionsMatchEveryAdmissionAndReservationField(int traceCapacity) => NativeAdmissionDiagnosticOracle.Run(traceCapacity);
 
     [Fact]
-    public void StaleReservationObservationFollowsActivationAndUniqueMovementWithoutReopeningPermission()
+    public void StaleReservationObservationFollowsMovementWithoutReopeningPermission()
     {
-        NativeLayoutBuilder shape = new(1);
-        NativeLayoutField<int> field = shape.Add<int>(3);
-        NativeLayout layout = shape.Build();
-        NativeMemoryBudget budget = new(15);
-        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? source, out _));
-        NativeLayoutReservation stale = source.Value;
-        NativeAdmissionDiagnosticOracle.Reservation expected = NativeAdmissionDiagnosticOracle.Reservation.Pending(budget.Id, stale.Id, 15, 15) with
-        {
-            ControlFieldBytes = NativeLayoutDiagnosticOracle.ControlFieldBytes
-        };
-        NativeLayoutReservation? moved = NativeLayoutReservation.Move(ref source);
+        NativeMemoryBudget budget = new(12);
+        Assert.True(budget.TryReserve<int>(3, out NativeMemoryReservation<int>? source, out _));
+        NativeMemoryReservation<int> stale = source.Value;
+        NativeAdmissionDiagnosticOracle.Reservation expected = NativeAdmissionDiagnosticOracle.Reservation.Pending(budget.Id, stale.Id, 3, 12);
+        NativeMemoryReservation<int> moved = NativeMemoryReservation<int>.Move(ref source);
         try
         {
             expected = expected with { AuthorityVersion = 2, BindingIsActive = false, ReservationMoveCount = 1 };
-            NativeAdmissionDiagnosticOracle.Verify(stale.CaptureSnapshot().Reservation, expected, "stale-permission-after-move");
-            moved.Value.PrepareBacking();
-            NativeLayoutOwner? unique = NativeLayoutReservation.Activate(ref moved, field, static (writer, target) => writer.Region(target).Fill(42));
-            expected = expected with
-            {
-                Outcome = NativeMemoryReservationOutcome.Activated,
-                ReservedBytes = 0,
-                OwnedBackingBytes = 15,
-                PeakOwnedBackingBytes = 15,
-                BackingIsPrepared = true,
-                HasReservationReturnObligation = false
-            };
-            try
-            {
-                NativeAdmissionDiagnosticOracle.Verify(stale.CaptureSnapshot().Reservation, expected, "same-control-after-activation");
-                NativeLayoutOwner destination = NativeLayoutOwner.Move(ref unique);
-                expected = expected with { AuthorityVersion = 3 };
-                try
-                {
-                    NativeAdmissionDiagnosticOracle.Verify(stale.CaptureSnapshot().Reservation, expected, "unique-move-does-not-count-as-permission-move");
-                    Assert.Throws<InvalidOperationException>(stale.Dispose);
-                    Assert.Throws<InvalidOperationException>(() => stale.PrepareBacking());
-                    Assert.Equal(42, destination.Read(field, static (view, target) => view.Region(target)[2]));
-                }
-                finally { destination.Dispose(); }
-                NativeAdmissionDiagnosticOracle.Verify(stale.CaptureSnapshot().Reservation, expected with { OwnedBackingBytes = 0 }, "same-control-after-unique-return");
-                Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
-            }
-            finally { unique?.Dispose(); }
+            NativeAdmissionDiagnosticOracle.Verify(stale.CaptureSnapshot(), expected, "stale-permission-after-move");
+            Assert.Throws<InvalidOperationException>(stale.Dispose);
+            Assert.Throws<InvalidOperationException>(() => stale.PrepareBacking());
         }
-        finally { moved?.Dispose(); }
+        finally { moved.Dispose(); }
     }
 
     [Fact]
@@ -78,7 +46,7 @@ public sealed class NativeAdmissionDiagnosticContractTests
             PendingBytes = 12,
             PeakPendingBytes = 12,
             AdmittedReservationCount = 1,
-            LedgerFieldBytes = 120,
+            LedgerFieldBytes = 104,
             BackingPreparationFailureCount = 1,
             BackendAllocationFailureCount = 1
         };
@@ -115,53 +83,54 @@ public sealed class NativeAdmissionDiagnosticContractTests
     }
 
     [Fact]
-    public void IncompleteInitializerAndFailedCleanupKeepEveryObligationUntilRetry()
+    public void FailedConsumedCleanupKeepsEveryObligationUntilRetry()
     {
         NativeMemoryTestHooks.Reset();
-        NativeLayoutBuilder shape = new(2);
-        NativeLayoutField<int> first = shape.Add<int>(1);
-        NativeLayoutField<int> second = shape.Add<int>(2);
-        NativeLayout layout = shape.Build();
-        NativeMemoryBudget budget = new(15);
-        Assert.True(layout.TryReserve(budget, out NativeLayoutReservation? source, out _));
-        NativeLayoutReservation observed = source.Value;
+        NativeMemoryBudget budget = new(12);
+        Assert.True(budget.TryReserve<int>(3, out NativeMemoryReservation<int>? source, out _));
+        source.Value.PrepareBacking();
+        var control = (NativeMemoryReservationControl<int>)source.Value.ControlForTest()!;
+        typeof(NativeMemoryReservationControl<int>).GetField("_authorityVersion", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(control, long.MaxValue);
+        source = new NativeMemoryReservation<int>(control, long.MaxValue);
+        NativeMemoryReservation<int> observed = source.Value;
         try
         {
             NativeMemoryTestHooks.FailAtManagedPublicationBoundary(4);
-            AggregateException failure = Assert.Throws<AggregateException>(() =>
-                NativeLayoutReservation.Activate(ref source, first, static (writer, target) => writer.Region(target).Fill(42)));
-            Assert.IsType<InvalidOperationException>(failure.InnerExceptions[0]);
+            AggregateException failure = Assert.Throws<AggregateException>(() => NativeMemoryReservation<int>.Move(ref source));
+            Assert.IsType<OverflowException>(failure.InnerExceptions[0]);
             Assert.IsType<InvalidOperationException>(failure.InnerExceptions[1]);
             Assert.Null(source);
-            NativeAdmissionDiagnosticOracle.Reservation reservation = NativeAdmissionDiagnosticOracle.Reservation.Pending(budget.Id, observed.Id, 15, 15) with
+            NativeAdmissionDiagnosticOracle.Reservation reservation = NativeAdmissionDiagnosticOracle.Reservation.Pending(budget.Id, observed.Id, 3, 12) with
             {
-                Outcome = NativeMemoryReservationOutcome.InitializationFailed,
+                BindingVersion = long.MaxValue,
+                AuthorityVersion = long.MaxValue,
+                ReservationMoveCount = long.MaxValue - 1,
+                Outcome = NativeMemoryReservationOutcome.AuthorityExhausted,
                 BindingIsActive = false,
                 ReservedBytes = 0,
-                OwnedBackingBytes = 15,
-                PeakOwnedBackingBytes = 15,
+                OwnedBackingBytes = 12,
+                PeakOwnedBackingBytes = 12,
                 BackingIsPrepared = true,
-                ReturnFailureCount = 1,
-                ControlFieldBytes = NativeLayoutDiagnosticOracle.ControlFieldBytes
+                ReturnFailureCount = 1
             };
-            NativeAdmissionDiagnosticOracle.Admission admission = NativeAdmissionDiagnosticOracle.Admission.Empty(budget.Id, 15) with
+            NativeAdmissionDiagnosticOracle.Admission admission = NativeAdmissionDiagnosticOracle.Admission.Empty(budget.Id, 12) with
             {
                 OutstandingReservationCount = 1,
                 PeakOutstandingReservationCount = 1,
-                PeakPendingBytes = 15,
-                PreparedUnpublishedBytes = 15,
-                PeakPreparedUnpublishedBytes = 15,
+                PeakPendingBytes = 12,
+                PreparedUnpublishedBytes = 12,
+                PeakPreparedUnpublishedBytes = 12,
                 AdmittedReservationCount = 1,
                 BackingPreparationCount = 1,
-                InitializationFailureCount = 1,
                 ReturnFailureCount = 1,
-                LedgerFieldBytes = 120
+                LedgerFieldBytes = 104
             };
-            NativeAdmissionDiagnosticOracle.Verify(observed.CaptureSnapshot().Reservation, reservation, "failed-consumed-cleanup");
+            NativeAdmissionDiagnosticOracle.Verify(observed.CaptureSnapshot(), reservation, "failed-consumed-cleanup");
             NativeAdmissionDiagnosticOracle.Verify(budget.CaptureAdmissionStatistics(), admission, "failed-consumed-domain");
-            Assert.Equal(15, budget.CaptureStatistics().CommittedBytes);
+            Assert.Equal(12, budget.CaptureStatistics().CommittedBytes);
             Assert.True(observed.TryCompletePayloadReturn());
-            NativeAdmissionDiagnosticOracle.Verify(observed.CaptureSnapshot().Reservation, reservation with
+            NativeAdmissionDiagnosticOracle.Verify(observed.CaptureSnapshot(), reservation with
             { OwnedBackingBytes = 0, HasReservationReturnObligation = false }, "terminal-retry");
             NativeAdmissionDiagnosticOracle.Verify(budget.CaptureAdmissionStatistics(), admission with
             { OutstandingReservationCount = 0, PreparedUnpublishedBytes = 0 }, "terminal-retry-domain");
@@ -171,9 +140,7 @@ public sealed class NativeAdmissionDiagnosticContractTests
         finally
         {
             NativeMemoryTestHooks.Reset();
-            source?.Dispose();
             observed.TryCompletePayloadReturn();
-            GC.KeepAlive(second);
         }
     }
 
