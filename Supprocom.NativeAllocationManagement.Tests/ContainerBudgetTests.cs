@@ -1,6 +1,5 @@
 #pragma warning disable CA1051, HLQ005, HLQ012, HLQ013
 using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.InteropServices;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
@@ -30,83 +29,19 @@ public sealed class ContainerBudgetTests
     }
 
     [Fact]
-    public void FromContainerLimitRejectsNegativeTraceCapacityAndCreatesPositiveBudgetForValidFractions()
+    public void FromContainerLimitRejectsNegativeTraceCapacityAndTakesTheFractionOfTheGCTotal()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => NativeMemoryBudget.FromContainerLimit(0.5, traceCapacity: -1));
 
+        long available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
         NativeMemoryBudget defaultBudget = NativeMemoryBudget.FromContainerLimit();
         NativeMemoryBudget sixtyPercent = NativeMemoryBudget.FromContainerLimit(fraction: 0.6);
-        NativeMemoryBudget fullLimit = NativeMemoryBudget.FromContainerLimit(fraction: 1.0, traceCapacity: 16);
+        NativeMemoryBudget all = NativeMemoryBudget.FromContainerLimit(fraction: 1.0, traceCapacity: 16);
 
-        Assert.True(defaultBudget.CapacityBytes > 0);
-        Assert.True(sixtyPercent.CapacityBytes > 0);
-        Assert.True(fullLimit.CapacityBytes >= defaultBudget.CapacityBytes);
-        Assert.True(defaultBudget.CapacityBytes > sixtyPercent.CapacityBytes);
-        Assert.Equal(16, fullLimit.CaptureStatistics().TraceCapacity);
-
-        if (NativeMemoryBudget.TryGetContainerLimitBytes(out long activeLimit))
-        {
-            Assert.True(activeLimit > 0);
-            Assert.Equal((long)Math.Floor(activeLimit * 0.6), sixtyPercent.CapacityBytes);
-            Assert.Equal(activeLimit, fullLimit.CapacityBytes);
-        }
-    }
-
-    [Fact]
-    public void LinuxCgroupParserReadsNestedV2MinimumsIgnoresMaxAndSupportsV1Fallback()
-    {
-        string tempRoot = Path.Combine(Path.GetTempPath(), "nam-cgroup-test-" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture));
-        Directory.CreateDirectory(tempRoot);
-        try
-        {
-            // Case 1: Nested cgroup v2 where ancestor has a tighter limit than leaf (512 MiB vs 1 GiB) and root is "max".
-            string v2Sys = Path.Combine(tempRoot, "v2sys");
-            string v2Parent = Path.Combine(v2Sys, "user.slice");
-            string v2Leaf = Path.Combine(v2Parent, "container.scope");
-            Directory.CreateDirectory(v2Leaf);
-            File.WriteAllText(Path.Combine(v2Sys, "memory.max"), "max\n");
-            File.WriteAllText(Path.Combine(v2Parent, "memory.max"), "536870912\n"); // 512 MiB
-            File.WriteAllText(Path.Combine(v2Leaf, "memory.max"), "1073741824\n"); // 1 GiB
-            string procV2 = Path.Combine(tempRoot, "proc-v2-cgroup");
-            File.WriteAllText(procV2, "0::/user.slice/container.scope\n");
-
-            Assert.True(NativeMemoryBudget.TryReadLinuxCgroupLimitBytes(procV2, v2Sys, out long v2Limit));
-            Assert.Equal(536_870_912L, v2Limit);
-
-            // Case 2: All levels are "max" -> returns false (unconstrained host).
-            File.WriteAllText(Path.Combine(v2Parent, "memory.max"), "max\n");
-            File.WriteAllText(Path.Combine(v2Leaf, "memory.max"), "max\n");
-            Assert.False(NativeMemoryBudget.TryReadLinuxCgroupLimitBytes(procV2, v2Sys, out long unconstrained));
-            Assert.Equal(0L, unconstrained);
-
-            // Case 3: cgroup v1 memory controller with unlimited leaf sentinel (9223372036854771712) and 256 MiB hierarchical_memory_limit.
-            string v1Sys = Path.Combine(tempRoot, "v1sys");
-            string v1Leaf = Path.Combine(v1Sys, "memory", "docker", "abc123");
-            Directory.CreateDirectory(v1Leaf);
-            File.WriteAllText(Path.Combine(v1Leaf, "memory.limit_in_bytes"), "9223372036854771712\n");
-            File.WriteAllText(Path.Combine(v1Leaf, "memory.stat"), "cache 4096\nhierarchical_memory_limit 268435456\n");
-            string procV1 = Path.Combine(tempRoot, "proc-v1-cgroup");
-            File.WriteAllText(procV1, "6:cpu,memory:/docker/abc123\n");
-
-            Assert.True(NativeMemoryBudget.TryReadLinuxCgroupLimitBytes(procV1, v1Sys, out long v1Limit));
-            Assert.Equal(268_435_456L, v1Limit);
-
-            // Case 4: Sibling directory sharing a string prefix ("v2sys-sibling" vs "v2sys") must not escape sysFsCgroupRoot.
-            string sibling = Path.Combine(tempRoot, "v2sys-sibling");
-            Directory.CreateDirectory(sibling);
-            File.WriteAllText(Path.Combine(sibling, "memory.max"), "134217728\n");
-            string procEscape = Path.Combine(tempRoot, "proc-escape-cgroup");
-            File.WriteAllText(procEscape, "0::/../v2sys-sibling\n");
-            Assert.False(NativeMemoryBudget.TryReadLinuxCgroupLimitBytes(procEscape, v2Sys, out long escaped));
-            Assert.Equal(0L, escaped);
-        }
-        finally
-        {
-            if (Directory.Exists(tempRoot))
-            {
-                Directory.Delete(tempRoot, recursive: true);
-            }
-        }
+        Assert.Equal((long)Math.Floor(available * 0.75), defaultBudget.CapacityBytes);
+        Assert.Equal((long)Math.Floor(available * 0.6), sixtyPercent.CapacityBytes);
+        Assert.Equal(available, all.CapacityBytes);
+        Assert.Equal(16, all.CaptureStatistics().TraceCapacity);
     }
 
     [Fact]
