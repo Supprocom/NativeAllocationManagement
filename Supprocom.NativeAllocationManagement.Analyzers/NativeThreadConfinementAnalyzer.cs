@@ -474,7 +474,8 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        int firstSuspensionEnd = suspensions.Min(static s => s.Syntax.Span.End);
+        (int Start, int From, int At)[] points = suspensions.Select(SuspensionPoint).ToArray();
+        int firstSuspensionEnd = points.Min(static point => point.At);
         HashSet<ISymbol> reported = new(SymbolEqualityComparer.Default);
         bool reportedThis = false;
 
@@ -487,7 +488,7 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
                 foreach (IVariableDeclaratorOperation decl in usingDecl.DeclarationGroup.Declarations.SelectMany(static d => d.Declarators))
                 {
                     if (symbols.IsOwnerOrHolder(decl.Symbol.Type)
-                        && suspensions.Any(s => s.Syntax.Span.End > decl.Syntax.SpanStart && s.Syntax.SpanStart <= blockEnd)
+                        && points.Any(point => point.From > decl.Syntax.SpanStart && point.Start <= blockEnd)
                         && reported.Add(decl.Symbol))
                     {
                         report(Diagnostic.Create(CaptureOrSuspension, decl.Syntax.GetLocation(), decl.Symbol.Name));
@@ -519,8 +520,8 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
             {
                 SyntaxReference? declRef = lref.Local.DeclaringSyntaxReferences.FirstOrDefault();
                 int declPos = declRef?.Span.Start ?? BeforeAllSource;
-                bool insideSuspendingLoop = IsInsideSuspendingLoop(op);
-                bool crosses = suspensions.Any(s => declPos < s.Syntax.Span.End && lref.Syntax.SpanStart >= s.Syntax.Span.End)
+                bool insideSuspendingLoop = IsInsideSuspendingLoop(op, declPos);
+                bool crosses = points.Any(point => declPos < point.From && lref.Syntax.SpanStart >= point.At)
                     || insideSuspendingLoop;
                 if (crosses && reported.Add(lref.Local))
                 {
@@ -529,14 +530,14 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
             }
             else if (op is IParameterReferenceOperation pref && symbols.IsOwnerOrHolder(pref.Parameter.Type))
             {
-                if ((pref.Syntax.SpanStart >= firstSuspensionEnd || IsInsideSuspendingLoop(op)) && reported.Add(pref.Parameter))
+                if ((pref.Syntax.SpanStart >= firstSuspensionEnd || IsInsideSuspendingLoop(op, BeforeAllSource)) && reported.Add(pref.Parameter))
                 {
                     report(Diagnostic.Create(CaptureOrSuspension, pref.Syntax.GetLocation(), pref.Parameter.Name));
                 }
             }
             else if (op is IInstanceReferenceOperation inst && inHolderInstance && symbols.IsConfinedHolder(inst.Type))
             {
-                if (!reportedThis && (inst.Syntax.SpanStart >= firstSuspensionEnd || IsInsideSuspendingLoop(op)))
+                if (!reportedThis && (inst.Syntax.SpanStart >= firstSuspensionEnd || IsInsideSuspendingLoop(op, BeforeAllSource)))
                 {
                     reportedThis = true;
                     report(Diagnostic.Create(CaptureOrSuspension, inst.Syntax.GetLocation(), "this"));
@@ -545,16 +546,24 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static bool IsInsideSuspendingLoop(IOperation op)
+    // A value declared at declarationPosition is used at op, in a loop that suspends while the value lives.
+    private static bool IsInsideSuspendingLoop(IOperation op, int declarationPosition)
     {
-        for (IOperation? current = op.Parent; current is not null; current = current.Parent)
+        for (IOperation child = op; child.Parent is { } current; child = current)
         {
             if (current is IAnonymousFunctionOperation or ILocalFunctionOperation)
             {
                 return false;
             }
 
-            if (current is ILoopOperation loop && EnumerateSameFunctionOperations(loop).Any(IsSuspension))
+            // await and yield count wherever they are in the loop. The disposal or enumeration that suspends for
+            // await using and await foreach only counts for a value that is older than it.
+            if (current is ILoopOperation loop
+                && EnumerateSameFunctionOperations(loop).Any(suspension => IsSuspension(suspension)
+                    // await foreach reads its collection once, before it first suspends.
+                    && !(suspension == loop && loop is IForEachLoopOperation each && each.Collection == child)
+                    && (suspension is IAwaitOperation or IReturnOperation
+                        || declarationPosition < SuspensionPoint(suspension).From)))
             {
                 return true;
             }
@@ -583,8 +592,30 @@ public sealed class NativeThreadConfinementAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // Where a suspension starts, the position a value must be declared before to live across it, and the position
+    // after which a use runs resumed. await using suspends when its scope ends; await foreach after its collection.
+    private static (int Start, int From, int At) SuspensionPoint(IOperation suspension)
+    {
+        int end = suspension.Syntax.Span.End;
+        switch (suspension)
+        {
+            case IForEachLoopOperation loop:
+                return (loop.Syntax.SpanStart, loop.Syntax.SpanStart, loop.Collection.Syntax.Span.End);
+            case IUsingOperation statement:
+                return (end, statement.Syntax.SpanStart, end);
+            case IUsingDeclarationOperation declaration:
+                int scopeEnd = declaration.Parent?.Syntax.Span.End ?? end;
+                return (scopeEnd, declaration.Syntax.SpanStart, scopeEnd);
+            default:
+                return (suspension.Syntax.SpanStart, end, end);
+        }
+    }
+
     private static bool IsSuspension(IOperation op) =>
         op is IAwaitOperation
+        || op is IForEachLoopOperation { IsAsynchronous: true }
+        || op is IUsingOperation { IsAsynchronous: true }
+        || op is IUsingDeclarationOperation { IsAsynchronous: true }
         || (op is IReturnOperation ret && (ret.Kind == OperationKind.YieldReturn || ret.Kind == OperationKind.YieldBreak));
 
     private static bool ContainsYield(IOperation root) =>
