@@ -267,11 +267,14 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             }
         }
 
+        // A waiter a wake already took off the queue is left to that wake: were
+        // it completed here, it could be recycled while the wake still walks the
+        // list it is on. The woken caller checks its token again.
         private void TryCancel(CancellationToken token)
         {
-            if (Interlocked.CompareExchange(ref _completed, 1, 0) == 0)
+            if (_owner.RemoveCanceledWaiter(this, _isReader)
+                && Interlocked.CompareExchange(ref _completed, 1, 0) == 0)
             {
-                _owner.RemoveCanceledWaiter(this, _isReader);
                 _registration = default;
                 _core.SetException(new OperationCanceledException(token));
             }
@@ -318,6 +321,10 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
 
     private readonly Lock _depotGate = new();
     private readonly object _waitGate = new();
+    // Guards the async waiter lists against cancellation. Never held while a
+    // waiter completes: completing disposes its registration, which waits for a
+    // running cancellation callback, and the completing thread may hold _waitGate.
+    private readonly Lock _queueGate = new();
     private NativeFinalizationGuard? _guard;
 
     private BufferEntry[]? _overflowReturns;
@@ -1416,50 +1423,50 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
 
     private void EnqueueAsyncReaderUnderLock(SignalWaiter waiter)
     {
-        if (_asyncReaderTail is null)
+        lock (_queueGate)
         {
-            _asyncReaderHead = waiter;
-            _asyncReaderTail = waiter;
-        }
-        else
-        {
-            _asyncReaderTail.Next = waiter;
-            _asyncReaderTail = waiter;
+            if (_asyncReaderTail is null)
+            {
+                _asyncReaderHead = waiter;
+                _asyncReaderTail = waiter;
+            }
+            else
+            {
+                _asyncReaderTail.Next = waiter;
+                _asyncReaderTail = waiter;
+            }
         }
     }
 
     private void EnqueueAsyncWriterUnderLock(SignalWaiter waiter)
     {
-        if (_asyncWriterTail is null)
+        lock (_queueGate)
         {
-            _asyncWriterHead = waiter;
-            _asyncWriterTail = waiter;
-        }
-        else
-        {
-            _asyncWriterTail.Next = waiter;
-            _asyncWriterTail = waiter;
-        }
-    }
-
-    private void RemoveCanceledWaiter(SignalWaiter target, bool isReader)
-    {
-        lock (_waitGate)
-        {
-            if (isReader)
+            if (_asyncWriterTail is null)
             {
-                RemoveFromQueue(ref _asyncReaderHead, ref _asyncReaderTail, target);
-                UpdateReaderWaitingFlagUnderLock();
+                _asyncWriterHead = waiter;
+                _asyncWriterTail = waiter;
             }
             else
             {
-                RemoveFromQueue(ref _asyncWriterHead, ref _asyncWriterTail, target);
-                UpdateWriterWaitingFlagUnderLock();
+                _asyncWriterTail.Next = waiter;
+                _asyncWriterTail = waiter;
             }
         }
     }
 
-    private static void RemoveFromQueue(ref SignalWaiter? head, ref SignalWaiter? tail, SignalWaiter target)
+    // The waiting flag may stay set after this; the next wake recomputes it.
+    private bool RemoveCanceledWaiter(SignalWaiter target, bool isReader)
+    {
+        lock (_queueGate)
+        {
+            return isReader
+                ? RemoveFromQueue(ref _asyncReaderHead, ref _asyncReaderTail, target)
+                : RemoveFromQueue(ref _asyncWriterHead, ref _asyncWriterTail, target);
+        }
+    }
+
+    private static bool RemoveFromQueue(ref SignalWaiter? head, ref SignalWaiter? tail, SignalWaiter target)
     {
         SignalWaiter? prev = null;
         SignalWaiter? cur = head;
@@ -1482,12 +1489,14 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
                 }
 
                 cur.Next = null;
-                return;
+                return true;
             }
 
             prev = cur;
             cur = cur.Next;
         }
+
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1509,9 +1518,13 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             Monitor.PulseAll(_waitGate);
         }
 
-        readers = _asyncReaderHead;
-        _asyncReaderHead = null;
-        _asyncReaderTail = null;
+        lock (_queueGate)
+        {
+            readers = _asyncReaderHead;
+            _asyncReaderHead = null;
+            _asyncReaderTail = null;
+        }
+
         UpdateReaderWaitingFlagUnderLock();
     }
 
@@ -1534,10 +1547,27 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             Monitor.PulseAll(_waitGate);
         }
 
-        writers = _asyncWriterHead;
-        _asyncWriterHead = null;
-        _asyncWriterTail = null;
+        lock (_queueGate)
+        {
+            writers = _asyncWriterHead;
+            _asyncWriterHead = null;
+            _asyncWriterTail = null;
+        }
+
         UpdateWriterWaitingFlagUnderLock();
+    }
+
+    // Takes the async writers off their queue as a wake does and returns the
+    // completion that the wake runs next.
+    internal Action DetachAsyncWritersForTest()
+    {
+        SignalWaiter? writers;
+        lock (_waitGate)
+        {
+            WakeWritersUnderLock(out writers);
+        }
+
+        return () => CompleteWaiterList(writers);
     }
 
     private void WakeAllWaiters()

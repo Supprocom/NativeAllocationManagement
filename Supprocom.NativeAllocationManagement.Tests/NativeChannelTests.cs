@@ -466,6 +466,24 @@ public sealed class NativeChannelTests
     }
 
     [Fact]
+    public async Task ACancellationDuringAWakeLeavesTheWaiterToTheWake()
+    {
+        using NativeChannel<byte> channel = new(1, singleWriter: false, singleReader: false, NativeMemoryReturn.Free);
+        NativeChannelLease<byte> filler = channel.Rent(16, 1);
+        Assert.True(channel.TryWrite(ref filler));
+        NativeChannelLease<byte> waiting = channel.Rent(16, 2);
+        using CancellationTokenSource cancel = new();
+        Assert.False(channel.TryPrepareWriteWait(waiting._pointer, 16, waiting._cookie, cancel.Token, out ValueTask<bool> wait));
+
+        Action completeWake = channel.DetachAsyncWritersForTest();
+        await cancel.CancelAsync().ConfigureAwait(true);
+        Assert.False(wait.IsCompleted);
+
+        completeWake();
+        Assert.True(wait.IsCompletedSuccessfully);
+    }
+
+    [Fact]
     public void TightBudgetAdmitsSubSuperSlabExtentsAndRejectsOverCeiling()
     {
         NativeMemoryBudget budget = new(4096);
