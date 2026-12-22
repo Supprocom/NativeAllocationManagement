@@ -1657,8 +1657,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             }
 
             nuint slotBytes = 64u << classIdx;
-            nuint slotAlign = slotBytes >= 4096 ? 4096u : 64u;
-            nint carved = CarveFromSuperSlabUnderLock(slotBytes, slotAlign, classIdx, out int cookie);
+            nint carved = CarveFromSuperSlabUnderLock(slotBytes, classIdx, out int cookie);
             return new NativeChannelLease<T>(this, carved, length, cookie);
         }
     }
@@ -1685,18 +1684,18 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         stack->Capacity = newCap;
     }
 
-    private nint CarveFromSuperSlabUnderLock(nuint slotBytes, nuint slotAlign, int classIdx, out int cookie)
+    private nint CarveFromSuperSlabUnderLock(nuint slotBytes, int classIdx, out int cookie)
     {
         if (_activeSuperSlab >= 0)
         {
             ref SuperSlab cur = ref _superSlabs[_activeSuperSlab];
-            nuint alignedOffset = (cur.BumpOffset + (slotAlign - 1)) & ~(slotAlign - 1);
-            if (alignedOffset + slotBytes <= cur.BackingBytes)
+            nuint offset = cur.BumpOffset;
+            if (offset + slotBytes <= cur.BackingBytes)
             {
-                cur.BumpOffset = alignedOffset + slotBytes;
+                cur.BumpOffset = offset + slotBytes;
                 cur.CarvedSlots++;
                 cookie = (_activeSuperSlab << 4) | classIdx;
-                return cur.Pointer + (nint)alignedOffset;
+                return cur.Pointer + (nint)offset;
             }
         }
 
