@@ -163,7 +163,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
     where T : unmanaged
 {
     private const string OwnerKind = "NativeChannel";
-    private const nuint HugePageBytes = 2 * 1024 * 1024;
+    private const nuint SuperSlabBytes = 2 * 1024 * 1024;
     private const int SmallClassCount = NativeChannelMemory.SmallClassCount;
     private const nuint MaxSmallSlotBytes = 256 * 1024;
     private const int ZeroCookie = -1;
@@ -1700,7 +1700,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             }
         }
 
-        nuint preferredBytes = HugePageBytes;
+        nuint preferredBytes = SuperSlabBytes;
         nuint minBytes = slotBytes;
         void* block = AllocateBackingBlock(preferredBytes, minBytes, nameof(RentUninitialized), out nuint actualBytes, out long epoch, out long ordinal);
 
@@ -1965,18 +1965,10 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
             }
             else
             {
-                nuint alignment = admittedBytes >= HugePageBytes && (admittedBytes & (HugePageBytes - 1)) == 0
-                    ? HugePageBytes
-                    : 64u;
-                memory = NativeMemory.AlignedAlloc(admittedBytes, alignment);
+                memory = NativeMemory.AlignedAlloc(admittedBytes, NativeBlockAllocator.BlockAlignment);
                 if (memory == null)
                 {
                     throw new NativeAllocationFailedException(admittedBytes, OwnerKind, generation: 0, operation, NativeOwnerLifecycle.Active);
-                }
-
-                if (alignment == HugePageBytes)
-                {
-                    NativeHugePageAdvice.TryAdviseHugePage(memory, admittedBytes);
                 }
 
                 metricsEpoch = NativeMemoryAccounting.RecordAllocation(admittedBytes, zeroed: false);

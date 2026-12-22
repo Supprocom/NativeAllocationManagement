@@ -5,23 +5,6 @@ using System.Runtime.InteropServices;
 
 namespace Supprocom.NativeAllocationManagement;
 
-internal static unsafe class NativeHugePageAdvice
-{
-    private const int LinuxMadvHugePage = 14;
-
-    internal static void TryAdviseHugePage(void* pointer, nuint byteLength)
-    {
-        if (OperatingSystem.IsLinux())
-        {
-            _ = UnixMadvise(pointer, byteLength, LinuxMadvHugePage);
-        }
-    }
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-    [DllImport("libc", EntryPoint = "madvise", ExactSpelling = true)]
-    private static extern int UnixMadvise(void* addr, nuint length, int advice);
-}
-
 public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, INativeKeptKernel
     where T : unmanaged
 {
@@ -32,16 +15,10 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     private const int GenRegionOffset = FirstBlockOffset >> 4;
     private const nuint SlabAlignment = 64;
     private const nuint PageAlignment = 4096;
-    private const nuint HugePageAlignment = 2 * 1024 * 1024;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static nuint StandaloneAlignment(nuint allocationBytes)
     {
-        if ((allocationBytes & (HugePageAlignment - 1)) == 0)
-        {
-            return HugePageAlignment;
-        }
-
         if ((allocationBytes & (PageAlignment - 1)) == 0)
         {
             return PageAlignment;
@@ -1377,17 +1354,6 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             backingBytes = NativeAlignedAllocation.GetBackingByteLength(preferredBytes);
             allocationBytes = preferredBytes;
             capacity = preferredCapacity;
-            if (OperatingSystem.IsLinux()
-                && _isShared
-                && _budget is null
-                && !isReservation
-                && allocationBytes >= 512 * 1024
-                && allocationBytes < HugePageAlignment)
-            {
-                backingBytes = HugePageAlignment;
-                allocationBytes = HugePageAlignment;
-            }
-
             if (_budget is not null)
             {
                 if (allowBudgetFallback && preferredBytes != minBytes)
@@ -1436,12 +1402,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
                 }
                 else
                 {
-                    nuint alignment = StandaloneAlignment(allocationBytes);
-                    memory = NativeMemory.AlignedAlloc(allocationBytes, alignment);
-                    if (memory != null && alignment == HugePageAlignment)
-                    {
-                        NativeHugePageAdvice.TryAdviseHugePage(memory, allocationBytes);
-                    }
+                    memory = NativeMemory.AlignedAlloc(allocationBytes, StandaloneAlignment(allocationBytes));
                 }
 
                 if (memory == null)
