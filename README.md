@@ -25,10 +25,10 @@ potentially massive gains.
 > analyzer ships inside the package and runs on its own in `dotnet build` and in your IDE.
 > No custom compiler, no modified runtime, no IL rewriting, nothing to configure.
 
-Install the released `0.3.4` package (it targets .NET 10):
+Install the released `0.3.8` package (it targets .NET 10):
 
 ```powershell
-dotnet add package Supprocom.NativeAllocationManagement --version 0.3.4
+dotnet add package Supprocom.NativeAllocationManagement --version 0.3.8
 ```
 
 The full walkthrough is in [Getting started][getting-started], and every rule has a page in
@@ -57,19 +57,21 @@ says when NAM is worth it.
 ## How much faster?
 
 It depends on how much of your time goes into memory. The repository's voxel-meshing
-demo does the same work twice, once in carefully optimized safe C# and once with NAM,
-and checks that both produce identical output.
+demo builds the same meshes twice, once in carefully optimized safe C# and once with NAM,
+and checks that both describe identical output.
 
 | | Time per request (median of 9) |
 |---|---|
 | Safe C# | 103.4 ms |
 | NAM | 50.6 ms |
-| Safe / NAM | 2.05x (1.88x to 2.16x across rounds) |
+| Safe / NAM | about 2x (1.88x to 2.16x across six rounds) |
 
 Measured on NAM 0.3.0: one worker, 256 MiB requests, process CPU time per request, on a
-4-core i5-7600K under Linux. Much of the gain comes from NAM writing results straight
-into the buffer that is uploaded to the GPU; the safe version builds them in managed
-arrays and copies them over.
+4-core i5-7600K under Linux. The two versions lay the output out differently. The safe
+version builds a full record for each face in managed arrays and copies the records into
+the upload buffer. The NAM version writes vertices and indices once, straight into that
+buffer, and never builds the records. How much each difference contributes hasn't been
+measured. The upload buffer is ordinary native memory; the demo doesn't use a GPU.
 
 Reproduce it from the repository root (Linux, about a minute):
 
