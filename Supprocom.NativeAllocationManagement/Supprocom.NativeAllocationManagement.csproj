@@ -9,7 +9,7 @@
     <PackageId>Supprocom.NativeAllocationManagement</PackageId>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-    <Version>0.3.7</Version>
+    <Version>0.3.8</Version>
     <Authors>Supprocom</Authors>
     <Company>Supprocom</Company>
     <PackageLicenseFile>PACKAGE-LICENSE.txt</PackageLicenseFile>
@@ -17,7 +17,9 @@
     <PackageDescription>Commercial or AGPL-3.0. Explicit C# owners for growable native builders, typed pools, transferable leases, lexical regions, and reusable arenas with bundled ownership analysis.</PackageDescription>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>native-memory;native-builder;memory-pool;native-transfer;cross-thread;native-region;native-arena;roslyn-analyzer;scoped-recycling</PackageTags>
-    <PackageReleaseNotes>Dual-licensed: Commercial or AGPL-3.0. The Supprocom Commercial License 3.0 comes with a subscription (https://supprocom.mkn8rn.com/); see the COMMERCIAL-LICENSE file.
+    <PackageReleaseNotes>Analyzer fix: NAM1051 reports code that uses a view of a lease's memory after the lease, its arena or its region has ended. Up to 0.3.7 it missed many forms of such a view, for example a slice taken directly from the lease, a ref to an element, a cast span, a span in a ref struct, or one returned by a helper. That code built without an error and could read or write memory that had already been returned and handed out again. 0.3.8 follows these forms and more, but not every possible one.
+Rebuild your projects with 0.3.8. A new NAM1051 error points at code that uses returned memory. The library's runtime code is unchanged.
+This version comes with version 4.0 of the Supprocom Commercial License.
 Security support until December 2031</PackageReleaseNotes>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\artifacts\packages\</PackageOutputPath>
   </PropertyGroup>
