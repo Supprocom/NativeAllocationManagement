@@ -182,6 +182,30 @@ public sealed class NativeSharedRingTests
     }
 
     [Fact]
+    public void ActiveStateWithoutAPidIsNotACrashedPeer()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        string name = UniqueRingName("nopid");
+        try
+        {
+            using NativeSharedRing producer = NativeSharedRing.Create(name, 4096);
+            Poke(name, offset: 148, value: 1, bytes: 4); // ConsumerState = active
+            Poke(name, offset: 144, value: 0, bytes: 4); // ConsumerPid = none
+
+            Assert.False(producer.IsPeerCrashed(TimeSpan.Zero));
+            Assert.Throws<InvalidOperationException>(() => producer.ResetAfterPeerCrash());
+        }
+        finally
+        {
+            _ = NativeSharedRing.Delete(name);
+        }
+    }
+
+    [Fact]
     public void NegativeHeartbeatTimeoutInIsPeerCrashedIsRejected()
     {
         string name = UniqueRingName("to1");

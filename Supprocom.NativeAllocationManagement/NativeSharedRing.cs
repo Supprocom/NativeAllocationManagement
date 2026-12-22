@@ -457,6 +457,13 @@ public sealed unsafe class NativeSharedRing : IDisposable
         int peerPid = _isProducer
             ? Volatile.Read(ref h->ConsumerPid)
             : Volatile.Read(ref h->ProducerPid);
+        if (peerPid == 0)
+        {
+            // An endpoint writes its PID before it turns active and clears it after it leaves, so
+            // this is a peer seen halfway through either step, not a dead one.
+            return false;
+        }
+
         if (!IsProcessAlive(peerPid))
         {
             return true;
@@ -555,16 +562,16 @@ public sealed unsafe class NativeSharedRing : IDisposable
             {
                 if (Volatile.Read(ref h->ProducerPid) == _selfPid)
                 {
-                    Volatile.Write(ref h->ProducerPid, 0);
                     Volatile.Write(ref h->ProducerState, StateClosed);
+                    Volatile.Write(ref h->ProducerPid, 0);
                 }
             }
             else
             {
                 if (Volatile.Read(ref h->ConsumerPid) == _selfPid)
                 {
-                    Volatile.Write(ref h->ConsumerPid, 0);
                     Volatile.Write(ref h->ConsumerState, StateClosed);
+                    Volatile.Write(ref h->ConsumerPid, 0);
                 }
             }
         }
@@ -855,10 +862,11 @@ public sealed unsafe class NativeSharedRing : IDisposable
                 break;
             }
 
+            // PID and heartbeat first: an active state never shows without them.
+            Volatile.Write(ref h->ConsumerPid, Environment.ProcessId);
+            Volatile.Write(ref h->ConsumerHeartbeatMs, Environment.TickCount64);
             if (Interlocked.CompareExchange(ref h->ConsumerState, StateActive, curState) == curState)
             {
-                Volatile.Write(ref h->ConsumerPid, Environment.ProcessId);
-                Volatile.Write(ref h->ConsumerHeartbeatMs, Environment.TickCount64);
                 break;
             }
         }
