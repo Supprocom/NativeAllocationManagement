@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.ConstrainedExecution;
 using System.Threading.Channels;
 using Microsoft.CodeAnalysis;
 
@@ -46,6 +47,14 @@ public sealed class NativeChannelTests
         Assert.Throws<OverflowException>(() => NativeChannelMemory.ByteLength(0x2000_0001, sizeof(long), pointerSize: 4));
         Assert.Throws<OverflowException>(() => NativeChannelMemory.ByteLength(int.MaxValue, 2, pointerSize: 4));
         Assert.Equal((nuint)4096, NativeChannelMemory.ByteLength(512, sizeof(long), pointerSize: 4));
+    }
+
+    [Fact]
+    public void RingMetadataIsFinalizedAfterTheAbandonedChannel()
+    {
+        // The channel's emergency finalizer reads the metadata, and finalizers of one
+        // collection are ordered only between critical and ordinary ones.
+        Assert.True(typeof(CriticalFinalizerObject).IsAssignableFrom(typeof(NativeChannelMemory.MetaArena)));
     }
 
     [Fact]

@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.ConstrainedExecution;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using System.Threading.Tasks.Sources;
@@ -144,7 +145,10 @@ internal static unsafe class NativeChannelMemory
 
     // Owns the small unmanaged ring & stack-header metadata until GC collects the channel,
     // so lock-free ring/cursor loads can never fault against a concurrent Dispose().
-    internal sealed class MetaArena
+    // An abandoned channel becomes unreachable together with this: the channel's
+    // emergency finalizer reads the metadata, so this finalizer is critical,
+    // which the runtime runs after the ordinary ones of the same collection.
+    internal sealed class MetaArena : CriticalFinalizerObject
     {
         internal nint Arena;
         internal LocalStack* LocalStacks;
