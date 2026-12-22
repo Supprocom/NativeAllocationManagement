@@ -571,6 +571,12 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
             {
                 End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, receiver), receiver.Name + "." + name + "()");
             }
+            else if (_symbols.IsNativeList(invocation.TargetMethod.ContainingType)
+                && string.Equals(name, "Add", StringComparison.Ordinal))
+            {
+                // A growing Add moves the elements; a pool takes the old block back at once.
+                End(fact => SymbolEqualityComparer.Default.Equals(fact.Lease, receiver), receiver.Name + ".Add()");
+            }
             else if (_symbols.IsPoolOwner(invocation.TargetMethod.ContainingType)
                 && name is "TrimRetainedMemory" or "TrimRetainedMemoryByBytes" or "TrimRetainedMemoryByLeaseSize")
             {
@@ -730,6 +736,8 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         internal bool IsAnyAllocator(ITypeSymbol? type) => Is(type, _pool) || Is(type, _arena) || Is(type, _region);
 
         internal bool IsNativeTextOrList(ITypeSymbol? type) => Is(type, _nativeText) || Is(type, _nativeList);
+
+        internal bool IsNativeList(ITypeSymbol? type) => Is(type, _nativeList);
 
         internal bool IsNativeObjectView(ITypeSymbol? type)
         {

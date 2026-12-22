@@ -548,6 +548,7 @@ public sealed class NativeObjectStressTests
     [InlineData("using NativePool<OrderData> p = new(); NativeRef<Order> r = p.New(); OrderView v = p.Get(r); System.ReadOnlySpan<byte> s = v.Symbol; p.Free(r); _ = s.Length;", "NAM1051")]
     [InlineData("using NativePool<byte> p = new(); NativeText t = NativeText.Create(p, \"hi\"); System.ReadOnlySpan<byte> s = t.AsSpan(p); t.Free(p); _ = s.Length;", "NAM1051")]
     [InlineData("using NativePool<byte> p = new(); NativeList<int> l = NativeList<int>.Create(p); l.Add(p, 7); ref int item = ref l.AsSpan(p)[0]; l.Free(p); _ = item;", "NAM1051")]
+    [InlineData("using NativePool<byte> p = new(); NativeList<int> l = NativeList<int>.Create(p); l.Add(p, 7); Span<int> s = l.AsSpan(p); l.Add(p, 8); _ = s[0]; l.Free(p);", "NAM1051")]
     public async Task AnalyzerRejectsBoxingCrossAllocatorAndUseAfterEnd(string body, string expectedId)
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeGeneratedAsync(body);
