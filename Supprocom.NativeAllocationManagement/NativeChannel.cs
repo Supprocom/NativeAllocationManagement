@@ -68,6 +68,26 @@ internal static unsafe class NativeChannelMemory
 {
     internal const int SmallClassCount = 13; // 64 B .. 256 KiB
 
+    // The byte length of a rent. On a 32-bit process the product can pass the
+    // address range, and rounding to pages needs 4095 bytes above it. The
+    // pointer size is a parameter so both widths are testable; with IntPtr.Size
+    // the check is compiled away on 64-bit.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static nuint ByteLength(int length, int elementSize, int pointerSize)
+    {
+        if (pointerSize == sizeof(int) && (ulong)(uint)length * (uint)elementSize > uint.MaxValue - 4095u)
+        {
+            ThrowByteLength();
+        }
+
+        return (nuint)(uint)length * (nuint)elementSize;
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowByteLength() =>
+        throw new OverflowException("The channel byte count exceeds native addressable storage.");
+
     [StructLayout(LayoutKind.Explicit, Size = 640)]
     internal struct ControlBlock
     {
@@ -486,7 +506,7 @@ public sealed unsafe class NativeChannel<T> : IDisposable, INativeFinalizationTa
         EnsureNotDisposed(nameof(RentUninitialized));
         ArgumentOutOfRangeException.ThrowIfNegative(length);
 
-        nuint byteLength = (nuint)(uint)length * (nuint)Unsafe.SizeOf<T>();
+        nuint byteLength = NativeChannelMemory.ByteLength(length, Unsafe.SizeOf<T>(), IntPtr.Size);
         if (byteLength == 0)
         {
             return new NativeChannelLease<T>(this, ZeroSentinelPointer, length, ZeroCookie);

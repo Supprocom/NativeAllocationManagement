@@ -41,6 +41,14 @@ public sealed class NativeChannelTests
     }
 
     [Fact]
+    public void RentByteLengthPastThe32BitAddressRangeIsRefused()
+    {
+        Assert.Throws<OverflowException>(() => NativeChannelMemory.ByteLength(0x2000_0001, sizeof(long), pointerSize: 4));
+        Assert.Throws<OverflowException>(() => NativeChannelMemory.ByteLength(int.MaxValue, 2, pointerSize: 4));
+        Assert.Equal((nuint)4096, NativeChannelMemory.ByteLength(512, sizeof(long), pointerSize: 4));
+    }
+
+    [Fact]
     public void DefaultLeaseAsSpanAndClearThrowWhileDisposeIsNoOp()
     {
         NativeChannelLease<int> empty = default;
