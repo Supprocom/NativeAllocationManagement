@@ -1156,12 +1156,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             if (!TryGetBranchCondition(branch, out IOperation? condition, out bool sent)
                 || condition is not IInvocationOperation invocation
                 || !IsChannelTryWriteInvocation(invocation)
-                || invocation.Arguments.FirstOrDefault() is not { } written)
+                || SentLease(invocation) is not { } written)
             {
                 return;
             }
 
-            ISymbol? symbol = GetSymbol(ResolveFlowCapturedOperation(written.Value));
+            ISymbol? symbol = GetSymbol(ResolveFlowCapturedOperation(written));
             if (symbol is not null
                 && state.Transfers.TryGetValue(symbol, out TransferState? binding)
                 && binding.LastTryWriteSpan == invocation.Syntax.Span)
@@ -2657,9 +2657,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     }
                 }
             }
-            else if (IsChannelTryWriteInvocation(invocation) && invocation.Arguments.FirstOrDefault() is { } written)
+            else if (IsChannelTryWriteInvocation(invocation) && SentLease(invocation) is { } written)
             {
-                ISymbol? symbol = GetSymbol(ResolveFlowCapturedOperation(written.Value));
+                ISymbol? symbol = GetSymbol(ResolveFlowCapturedOperation(written));
                 if (symbol is not null
                     && _transfers.TryGetValue(symbol, out TransferState? binding)
                     && binding.LastTryWriteSpan == invocation.Syntax.Span)
@@ -3926,15 +3926,18 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             return current;
         }
 
+        // The lease leads the parameter list of every channel send; named arguments can list the cancellation token first.
+        private static IOperation? SentLease(IInvocationOperation send) =>
+            send.Arguments.FirstOrDefault(static argument => argument.Parameter?.Ordinal == LeadingParameter)?.Value;
+
         private void ProcessChannelSend(IInvocationOperation operation, bool isTryWrite)
         {
-            // The lease leads the parameter list; named arguments can list the cancellation token before it.
-            if (operation.Arguments.FirstOrDefault(static argument => argument.Parameter?.Ordinal == LeadingParameter) is not { } lease)
+            if (SentLease(operation) is not { } lease)
             {
                 return;
             }
 
-            IOperation? sourceOperation = ResolveFlowCapturedOperation(lease.Value);
+            IOperation? sourceOperation = ResolveFlowCapturedOperation(lease);
             IOperation? receiverOperation = ResolveFlowCapturedOperation(operation.Instance);
             if (!isTryWrite
                 && string.Equals(operation.TargetMethod.Name, "WriteAsync", StringComparison.Ordinal)

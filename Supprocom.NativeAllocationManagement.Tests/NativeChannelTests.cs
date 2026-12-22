@@ -806,6 +806,14 @@ public sealed class NativeChannelTests
         NativeChannelLease<int> a = ch.Rent(8, 5);
         _ = ch.WriteAsync(cancellationToken: default, lease: a);
         """)]
+    [InlineData(
+        """
+        using NativeChannel<int> ch = new(8);
+        NativeChannelLease<int> a = ch.Rent(8, 5);
+        if (!ch.TryWrite(lease: ref a)) { a.Dispose(); }
+        NativeChannelLease<int> b = ch.Rent(8, 6);
+        ch.Write(cancellationToken: default, lease: ref b);
+        """)]
     public async Task ValidNativeChannelPipelinesProduceZeroDiagnostics(string body)
     {
         Assert.Empty(await AnalyzeBodyAsync(body));
