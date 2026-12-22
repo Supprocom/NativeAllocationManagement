@@ -809,11 +809,15 @@ internal static class PoolBinaryComparison
             _context = new ProbeLoadContext(directory);
             Assembly assembly = _context.LoadFromAssemblyPath(
                 PerformancePath);
+            // UGG override: UGG4001
+            // Why: another build of Supprocom.NativeAllocationManagement.Performance is loaded from disk into its own load context, so its probe type is not this build's compile-time type.
             Type probeType = assembly.GetType(
                     ProbeTypeName,
                     throwOnError: true)!
                 ?? throw new TypeLoadException(
                     "The Pool probe type is missing.");
+            // UGG override: UGG4001
+            // Why: another build of Supprocom.NativeAllocationManagement.Performance is loaded from disk into its own load context; its Run method cannot be called through a type of this build.
             _run = probeType.GetMethod(
                     "Run",
                     BindingFlags.NonPublic | BindingFlags.Static,
@@ -869,6 +873,8 @@ internal static class PoolBinaryComparison
             object result;
             try
             {
+                // UGG override: UGG4001
+                // Why: another build of Supprocom.NativeAllocationManagement.Performance is loaded from disk into its own load context; its Run method cannot be called through a type of this build.
                 result = _run.Invoke(
                     null,
                     [warmupIterations, measuredIterations])!;
@@ -899,12 +905,16 @@ internal static class PoolBinaryComparison
         public void Dispose() => _context.Unload();
 
         private static PropertyInfo GetProperty(Type type, string name) =>
+            // UGG override: UGG4001
+            // Why: another build of Supprocom.NativeAllocationManagement.Performance is loaded from disk into its own load context, so its report type is not this build's compile-time report type.
             type.GetProperty(name)
             ?? throw new MissingMemberException(type.FullName, name);
 
         private static TValue Read<TValue>(
             PropertyInfo property,
             object instance) =>
+            // UGG override: UGG4001
+            // Why: another build of Supprocom.NativeAllocationManagement.Performance is loaded from disk into its own load context, so its report type is not this build's compile-time report type.
             (TValue)property.GetValue(instance)!;
 
         private static string HashFile(string path) =>
