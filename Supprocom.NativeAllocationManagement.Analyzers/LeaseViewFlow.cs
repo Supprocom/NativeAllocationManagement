@@ -11,6 +11,7 @@
 // one, ApplyEnd for a new way storage ends.
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -55,6 +56,9 @@ internal static class LeaseViewFlow
         private readonly Dictionary<ISymbol, ImmutableArray<SpanFact>> _origins = new(SymbolEqualityComparer.Default);
         private readonly HashSet<CaptureId> _aliases = [];
         private readonly HashSet<CaptureId> _copies = [];
+        // A pattern local that binds the matched lease itself ("is { } b") names the same lease: ends and views of
+        // either name are one. When either variable is written, the two stay apart.
+        private readonly Dictionary<ISymbol, ISymbol> _leaseNames = new(SymbolEqualityComparer.Default);
         private readonly List<ControlFlowRegion> _tries = [];
         private ImmutableArray<ControlFlowRegion> _tryRegions;
         private readonly List<Scope> _active = [];
@@ -104,6 +108,7 @@ internal static class LeaseViewFlow
                 CapturedValues,
                 method => symbols.Owners.SummaryOf(method, cancellation),
                 cancellation);
+            CollectPatternNames(operations);
             foreach (IOperation operation in operations)
             {
                 if (operation is ISimpleAssignmentOperation assignment)
@@ -179,7 +184,7 @@ internal static class LeaseViewFlow
             switch (operation is null ? null : Unwrap(operation))
             {
                 case ILocalReferenceOperation local:
-                    return [local.Local];
+                    return [_leaseNames.TryGetValue(local.Local, out ISymbol? named) ? named : local.Local];
                 case IParameterReferenceOperation parameter:
                     return [parameter.Parameter];
                 case IFieldReferenceOperation field:
@@ -190,6 +195,36 @@ internal static class LeaseViewFlow
                     return [.. CapturedValues(capture.Id).SelectMany(value => ResolveSymbols(value, seen))];
                 default:
                     return [];
+            }
+        }
+
+        private void CollectPatternNames(ImmutableArray<IOperation> operations)
+        {
+            IEnumerable<IOperation> written = operations.OfType<IAssignmentOperation>()
+                // The graph writes a declaration's initial value as an assignment; that one parts no names.
+                .Where(assignment => assignment is not { IsImplicit: true, Syntax: VariableDeclaratorSyntax })
+                .SelectMany(assignment => assignment.Target is ITupleOperation tuple
+                    ? tuple.DescendantsAndSelf()
+                    : [assignment.Target])
+                .Concat(operations.OfType<IArgumentOperation>()
+                    .Where(argument => argument.Parameter?.RefKind is RefKind.Ref or RefKind.Out)
+                    .Select(argument => argument.Value));
+            HashSet<ISymbol> assigned = new(written.SelectMany(target => ResolveSymbols(target)), SymbolEqualityComparer.Default);
+            foreach (IIsPatternOperation test in operations.OfType<IIsPatternOperation>())
+            {
+                IPatternOperation pattern = test.Pattern;
+                ISymbol? declared = pattern switch
+                {
+                    IDeclarationPatternOperation declaration => declaration.DeclaredSymbol,
+                    IRecursivePatternOperation recursive => recursive.DeclaredSymbol,
+                    _ => null
+                };
+                if (declared is ILocalSymbol local && Symbols.IsLease(local.Type) && !assigned.Contains(local)
+                    && ResolveSymbols(test.Value) is { Length: 1 } sources
+                    && sources[0] is ILocalSymbol or IParameterSymbol or IFieldSymbol && !assigned.Contains(sources[0]))
+                {
+                    _leaseNames[local] = sources[0];
+                }
             }
         }
 
