@@ -3,6 +3,11 @@
     <NAMAnalyzerAssemblyName>Supprocom.NativeAllocationManagement.Analyzers.dll</NAMAnalyzerAssemblyName>
   </PropertyGroup>
 
+  <!-- The SDK skips analyzers in Visual Studio's Run Tests and Start Debugging builds unless this is false. -->
+  <PropertyGroup Condition="'$(OptimizeImplicitlyTriggeredBuild)' == ''">
+    <OptimizeImplicitlyTriggeredBuild>false</OptimizeImplicitlyTriggeredBuild>
+  </PropertyGroup>
+
   <Target Name="NAMVerifyAnalyzerPresence" BeforeTargets="CoreCompile" DependsOnTargets="ResolvePackageAssets">
     <ItemGroup>
       <_NAMBundledAnalyzer Include="@(Analyzer)"

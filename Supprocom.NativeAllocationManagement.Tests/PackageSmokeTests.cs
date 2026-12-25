@@ -2471,6 +2471,45 @@ public sealed class PackageSmokeTestsDiagnostics : PackageSmokeTestsBase
     }
 
     [Fact]
+    public async Task ImplicitlyTriggeredBuildStillRunsTheAnalyzer()
+    {
+        PackageEvidence package = await GetPackageAsync();
+        WriteEvidence(package);
+        string consumerRoot = CreateConsumerRoot();
+        try
+        {
+            WriteConsumerProject(consumerRoot, package, excludeAnalyzer: false, suppressDiagnostics: false);
+            await File.WriteAllTextAsync(
+                Path.Combine(consumerRoot, "Consumer.cs"),
+                """
+                using Supprocom.NativeAllocationManagement;
+
+                public static class Consumer
+                {
+                    public static void Run()
+                    {
+                        NativeConcurrentPool<int> pool = new();
+                        ConcurrentPooled<int> value = pool.Rent(1, static writer => writer.Fill(default!));
+                        pool.ReturnMemoryToNativeMemory();
+                        pool.Dispose();
+                    }
+                }
+                """);
+
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
+            Assert.True(restore.ExitCode == 0, restore.Output);
+
+            CommandResult build = await BuildConsumerAsync(consumerRoot, " -p:IsImplicitlyTriggeredBuild=true");
+            Assert.True(build.ExitCode != 0, build.Output);
+            Assert.Contains("error NAM1007", build.Output, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteConsumerRoot(consumerRoot);
+        }
+    }
+
+    [Fact]
     public async Task DeferredReturnWarningFollowsConsumerWarningsAsErrorsPolicy()
     {
         PackageEvidence package = await GetPackageAsync();
