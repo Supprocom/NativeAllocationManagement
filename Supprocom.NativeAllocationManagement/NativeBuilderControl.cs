@@ -7,20 +7,21 @@ namespace Supprocom.NativeAllocationManagement;
 // builder writes, and Complete publishes it as the transfer control instead of
 // acquiring a second finalizable control.
 //
-// Unbudgeted controls are reused: returning one (transfer Dispose, or builder
-// Dispose before Complete) parks it with its block on a small per-thread
-// stack, and the next unbudgeted builder or transfer of the same element type
-// on that thread takes both. A full stack overflows into a few locked shared
-// partitions, from which threads with an empty stack take, so values created
-// on one thread and returned on another are reused too. Diagnostics count a
-// parked block as returned and a reused one as a new allocation, the way
-// malloc's own free lists are invisible to its callers.
+// Unbudgeted controls are reused at any size: returning one (transfer Dispose,
+// or builder Dispose before Complete) parks it on a small per-thread stack,
+// with its block up to ParkLimitBytes (a larger block goes to
+// NativeLargeBlocks), and the next unbudgeted builder or transfer of the same
+// element type on that thread takes both. A full stack overflows into a few
+// locked shared partitions, from which threads with an empty stack take, so
+// values created on one thread and returned on another are reused too.
+// Diagnostics count a parked block as returned and a reused one as a new
+// allocation, the way malloc's own free lists are invisible to its callers.
 internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     where T : unmanaged
 {
     private const int Building = 11;
     // A transfer's spare block up to this size parks with its control; a
-    // larger one would be allocated afresh by every transfer that needs it.
+    // larger one goes to NativeLargeBlocks and its control parks empty.
     private const nuint ParkLimitBytes = 1024 * 1024;
     private const nuint SmallReuseBytes = 1024;
 
@@ -239,7 +240,6 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
     private static bool CanPark(NativeBlock block) =>
         block.Budget is null
-        && block.ByteLength <= ParkLimitBytes
         && !NativeMemoryTestHooks.FaultInjectionPending;
 
     // A shared payload returns by parking, as a disposed transfer does. Its
@@ -274,20 +274,29 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
         NativeThreadState thread = NativeThreadState.Current;
         ParkedControls stack = thread.GetTyped<ParkedControls>(s_parkedSlot) ?? CreateParkedControls(thread);
-        if (stack.HasRoom(thread, block.ByteLength)
-            || (!DepotDisabledForTest && Depot.TrySpill(stack) && stack.HasRoom(thread, block.ByteLength)))
+        // A block over ParkLimitBytes goes to NativeLargeBlocks and the control parks without it.
+        bool keepsBlock = block.ByteLength <= ParkLimitBytes;
+        NativeBlock parked = keepsBlock ? block : default;
+        if (stack.HasRoom(thread, parked.ByteLength)
+            || (!DepotDisabledForTest && Depot.TrySpill(stack) && stack.HasRoom(thread, parked.ByteLength)))
         {
-            BecomeParked(block);
-            stack.Push(this, block.ByteLength);
-            return true;
+            BecomeParked(parked);
+            stack.Push(this, parked.ByteLength);
         }
-
-        if (!SharedPartition.TryPark(s_shared, this, block))
+        else if (SharedPartition.TryPark(s_shared, this, parked))
+        {
+            AfterSharedHandOffForTest?.Invoke();
+        }
+        else
         {
             return false;
         }
 
-        AfterSharedHandOffForTest?.Invoke();
+        if (!keepsBlock)
+        {
+            NativeBlockAllocator.FreeOrKeep(block);
+        }
+
         return true;
     }
 
@@ -432,10 +441,12 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         _spare.Clear();
     }
 
-    // Reuse only a block that fits without pinning far more than requested.
+    // Reuse only a block that fits without pinning far more than requested. A
+    // control parked without a block takes any request over ParkLimitBytes.
     private static bool Fits(nuint spareBytes, nuint byteLength) =>
         spareBytes >= byteLength
-        && spareBytes <= Math.Max(byteLength * 4, SmallReuseBytes);
+        && spareBytes <= Math.Max(byteLength * 4, SmallReuseBytes)
+        || spareBytes == 0 && byteLength > ParkLimitBytes;
 
     // A parked spare is still counted, so reusing it records nothing. One from
     // an earlier measurement epoch would hide its next owner from the current

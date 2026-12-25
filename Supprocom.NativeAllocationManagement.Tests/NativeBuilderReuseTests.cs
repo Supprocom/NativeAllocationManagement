@@ -64,6 +64,21 @@ public sealed class NativeBuilderReuseTests
     }
 
     [Fact]
+    public void ALargeTransferReusesItsControlWhileItsBlockGoesToTheLargeBlockCache()
+    {
+        NativeMemoryTestHooks.Reset();
+        NativeTransfer<byte> first = NativeTransfer<byte>.Create(2 * 1024 * 1024, 1);
+        object control = first.ControlForTest!;
+        first.Dispose();
+        NativeTransfer<byte> second = NativeTransfer<byte>.Create(2 * 1024 * 1024, 2);
+        Assert.Same(control, second.ControlForTest);
+        Assert.Equal(2, second.Read(static view => view[(2 * 1024 * 1024) - 1]));
+        Assert.Throws<InvalidOperationException>(first.Dispose);
+        second.Dispose();
+        KeptStorage.AssertBalanced<byte>(NativeMemoryTestHooks.Snapshot());
+    }
+
+    [Fact]
     public void OversizedParkedBlockIsNotPinnedByASmallRequest()
     {
         NativeTransfer<int> large = Build(new int[4_000], preLease: 4_000);
