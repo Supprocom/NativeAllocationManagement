@@ -2862,24 +2862,22 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private void VisitLoopWithSnapshot(ILoopOperation operation, Action visit)
         {
-            FlowSnapshot before = CaptureSnapshot();
-            FlowSnapshot header = before;
+            FlowSnapshot header = CaptureSnapshot();
             bool previousSuppression = _suppressDiagnostics;
             _suppressDiagnostics = true;
-            for (int iteration = 0; iteration < 32; iteration++)
+            bool settled;
+            do
             {
+                _context.CancellationToken.ThrowIfCancellationRequested();
                 RestoreSnapshot(header);
                 visit();
-                FlowSnapshot bodyExit = CaptureSnapshot();
-                FlowSnapshot next = MergeSnapshotsForResult(before, bodyExit);
-                if (SnapshotEquivalent(header, next))
-                {
-                    header = next;
-                    break;
-                }
-
+                // Each body exit is merged into the state before it. The merge only adds names, moves each flag, status
+                // and generation relation one way, and the generations are finite, so the state stops changing.
+                FlowSnapshot next = MergeSnapshotsForResult(header, CaptureSnapshot());
+                settled = SnapshotEquivalent(header, next);
                 header = next;
             }
+            while (!settled);
 
             _suppressDiagnostics = previousSuppression;
             RestoreSnapshot(header);

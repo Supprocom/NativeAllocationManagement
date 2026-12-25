@@ -225,6 +225,39 @@ public sealed class NativeTransferAnalyzerTests
             AnalyzerContractTests.NativeDiagnostics(diagnostics), StringComparer.Ordinal);
     }
 
+    // Each pass of the loop carries the value one local further, so the last local holds it only after 40 passes.
+    [Fact]
+    public async Task ALoopInALambdaIsFollowedUntilItsStateStopsChanging()
+    {
+        const int Links = 40;
+        string declarations = string.Join('\n', Enumerable.Range(1, Links).Select(static index => $"NativeTransfer<int>? t{index} = null;"));
+        string copies = string.Join('\n', Enumerable.Range(1, Links).Reverse().Select(static index => $"t{index} = t{index - 1};"));
+        string source = $$"""
+            using System;
+            using Supprocom.NativeAllocationManagement;
+
+            public static class Sample
+            {
+                public static Action Run() => () =>
+                {
+                    using NativeConcurrentPool<int> pool = new();
+                    NativeTransfer<int>? t0 = pool.RentTransferable(1, 1);
+                    {{declarations}}
+                    while (Environment.TickCount > 0)
+                    {
+                        {{copies}}
+                    }
+                };
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(source);
+
+        Assert.Contains(
+            diagnostics,
+            static item => item.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("'t40'", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task OldAliasUseAfterMoveIsRejected()
     {
