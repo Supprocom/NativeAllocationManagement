@@ -98,6 +98,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         internal NativeSymbols(Compilation compilation)
         {
+            ConcurrentQueue = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentQueue`1");
+            ConcurrentStack = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentStack`1");
+            ConcurrentBag = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentBag`1");
             Pool = compilation.GetTypeByMetadataName(
                 Namespace + "NativePool`1");
             IAssemblySymbol? runtimeAssembly = Pool?.ContainingAssembly;
@@ -197,6 +200,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal INamedTypeSymbol? LeaseView { get; }
         internal INamedTypeSymbol? PoolPreparation { get; }
         internal INamedTypeSymbol? LeaseOperations { get; }
+
+        internal INamedTypeSymbol? ConcurrentQueue { get; }
+
+        internal INamedTypeSymbol? ConcurrentStack { get; }
+
+        internal INamedTypeSymbol? ConcurrentBag { get; }
 
         internal bool IsAvailable =>
             Pool is not null
@@ -5256,10 +5265,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             IMethodSymbol declaration = method.OriginalDefinition;
+            // Adds that can neither fail nor drop, and have a consuming out-take.
             return parameter.Ordinal >= 0
                 && parameter.Ordinal < declaration.Parameters.Length
-                && IsNativeTransfer(
-                    declaration.Parameters[parameter.Ordinal].Type);
+                && (IsNativeTransfer(declaration.Parameters[parameter.Ordinal].Type)
+                    || declaration.Parameters[parameter.Ordinal].Type is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type }
+                        && (declaration.Name is "Enqueue" && NativeSymbols.Is(declaration.ContainingType, _symbols.ConcurrentQueue)
+                            || declaration.Name is "Push" && NativeSymbols.Is(declaration.ContainingType, _symbols.ConcurrentStack)
+                            || declaration.Name is "Add" && NativeSymbols.Is(declaration.ContainingType, _symbols.ConcurrentBag)));
         }
 
         private bool IsProvenBoundedChannelHandoff(

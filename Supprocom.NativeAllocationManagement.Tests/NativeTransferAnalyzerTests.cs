@@ -166,6 +166,66 @@ public sealed class NativeTransferAnalyzerTests
     }
 
     [Fact]
+    public async Task MovesIntoNonFailingConcurrentAddsAreAccepted()
+    {
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
+            """
+            using System.Collections.Concurrent;
+            using Supprocom.NativeAllocationManagement;
+
+            public static class Sample
+            {
+                public static void Run()
+                {
+                    using NativeConcurrentPool<byte> pool = new();
+                    ConcurrentQueue<NativeTransfer<byte>> queue = new();
+                    ConcurrentStack<NativeTransfer<byte>> stack = new();
+                    ConcurrentBag<NativeTransfer<byte>> bag = new();
+                    NativeTransfer<byte>? a = pool.RentTransferable(1, (byte)1);
+                    NativeTransfer<byte>? b = pool.RentTransferable(1, (byte)2);
+                    NativeTransfer<byte>? c = pool.RentTransferable(1, (byte)3);
+                    queue.Enqueue(NativeTransfer<byte>.Move(ref a));
+                    stack.Push(NativeTransfer<byte>.Move(ref b));
+                    bag.Add(NativeTransfer<byte>.Move(ref c));
+                }
+            }
+            """);
+
+        Assert.True(
+            AnalyzerContractTests.NativeDiagnostics(diagnostics).Length == 0,
+            string.Join(Environment.NewLine, diagnostics));
+    }
+
+    [Theory]
+    [InlineData("List<NativeTransfer<byte>> sink = new(); sink.Add(NativeTransfer<byte>.Move(ref a));")]
+    [InlineData("using BlockingCollection<NativeTransfer<byte>> sink = new(1); sink.TryAdd(NativeTransfer<byte>.Move(ref a));")]
+    [InlineData("using BlockingCollection<NativeTransfer<byte>> sink = new(1); sink.Add(NativeTransfer<byte>.Move(ref a));")]
+    [InlineData("HashSet<NativeTransfer<byte>> sink = new(); sink.Add(NativeTransfer<byte>.Move(ref a));")]
+    public async Task MovesIntoFailingOrDroppingAddsAreRefused(string statement)
+    {
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
+            $$"""
+            using System.Collections.Concurrent;
+            using System.Collections.Generic;
+            using Supprocom.NativeAllocationManagement;
+
+            public static class Sample
+            {
+                public static void Run()
+                {
+                    using NativeConcurrentPool<byte> pool = new();
+                    NativeTransfer<byte>? a = pool.RentTransferable(1, (byte)1);
+                    {{statement}}
+                }
+            }
+            """);
+
+        Assert.Contains(
+            "NAM1025",
+            AnalyzerContractTests.NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+    }
+
+    [Fact]
     public async Task OldAliasUseAfterMoveIsRejected()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
