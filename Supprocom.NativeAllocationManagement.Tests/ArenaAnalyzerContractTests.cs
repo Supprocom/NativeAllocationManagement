@@ -6,6 +6,38 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 [ParallelTests]
 public sealed class ArenaAnalyzerContractTests
 {
+    [Theory]
+    [InlineData("arena.Reset(); arena.Dispose();")]
+    [InlineData("arena.Dispose();")]
+    public async Task EndingTheGenerationCompletesAScopedValueRentedOnOnlySomePaths(string end)
+    {
+        string source = $$"""
+            using Supprocom.NativeAllocationManagement;
+
+            public static class Sample
+            {
+                public static void Run()
+                {
+                    NativeArena arena = new();
+                    if (System.Environment.TickCount > 0)
+                    {
+                        scoped ArenaLease<int> value = arena.ScratchScoped<int>(2, static writer => writer.Fill(1));
+                        _ = value.Length;
+                    }
+
+                    {{end}}
+                }
+            }
+            """;
+
+        System.Collections.Immutable.ImmutableArray<Microsoft.CodeAnalysis.Diagnostic> diagnostics =
+            await AnalyzerContractTests.AnalyzeAsync(source);
+
+        Assert.True(
+            AnalyzerContractTests.NativeDiagnostics(diagnostics).Length == 0,
+            string.Join('\n', diagnostics.Select(static item => item.ToString())));
+    }
+
     [Fact]
     public async Task ArenaUsesScratchOnlyAndAcceptsACompletedGeneration()
     {

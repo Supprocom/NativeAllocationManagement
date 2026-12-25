@@ -6296,6 +6296,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     : owner.GenerationRelation;
                 owner.Generation++;
                 owner.ScopedPending = false;
+                // The whole generation ended, so no scoped value is left that may or may not be out.
+                owner.ScopedPendingAmbiguous = false;
                 foreach (HandleState handle in _handles.Values)
                 {
                     if (ReferenceEquals(handle.Owner, owner) && !handle.Returned)
@@ -6428,6 +6430,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 owner.Unleased = false;
                 owner.Returned = true;
                 owner.ScopedPending = false;
+                owner.ScopedPendingAmbiguous = false;
                 foreach (HandleState handle in _handles.Values)
                 {
                     if (ReferenceEquals(handle.Owner, owner))
