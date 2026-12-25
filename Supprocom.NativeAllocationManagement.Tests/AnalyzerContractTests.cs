@@ -2333,15 +2333,21 @@ public sealed class AnalyzerContractTests
     internal static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
         string source,
         OutputKind outputKind = OutputKind.DynamicallyLinkedLibrary,
-        bool treatWarningsAsErrors = false)
+        bool treatWarningsAsErrors = false,
+        MetadataReference? library = null,
+        LanguageVersion languageVersion = LanguageVersion.CSharp13)
     {
-        CSharpParseOptions parseOptions = new(LanguageVersion.CSharp13);
+        CSharpParseOptions parseOptions = new(languageVersion);
         SyntaxTree tree = CSharpSyntaxTree.ParseText(source, parseOptions);
         List<MetadataReference> references =
         [
             ..GetTrustedPlatformReferences(),
             MetadataReference.CreateFromFile(typeof(NativeConcurrentPool<int>).Assembly.Location)
         ];
+        if (library is not null)
+        {
+            references.Add(library);
+        }
 
         CSharpCompilationOptions options = new(
             outputKind,
@@ -2389,6 +2395,18 @@ public sealed class AnalyzerContractTests
                 outputKind,
                 allowUnsafe: true));
         return compilation.GetDiagnostics();
+    }
+
+    internal static MetadataReference Library(string source)
+    {
+        CSharpCompilation compilation = CSharpCompilation.Create(
+            assemblyName: "NativeAllocationAnalyzerLibrary",
+            syntaxTrees: [CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview))],
+            references: GetTrustedPlatformReferences(),
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
+        using MemoryStream image = new();
+        Assert.True(compilation.Emit(image).Success);
+        return MetadataReference.CreateFromImage(image.ToArray());
     }
 
     private static IEnumerable<MetadataReference> GetTrustedPlatformReferences()

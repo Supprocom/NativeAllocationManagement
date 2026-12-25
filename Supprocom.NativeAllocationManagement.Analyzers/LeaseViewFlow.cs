@@ -29,7 +29,21 @@ internal static class LeaseViewFlow
     }
 
     internal static void Run(ControlFlowGraph graph, Symbols symbols, Action<SyntaxNode, string, string> report, CancellationToken cancellation) =>
-        new Flow(graph, symbols, report, cancellation).Run();
+        new Flow(graph, symbols, report, call => symbols.Flows.Of(call, cancellation), cancellation).Run();
+
+    // Which inputs of a method can reach its result, its `this` and its `ref` and `out` parameters (see
+    // ParameterFlows); null when its body does something this analysis does not follow.
+    internal static ImmutableHashSet<(int Output, int Source)>? Trace(
+        ControlFlowGraph graph,
+        IMethodSymbol method,
+        Symbols symbols,
+        Func<Call, ImmutableHashSet<(int Output, int Source)>?> flows,
+        CancellationToken cancellation)
+    {
+        Flow flow = new(graph, symbols, (_, _, _) => { }, flows, cancellation) { Traced = method };
+        flow.Run();
+        return flow.Lost ? null : flow.Outputs.ToImmutableHashSet();
+    }
 
     // One fixpoint per control flow graph. Facts only grow at joins, so the loop ends; there is no budget.
     internal sealed class Flow
@@ -47,8 +61,29 @@ internal static class LeaseViewFlow
 
         internal PlaceResolver Places { get; }
 
-        internal Flow(ControlFlowGraph graph, Symbols symbols, Action<SyntaxNode, string, string> report, CancellationToken cancellation)
+        // Set while tracing a method's body: its inputs carry a fact each, and `this` is a variable.
+        internal IMethodSymbol? Traced { get; set; }
+
+        internal static readonly object This = new();
+
+        internal HashSet<(int Output, int Source)> Outputs { get; } = [];
+
+        // The traced body stored something where this analysis cannot follow it.
+        internal bool Lost { get; set; }
+
+        internal Func<Call, ImmutableHashSet<(int Output, int Source)>?> Flows { get; }
+
+        internal CancellationToken Cancellation { get; }
+
+        internal Flow(
+            ControlFlowGraph graph,
+            Symbols symbols,
+            Action<SyntaxNode, string, string> report,
+            Func<Call, ImmutableHashSet<(int Output, int Source)>?> flows,
+            CancellationToken cancellation)
         {
+            Flows = flows;
+            Cancellation = cancellation;
             _graph = graph;
             Symbols = symbols;
             Report = report;
@@ -185,8 +220,37 @@ internal static class LeaseViewFlow
         internal void Run()
         {
             Scope main = new(0, _graph.Blocks.Length - 1);
-            main.Add(0, new FlowState());
+            FlowState entry = new();
+            if (Traced is { } method)
+            {
+                foreach (IParameterSymbol parameter in method.Parameters.Where(parameter => parameter.RefKind != RefKind.Out))
+                {
+                    entry.Map[new Key(parameter, default)] = ImmutableHashSet.Create(new SpanFact(parameter, null, false, null));
+                }
+
+                if (!method.IsStatic && method.ContainingType.IsValueType)
+                {
+                    entry.Map[new Key(This, default)] = ImmutableHashSet.Create(new SpanFact(method.ContainingType, null, false, null));
+                }
+            }
+
+            main.Add(0, entry);
             Drain(main);
+        }
+
+        internal void AddOutputs(int output, ImmutableHashSet<SpanFact> facts)
+        {
+            foreach (SpanFact fact in facts)
+            {
+                if (fact.Lease is IParameterSymbol source && SymbolEqualityComparer.Default.Equals(source.ContainingSymbol, Traced))
+                {
+                    Outputs.Add((output, source.Ordinal));
+                }
+                else if (fact.Lease is INamedTypeSymbol)
+                {
+                    Outputs.Add((output, ParameterFlows.This));
+                }
+            }
         }
 
         // Before every operation of a try region: the state a catch block or an exceptional finally can start from.
@@ -321,6 +385,8 @@ internal static class LeaseViewFlow
                         _groups[member] = group;
                     }
                 }
+
+                Lost |= RefSources(assignment.Value).IsEmpty && Symbols.IsRefLike(alias.Local.Type);
             }
         }
 
@@ -368,7 +434,14 @@ internal static class LeaseViewFlow
         {
             BasicBlock block = _graph.Blocks[ordinal];
             FlowState state = scope.Entry[ordinal - scope.First]!.Clone();
-            new Walker(this, state).VisitBlock(block);
+            Walker walker = new(this, state);
+            walker.VisitBlock(block);
+            if (Traced is not null && block.BranchValue is { } returned
+                && (block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Return
+                    || block.ConditionalSuccessor?.Semantics == ControlFlowBranchSemantics.Return))
+            {
+                AddOutputs(ParameterFlows.Result, walker.Returned(returned, Traced.RefKind != RefKind.None));
+            }
             foreach (ControlFlowBranch? branch in new[] { block.FallThroughSuccessor, block.ConditionalSuccessor })
             {
                 if (branch is null)
@@ -452,6 +525,9 @@ internal static class LeaseViewFlow
 
         private Symbols Symbols => _flow.Symbols;
 
+        internal ImmutableHashSet<SpanFact> Returned(IOperation value, bool byRef) =>
+            Carry(value, false).Union(byRef ? Carry(value, true) : None);
+
         internal void VisitBlock(BasicBlock block)
         {
             foreach (IOperation operation in block.Operations)
@@ -498,14 +574,14 @@ internal static class LeaseViewFlow
 
             switch (op)
             {
-                case ILocalReferenceOperation or IParameterReferenceOperation:
+                case ILocalReferenceOperation or IParameterReferenceOperation or IInstanceReferenceOperation:
                     return VariableOf(op) is { } variable && (!byRef || IsRefVariable(variable)) ? Read(variable) : None;
                 case IFlowCaptureReferenceOperation capture:
                     return Read(capture.Id);
                 case IFieldReferenceOperation or IPropertyReferenceOperation when FieldOf(op) is { } field:
                     return CarryField(op, field);
                 case IArrayElementReferenceOperation or ILiteralOperation or IDefaultValueOperation
-                    or ICollectionExpressionOperation or IInstanceReferenceOperation:
+                    or ICollectionExpressionOperation:
                     return None;
                 case IInvocationOperation or IPropertyReferenceOperation or IObjectCreationOperation:
                     return Symbols.IsRefLike(op.Type) || (byRef && ReturnsRef(op)) ? Inputs(op) : None;
@@ -536,8 +612,9 @@ internal static class LeaseViewFlow
                 or ISimpleAssignmentOperation { IsRef: true }
             || (op is IInvocationOperation or IPropertyReferenceOperation && ReturnsRef(op));
 
-        // The compiler's rule: what can a call's result point into?
-        private ImmutableHashSet<SpanFact> Inputs(IOperation call)
+        // The compiler's rule: what can a call's output point into? A method of this compilation passes on only what
+        // its body lets reach that output.
+        private ImmutableHashSet<SpanFact> Inputs(IOperation call, int output = ParameterFlows.Result)
         {
             IOperation? instance = null;
             ImmutableArray<IArgumentOperation> arguments = [];
@@ -566,15 +643,16 @@ internal static class LeaseViewFlow
                 return result;
             }
 
+            List<(int Source, ImmutableHashSet<SpanFact> Facts)> sources = [];
             if (instance is not null && Unwrap(instance) is { Type: { } instanceType } receiver)
             {
                 if (instanceType.IsRefLikeType)
                 {
-                    result = result.Union(Carry(receiver, false));
+                    sources.Add((ParameterFlows.This, Carry(receiver, false)));
                 }
                 else if (instanceType.IsValueType && HasUnscopedRef(member))
                 {
-                    result = result.Union(Carry(receiver, true));
+                    sources.Add((ParameterFlows.This, Carry(receiver, true)));
                 }
             }
 
@@ -582,11 +660,14 @@ internal static class LeaseViewFlow
             {
                 if (argument.Parameter is { } parameter)
                 {
-                    result = result.Union(ArgumentCarry(member, parameter, argument.Value));
+                    sources.Add((parameter.Ordinal, ArgumentCarry(member, parameter, argument.Value)));
                 }
             }
 
-            return result;
+            sources.RemoveAll(source => source.Facts.IsEmpty);
+            ImmutableHashSet<(int Output, int Source)>? passed =
+                sources.Count != 0 && call is IInvocationOperation && Call.Of(call) is { } invoked ? _flow.Flows(invoked) : null;
+            return result.Union(Union(sources.Where(source => passed?.Contains((output, source.Source)) != false).Select(source => source.Facts)));
         }
 
         // What an argument passes on to a call's result, by the parameter's ref-ness and `scoped`.
@@ -634,12 +715,11 @@ internal static class LeaseViewFlow
         }
 
         // A field reference, or an auto-property reference, which behaves like its backing field.
-        private static IFieldSymbol? FieldOf(IOperation op) => op switch
+        private IFieldSymbol? FieldOf(IOperation op) => op switch
         {
             IFieldReferenceOperation field => field.Field,
             IPropertyReferenceOperation { Instance: not null, Arguments.IsEmpty: true } property =>
-                property.Property.ContainingType.GetMembers().OfType<IFieldSymbol>()
-                    .FirstOrDefault(candidate => SymbolEqualityComparer.Default.Equals(candidate.AssociatedSymbol, property.Property)),
+                Symbols.RefStructs.BackingField(property.Property),
             _ => null
         };
 
@@ -686,7 +766,7 @@ internal static class LeaseViewFlow
                 .Any(attribute => string.Equals(attribute.AttributeClass?.Name, "UnscopedRefAttribute", StringComparison.Ordinal));
 
         private static bool IsRefVariable(object variable) =>
-            variable is ILocalSymbol { RefKind: not RefKind.None } or IParameterSymbol { RefKind: not RefKind.None };
+            variable == Flow.This || variable is ILocalSymbol { RefKind: not RefKind.None } or IParameterSymbol { RefKind: not RefKind.None };
 
         // The variable (local, parameter or flow capture) an expression names; leases are not carriers.
         private object? VariableOf(IOperation? operation) => operation is null ? null : _flow.Resolved(operation) switch
@@ -694,6 +774,8 @@ internal static class LeaseViewFlow
             ILocalReferenceOperation local when !Symbols.IsLease(local.Local.Type) => local.Local,
             IParameterReferenceOperation parameter when !Symbols.IsLease(parameter.Parameter.Type) => parameter.Parameter,
             IFlowCaptureReferenceOperation capture when !Symbols.IsLease(capture.Type) => capture.Id,
+            IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance, Type.IsValueType: true }
+                when _flow.Traced is not null => Flow.This,
             _ => null
         };
 
@@ -723,6 +805,12 @@ internal static class LeaseViewFlow
 
         private void Put(object variable, ImmutableArray<IFieldSymbol> path, ImmutableHashSet<SpanFact> facts)
         {
+            // Recorded at the store: the body may leave by a throw, and then the caller still has what was stored.
+            if (_flow.Traced is { } traced && OutputOf(variable, traced) is { } output)
+            {
+                _flow.AddOutputs(output, facts);
+            }
+
             Key key = new(variable, path);
             if (facts.IsEmpty)
             {
@@ -733,6 +821,13 @@ internal static class LeaseViewFlow
                 _state.Map[key] = facts;
             }
         }
+
+        // What a store into this variable of a traced body hands to the caller.
+        private static int? OutputOf(object variable, IMethodSymbol traced) =>
+            variable == Flow.This ? ParameterFlows.This
+            : variable is IParameterSymbol { RefKind: RefKind.Ref or RefKind.Out } parameter
+                && SymbolEqualityComparer.Default.Equals(parameter.ContainingSymbol, traced) ? parameter.Ordinal
+            : null;
 
         private ImmutableHashSet<SpanFact> Entry(object variable, ImmutableArray<IFieldSymbol> path) =>
             _state.Map.TryGetValue(new Key(variable, path), out ImmutableHashSet<SpanFact>? facts) ? facts : None;
@@ -766,8 +861,8 @@ internal static class LeaseViewFlow
                         ITypeSymbol? split = level;
                         for (int step = depth; step < path.Length && split is not null; step++)
                         {
-                            foreach (IFieldSymbol other in split.GetMembers().OfType<IFieldSymbol>()
-                                .Where(candidate => !candidate.IsStatic && Carries(candidate) && !SymbolEqualityComparer.Default.Equals(candidate, path[step])))
+                            foreach (IFieldSymbol other in RefStructs.Fields(split)
+                                .Where(candidate => Carries(candidate) && !SymbolEqualityComparer.Default.Equals(candidate, path[step])))
                             {
                                 ImmutableArray<IFieldSymbol> sibling = path.Take(step).Append(other).ToImmutableArray();
                                 Put(member, sibling, Entry(member, sibling).Union(covering));
@@ -873,9 +968,13 @@ internal static class LeaseViewFlow
                     Visit(creation.Initializer);
                     return;
                 case IPropertyReferenceOperation getter:
-                    foreach (IOperation child in getter.ChildOperations)
+                    // `s.Length` after the end copies a number out of the variable; a call's result is still passed in.
+                    if (PathOf(getter.Instance) is null || !Symbols.RefStructs.ReadsNoElements(getter, _flow.Cancellation))
                     {
-                        Visit(child);
+                        foreach (IOperation child in getter.ChildOperations)
+                        {
+                            Visit(child);
+                        }
                     }
 
                     ApplyCall(getter);
@@ -894,6 +993,10 @@ internal static class LeaseViewFlow
             if (Symbols.IsRefLike(target.Type) && PathOf(target) is { } written)
             {
                 Write(written.Variable, written.Path, written.Root, facts);
+            }
+            else
+            {
+                _flow.Lost |= Symbols.IsRefLike(target.Type);
             }
         }
 
@@ -952,6 +1055,9 @@ internal static class LeaseViewFlow
                     }
 
                     break;
+                case IInstanceReferenceOperation when VariableOf(target) is { } self:
+                    Assign(self, Carry(assignment.Value, false));
+                    break;
                 case IPropertyReferenceOperation property:
                     Visit(property.Instance);
                     foreach (IArgumentOperation argument in property.Arguments)
@@ -966,10 +1072,15 @@ internal static class LeaseViewFlow
                     {
                         Assign(receiver, Carry(assignment.Value, false), add: true);
                     }
+                    else
+                    {
+                        _flow.Lost |= property.Instance?.Type is { IsRefLikeType: true } && property.Property.SetMethod is { IsReadOnly: false };
+                    }
 
                     ApplyCall(property);
                     break;
                 default:
+                    _flow.Lost |= Symbols.IsRefLike(target.Type) && target is not IDiscardOperation;
                     Visit(target);
                     break;
             }
@@ -1023,21 +1134,32 @@ internal static class LeaseViewFlow
             }
 
             // After a call, ref and out arguments and a mutable ref struct receiver may hold any of its inputs.
-            ImmutableHashSet<SpanFact> inputs = Inputs(call);
             foreach (IArgumentOperation argument in arguments)
             {
-                if (argument.Parameter?.RefKind is RefKind.Out or RefKind.Ref
-                    && Symbols.IsRefLike(argument.Value.Type)
-                    && PathOf(argument.Value) is { } written)
+                if (argument.Parameter is { RefKind: RefKind.Out or RefKind.Ref } parameter && Symbols.IsRefLike(argument.Value.Type))
                 {
-                    Write(written.Variable, written.Path, written.Root, inputs, add: argument.Parameter.RefKind == RefKind.Ref);
+                    if (PathOf(argument.Value) is { } written)
+                    {
+                        Write(written.Variable, written.Path, written.Root, Inputs(call, parameter.Ordinal), add: parameter.RefKind == RefKind.Ref);
+                    }
+                    else
+                    {
+                        _flow.Lost |= Unwrap(argument.Value) is not IDiscardOperation;
+                    }
                 }
             }
 
             if (instance is not null && method is { IsReadOnly: false, ContainingType.IsReadOnly: false }
-                && Symbols.IsRefLike(instance.Type) && PathOf(instance) is { } receiver)
+                && Symbols.IsRefLike(instance.Type))
             {
-                Write(receiver.Variable, receiver.Path, receiver.Root, inputs, add: true);
+                if (PathOf(instance) is { } receiver)
+                {
+                    Write(receiver.Variable, receiver.Path, receiver.Root, Inputs(call, ParameterFlows.This), add: true);
+                }
+                else
+                {
+                    _flow.Lost |= Unwrap(instance) is not IObjectCreationOperation;
+                }
             }
         }
 
@@ -1243,6 +1365,8 @@ internal static class LeaseViewFlow
         internal Symbols(Compilation compilation)
         {
             Owners = new OwnerSummaries(compilation, IsBumpOwner);
+            RefStructs = new RefStructs(Owners, IsLibrary);
+            Flows = new ParameterFlows(this);
             _pooled = compilation.GetTypeByMetadataName(Namespace + "Pooled`1");
             IAssemblySymbol? runtime = _pooled?.ContainingAssembly;
             if (runtime is null)
@@ -1259,12 +1383,19 @@ internal static class LeaseViewFlow
 
         internal OwnerSummaries Owners { get; }
 
+        internal RefStructs RefStructs { get; }
+
+        internal ParameterFlows Flows { get; }
+
         internal bool IsAvailable => _pooled is not null;
 
         internal bool IsLease(ITypeSymbol? type) =>
             Is(type, _pooled) || Is(type, _preparedPooled) || Is(type, _arenaLease) || Is(type, _local);
 
         internal bool IsBumpOwner(ITypeSymbol? type) => Is(type, _arena) || Is(type, _region);
+
+        private bool IsLibrary(ITypeSymbol type) =>
+            SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, _pooled?.ContainingAssembly);
 
         internal static bool IsRefLike(ITypeSymbol? type) => type is { IsRefLikeType: true };
 

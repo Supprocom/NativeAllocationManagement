@@ -26,7 +26,7 @@ public sealed class NativeSpanLifetimeOwnerCallTests
         "Span<int> s = Shared.Frames.Scratch<int>(4, 1).AsSpan(); Shared.Clear();" + Use,
         C + V + "c.Again(3);" + Use,
         C + V + "void Restart() => c.ResetAll(); Restart();" + Use,
-        C + "Span<int> s = default; using (c) { s = c.GetArena().Scratch<int>(4, 1).AsSpan(); }" + Use);
+        C + "ArenaLease<int> lease = c.GetArena().Scratch<int>(4, 1); scoped Span<int> s = default; using (c) { s = lease.AsSpan(); }" + Use);
 
     public static IEnumerable<object[]> Accepted() => Label(
         "Ctx front = new(); Ctx back = new(); Span<int> s = back.GetArena().Scratch<int>(4, 1).AsSpan(); front.ResetAll();" + Use,
@@ -187,8 +187,11 @@ public sealed class NativeSpanLifetimeOwnerCallTests
                 {{Members}}
                 {{types}}
             }
-            """).ConfigureAwait(false);
-        Assert.DoesNotContain(diagnostics, static diagnostic => diagnostic.Id.StartsWith("CS", StringComparison.Ordinal) && diagnostic.Severity == DiagnosticSeverity.Error);
+            """,
+            treatWarningsAsErrors: true).ConfigureAwait(false);
+        // Treating warnings as errors brings the compiler's diagnostics too: the sample must compile.
+        Assert.DoesNotContain(diagnostics, static diagnostic => diagnostic.Id.StartsWith("AD", StringComparison.Ordinal)
+            || (diagnostic.Id.StartsWith("CS", StringComparison.Ordinal) && diagnostic.DefaultSeverity == DiagnosticSeverity.Error));
         return AnalyzerContractTests.NativeDiagnostics(diagnostics);
     }
 }

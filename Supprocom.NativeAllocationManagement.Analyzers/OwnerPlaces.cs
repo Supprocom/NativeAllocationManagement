@@ -461,7 +461,7 @@ internal sealed class OwnerSummaries
     private static bool IsDispatched(IMethodSymbol method) =>
         method.IsVirtual || method.IsAbstract || method.IsOverride || method.ContainingType is { TypeKind: TypeKind.Interface };
 
-    private IEnumerable<IMethodSymbol> Callees(IMethodSymbol method, CancellationToken cancellation)
+    internal IEnumerable<IMethodSymbol> Callees(IMethodSymbol method, CancellationToken cancellation)
     {
         if (BodyOf(method, cancellation) is not { } body)
         {
@@ -621,7 +621,7 @@ internal sealed class OwnerSummaries
         }
     }
 
-    private Body? BodyOf(IMethodSymbol method, CancellationToken cancellation)
+    internal Body? BodyOf(IMethodSymbol method, CancellationToken cancellation)
     {
         if (_bodies.TryGetValue(method, out Body? known))
         {
@@ -700,7 +700,7 @@ internal sealed class OwnerSummaries
         }
     }
 
-    private sealed class Body
+    internal sealed class Body
     {
         internal Body(IOperation operation, bool isExpression, Dictionary<ISymbol, List<IOperation?>> assigned)
         {

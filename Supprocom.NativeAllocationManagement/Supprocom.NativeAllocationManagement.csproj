@@ -9,7 +9,7 @@
     <PackageId>Supprocom.NativeAllocationManagement</PackageId>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-    <Version>0.3.8</Version>
+    <Version>0.3.9</Version>
     <Authors>Supprocom</Authors>
     <Company>Supprocom</Company>
     <PackageLicenseFile>PACKAGE-LICENSE.txt</PackageLicenseFile>
@@ -17,9 +17,9 @@
     <PackageDescription>Commercial or AGPL-3.0. Explicit C# owners for growable native builders, typed pools, transferable leases, lexical regions, and reusable arenas with bundled ownership analysis.</PackageDescription>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>native-memory;native-builder;memory-pool;native-transfer;cross-thread;native-region;native-arena;roslyn-analyzer;scoped-recycling</PackageTags>
-    <PackageReleaseNotes>Analyzer fix: NAM1051 reports code that uses a view of a lease's memory after the lease, its arena or its region has ended. Up to 0.3.7 it missed many forms of such a view, for example a slice taken directly from the lease, a ref to an element, a cast span, a span in a ref struct, or one returned by a helper. That code built without an error and could read or write memory that had already been returned and handed out again. 0.3.8 follows these forms and more, but not every possible one.
-Rebuild your projects with 0.3.8. A new NAM1051 error points at code that may use returned memory. The library's runtime code is unchanged.
-This version comes with version 4.0 of the Supprocom Commercial License.
+    <PackageReleaseNotes>Analyzer fix: NAM1051 no longer reports some correct code. After a lease has ended, reading the Length or IsEmpty of its span, or the position and token type of a Utf8JsonReader over it, uses no returned memory and builds again. A helper in your own project that takes several spans is now judged by what its body passes on: one that returns only its first span no longer causes an error about the second. Code that uses returned memory is still reported.
+If you come from 0.3.7 or older, rebuild your projects: since 0.3.8, NAM1051 finds many uses of returned memory that earlier versions missed. The library's runtime code is unchanged.
+This version comes with version 4.1 of the Supprocom Commercial License.
 Security support until December 2031</PackageReleaseNotes>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\artifacts\packages\</PackageOutputPath>
   </PropertyGroup>
@@ -67,7 +67,7 @@ Security support until December 2031</PackageReleaseNotes>
       <_SupprocomPackageLicenseText>Commercial or AGPL-3.0
 
 This package is available under your choice of two licenses:
-- the Supprocom Commercial License 4.0, for businesses with a subscription (https://supprocom.mkn8rn.com/)%3B or
+- the Supprocom Commercial License 4.1, for businesses with a subscription (https://supprocom.mkn8rn.com/)%3B or
 - the GNU Affero General Public License, version 3 (AGPL-3.0).
 
 Both texts follow. For each version, the COMMERCIAL-LICENSE file in the project's GitHub repository at the commit this package was built from prevails over this copy.
