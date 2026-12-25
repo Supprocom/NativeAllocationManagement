@@ -212,13 +212,13 @@ public sealed class NativeAllocatorBudgetTests
             return lease.Read(view =>
             {
                 entered.Set();
-                Assert.True(release.Wait(TimeSpan.FromSeconds(30)));
+                Assert.True(release.Wait(TestDeadline.Hang));
                 return view[3];
             });
         });
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             arena.ReleaseLeasesToGarbageCollector();
             NativeOwnerStatistics retired = arena.GetStatistics();
             Assert.Equal(0, retired.BorrowedBytes);
@@ -272,7 +272,7 @@ public sealed class NativeAllocatorBudgetTests
                 try
                 {
                     ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Fill(7));
-                    lease.Access(_ => allowCallback.Wait(TimeSpan.FromSeconds(10)));
+                    lease.Access(_ => allowCallback.Wait(TestDeadline.Hang));
                     return null;
                 }
                 catch (Exception exception)
@@ -280,7 +280,7 @@ public sealed class NativeAllocatorBudgetTests
                     return exception;
                 }
             });
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             pool.ReleaseLeasesToGarbageCollector();
             Assert.Equal(extent, budget.CaptureStatistics().CommittedBytes);
             Assert.Equal(extent, pool.CaptureDiagnosticSnapshot().RetiredBytes);

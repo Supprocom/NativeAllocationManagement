@@ -12,10 +12,12 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 internal static class PooledPerformanceRegression
 {
     internal const double RequiredSpeedup = 1.10d;
-    private static readonly JsonSerializerOptions CompactJson =
-        CreateJsonOptions(writeIndented: false);
-    private static readonly JsonSerializerOptions IndentedJson =
-        CreateJsonOptions(writeIndented: true);
+    private static readonly JsonSerializerOptions IndentedJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
 
     internal static PooledRegressionOptions DefaultOptions => new(
         Iterations: 8_192,
@@ -53,7 +55,7 @@ internal static class PooledPerformanceRegression
                 options);
             Console.WriteLine(JsonSerializer.Serialize(
                 evidence,
-                CompactJson));
+                PooledRegressionJson.Default.PooledRegressionWorkerEvidence));
             return evidence.ExactParity ? 0 : 3;
         }
 
@@ -386,11 +388,11 @@ internal static class PooledPerformanceRegression
         Task exitTask = process.WaitForExitAsync();
         if (await Task.WhenAny(
                 exitTask,
-                Task.Delay(TimeSpan.FromSeconds(60))).ConfigureAwait(false) != exitTask)
+                Task.Delay(WorkerDeadline.Hang)).ConfigureAwait(false) != exitTask)
         {
             process.Kill(entireProcessTree: true);
             throw new TimeoutException(
-                "The benchmark worker exceeded 60 seconds.");
+                $"The benchmark worker exceeded {WorkerDeadline.Hang.TotalMinutes} minutes.");
         }
 
         string output = await outputTask.ConfigureAwait(false);
@@ -407,8 +409,9 @@ internal static class PooledPerformanceRegression
             .LastOrDefault()
             ?? throw new InvalidDataException(
                 "The benchmark worker produced no evidence.");
-        return JsonSerializer.Deserialize<
-            PooledRegressionWorkerEvidence>(json, CompactJson);
+        return JsonSerializer.Deserialize(
+            json,
+            PooledRegressionJson.Default.PooledRegressionWorkerEvidence);
     }
 
     private static void ValidatePair(
@@ -590,14 +593,6 @@ internal static class PooledPerformanceRegression
             value.ToString(CultureInfo.InvariantCulture));
     }
 
-    private static JsonSerializerOptions CreateJsonOptions(
-        bool writeIndented) => new()
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            WriteIndented = writeIndented,
-            Converters = { new JsonStringEnumConverter() }
-        };
-
     private sealed class BoundaryExecution : IDisposable
     {
         private readonly PooledRegressionImplementation _implementation;
@@ -676,15 +671,14 @@ internal static class PooledPerformanceRegression
                 thread.Start();
             }
 
-            if (!_ready.Wait(TimeSpan.FromSeconds(30)))
+            if (!_ready.Wait(WorkerDeadline.Hang))
             {
                 _start.Set();
                 throw new TimeoutException(
-                    "The benchmark warmup exceeded 30 seconds.");
+                    $"The benchmark warmup exceeded {WorkerDeadline.Hang.TotalMinutes} minutes.");
             }
 
             ThrowWorkerFailure();
-            long expected = _workload.ComputeExpectedChecksum();
             foreach (BoundaryWorker worker in _workers)
             {
                 long required = unchecked(
@@ -696,8 +690,6 @@ internal static class PooledPerformanceRegression
                         "A warmup checksum changed.");
                 }
             }
-
-            GC.KeepAlive(expected);
         }
 
         internal (double ElapsedMilliseconds, long Checksum)
@@ -705,10 +697,10 @@ internal static class PooledPerformanceRegression
         {
             Stopwatch clock = Stopwatch.StartNew();
             _start.Set();
-            if (!_done.Wait(TimeSpan.FromSeconds(30)))
+            if (!_done.Wait(WorkerDeadline.Hang))
             {
                 throw new TimeoutException(
-                    "The benchmark measurement exceeded 30 seconds.");
+                    $"The benchmark measurement exceeded {WorkerDeadline.Hang.TotalMinutes} minutes.");
             }
 
             clock.Stop();
@@ -1701,6 +1693,13 @@ internal static class PooledPerformanceRegression
             ^ shortValues[(length - 1) % shortValues.Length];
     }
 }
+
+// Generated serialization keeps reflection start-up work out of every worker process.
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    UseStringEnumConverter = true)]
+[JsonSerializable(typeof(PooledRegressionWorkerEvidence))]
+internal sealed partial class PooledRegressionJson : JsonSerializerContext;
 
 internal enum PooledRegressionImplementation
 {

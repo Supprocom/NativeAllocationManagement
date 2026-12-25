@@ -7,8 +7,6 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 [Collection(ProcessCounterGroup.Name)]
 public sealed class NativeArenaThreadLaneTests
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
-
     [Fact]
     public void ThreadsScratchingOneArenaAtOnceKeepTheirOwnData()
     {
@@ -63,7 +61,7 @@ public sealed class NativeArenaThreadLaneTests
 
         foreach (Thread thread in threads)
         {
-            Assert.True(thread.Join(Timeout));
+            Assert.True(thread.Join(TestDeadline.Hang));
         }
 
         Assert.All(failures, static failure => Assert.Null(failure));
@@ -86,7 +84,7 @@ public sealed class NativeArenaThreadLaneTests
             }
         });
         owner.Start();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         NativeOwnerStatistics statistics = arena.GetStatistics();
         Assert.Equal(expected, statistics.InitializedPayloadBytes);
@@ -113,7 +111,7 @@ public sealed class NativeArenaThreadLaneTests
             after = next.Read(static view => view[7]);
         });
         owner.Start();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         Assert.IsType<InvalidOperationException>(failure);
         Assert.Equal(3, after);
@@ -133,18 +131,18 @@ public sealed class NativeArenaThreadLaneTests
             ConcurrentArenaLease<int> lease = arena.Scratch<int>(3, writer =>
             {
                 entered.Set();
-                Assert.True(release.Wait(Timeout));
+                Assert.True(release.Wait(TestDeadline.Hang));
                 writer.Fill(6);
             });
             result = lease.Read(static view => view[2]);
         });
         owner.Start();
-        Assert.True(entered.Wait(Timeout));
+        Assert.True(entered.Wait(TestDeadline.Hang));
 
         Assert.Equal(1, arena.CurrentInitializationCountForTest);
         Assert.Throws<NativeAllocationInUseException>(arena.ReleaseLeasesToNativeMemory);
         release.Set();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         Assert.Equal(6, result);
         Assert.Equal(0, arena.CurrentInitializationCountForTest);
@@ -166,7 +164,7 @@ public sealed class NativeArenaThreadLaneTests
             ConcurrentArenaLease<int> lease = arena.Scratch<int>(2, static writer => writer.Fill(4));
             onLane = lease.HasLaneCacheForTest;
             scratched.Set();
-            Assert.True(released.Wait(Timeout));
+            Assert.True(released.Wait(TestDeadline.Hang));
             try
             {
                 _ = lease.Read(static view => view[0]);
@@ -180,10 +178,10 @@ public sealed class NativeArenaThreadLaneTests
             renewed = next.Read(static view => view[1]);
         });
         owner.Start();
-        Assert.True(scratched.Wait(Timeout));
+        Assert.True(scratched.Wait(TestDeadline.Hang));
         arena.ReleaseLeasesToNativeMemory();
         released.Set();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         Assert.True(onLane);
         Assert.NotNull(staleRead);
@@ -197,12 +195,12 @@ public sealed class NativeArenaThreadLaneTests
         using NativeConcurrentArena arena = new(budget, 0, NativeMemoryReturn.Free, false);
         Thread first = new(() => _ = arena.Scratch<byte>(16, static writer => writer.Fill(1)));
         first.Start();
-        Assert.True(first.Join(Timeout));
+        Assert.True(first.Join(TestDeadline.Hang));
         int segmentsAfterFirst = arena.GetStatistics().SegmentCount;
 
         Thread second = new(() => _ = arena.Scratch<byte>(16, static writer => writer.Fill(2)));
         second.Start();
-        Assert.True(second.Join(Timeout));
+        Assert.True(second.Join(TestDeadline.Hang));
         Assert.Equal(segmentsAfterFirst, arena.GetStatistics().SegmentCount);
     }
 
@@ -221,7 +219,7 @@ public sealed class NativeArenaThreadLaneTests
             result = lease.Read(view =>
             {
                 entered.Set();
-                Assert.True(release.Wait(Timeout));
+                Assert.True(release.Wait(TestDeadline.Hang));
                 return view[2];
             });
             lease.CopyFrom([5, 6, 7]);
@@ -232,12 +230,12 @@ public sealed class NativeArenaThreadLaneTests
             result += lease.Read(static view => view[0]);
         });
         owner.Start();
-        Assert.True(entered.Wait(Timeout));
+        Assert.True(entered.Wait(TestDeadline.Hang));
 
         Assert.Equal(1, arena.CurrentGenerationActiveOperationsForTest);
         Assert.Throws<NativeAllocationInUseException>(arena.ReleaseLeasesToNativeMemory);
         release.Set();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         Assert.True(onLane);
         Assert.Equal(11, result);
@@ -258,7 +256,7 @@ public sealed class NativeArenaThreadLaneTests
             ConcurrentArenaLease<int> lease = arena.Scratch<int>(2, static writer => writer.Fill(1));
             onLane = lease.HasLaneCacheForTest;
             scratched.Set();
-            Assert.True(released.Wait(Timeout));
+            Assert.True(released.Wait(TestDeadline.Hang));
             try
             {
                 lease.Clear();
@@ -278,10 +276,10 @@ public sealed class NativeArenaThreadLaneTests
             }
         });
         owner.Start();
-        Assert.True(scratched.Wait(Timeout));
+        Assert.True(scratched.Wait(TestDeadline.Hang));
         arena.ReleaseLeasesToNativeMemory();
         released.Set();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
         Assert.True(onLane);
         Assert.Equal(2, rejected);
         Assert.Equal(0, arena.CurrentGenerationActiveOperationsForTest);
@@ -306,7 +304,7 @@ public sealed class NativeArenaThreadLaneTests
             ConcurrentArenaLease<int> lease = arena.Scratch<int>(2, static writer => writer.Fill(1));
             onLane = lease.HasLaneCacheForTest;
             scratched.Set();
-            if (ended.Wait(Timeout))
+            if (ended.Wait(TestDeadline.Hang))
             {
                 try
                 {
@@ -328,7 +326,7 @@ public sealed class NativeArenaThreadLaneTests
             }
         });
         owner.Start();
-        Assert.True(scratched.Wait(Timeout));
+        Assert.True(scratched.Wait(TestDeadline.Hang));
         if (dispose)
         {
             arena.Dispose();
@@ -339,7 +337,7 @@ public sealed class NativeArenaThreadLaneTests
         }
 
         ended.Set();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
         Assert.True(onLane);
         Type expected = dispose ? typeof(NativeAllocationDisposedException) : typeof(NativeAllocationReturnedException);
         Assert.IsType(expected, read);
@@ -364,13 +362,13 @@ public sealed class NativeArenaThreadLaneTests
             result = lease.Read(view =>
             {
                 entered.Set();
-                _ = release.Wait(Timeout);
+                _ = release.Wait(TestDeadline.Hang);
                 return view[2];
             });
             result += lease.Read(static view => view[0]);
         });
         owner.Start();
-        Assert.True(entered.Wait(Timeout));
+        Assert.True(entered.Wait(TestDeadline.Hang));
         if (dispose)
         {
             Assert.Throws<NativeAllocationInUseException>(arena.Dispose);
@@ -382,7 +380,7 @@ public sealed class NativeArenaThreadLaneTests
 
         Assert.Equal(NativeOwnerLifecycle.Active, arena.CurrentLifecycle);
         release.Set();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
         Assert.True(onLane);
         Assert.Equal(8, result);
         Assert.Equal(0, arena.CurrentGenerationActiveOperationsForTest);

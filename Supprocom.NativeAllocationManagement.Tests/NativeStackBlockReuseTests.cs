@@ -8,8 +8,6 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 [Collection(ProcessCounterGroup.Name)]
 public sealed class NativeStackBlockReuseTests
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
-
     [Fact]
     public void ATransferDisposedFromItsExitedRentersBlockGoesBackThroughThatCache()
     {
@@ -74,7 +72,7 @@ public sealed class NativeStackBlockReuseTests
         NativeConcurrentArena arena = null!;
         Thread maker = new(() => arena = new NativeConcurrentArena(preAllocateBytes: 1 << 16));
         maker.Start();
-        Assert.True(maker.Join(Timeout));
+        Assert.True(maker.Join(TestDeadline.Hang));
         using (arena)
         {
             NativeOwnerKernel kernel = arena.KernelForInitialization;
@@ -91,7 +89,7 @@ public sealed class NativeStackBlockReuseTests
                 block = exited?.OwnerBlock ?? 0;
             });
             worker.Start();
-            Assert.True(worker.Join(Timeout));
+            Assert.True(worker.Join(TestDeadline.Hang));
             Assert.NotNull(exited);
             Assert.NotEqual((nuint)0, block);
 
@@ -135,7 +133,7 @@ public sealed class NativeStackBlockReuseTests
             held = pool.RentTransferable(4, 7);
         });
         renter.Start();
-        Assert.True(renter.Join(Timeout));
+        Assert.True(renter.Join(TestDeadline.Hang));
         Assert.NotNull(cache);
         Assert.NotEqual((nuint)0, block);
         return (cache!, block, held);

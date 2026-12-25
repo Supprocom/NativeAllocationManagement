@@ -1,7 +1,7 @@
 {
   "completeReleaseInventory": false,
   "oracleSource": "conformance/native-admission-diagnostic-oracle.cs",
-  "packageProof": "PackageSmokeTests.PackageAdmissionDiagnosticOracleMatchesEveryField",
+  "packageProof": "PackageSmokeTestsOracles.PackageAdmissionDiagnosticOracleMatchesEveryField",
   "oracleScope": "Packaged programs use analyzer-authorized destructive ownership only. Stale-alias and post-activation reservation-observer snapshots and nonzero entered-borrow states are independently exercised by local runtime proofs, not achieved by copying linear ownership in a package consumer.",
   "availability": "All listed fields are implemented and always available. Tracing does not disable accounting. Zero means a real gauge, count or invariant, not an unsupported measurement.",
   "unreviewedScope": "Other owner, prepared, retention, layout and trace schemas and the complete API/lifecycle/performance/platform/release inventory remain mandatory.",

@@ -135,7 +135,7 @@ public sealed class NativePoolFilledRentTests
             using Pooled<int> invalid = pool.Rent(2, 42);
         }));
         worker.Start();
-        Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(worker.Join(TestDeadline.Hang));
         Assert.IsType<NativeAllocationStateException>(failure);
         Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
         pool.Dispose();

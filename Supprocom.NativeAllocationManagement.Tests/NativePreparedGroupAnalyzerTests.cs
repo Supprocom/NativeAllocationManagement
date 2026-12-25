@@ -2,6 +2,7 @@ using Microsoft.CodeAnalysis;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[ParallelTests]
 public sealed class NativePreparedGroupAnalyzerTests
 {
     [Fact]

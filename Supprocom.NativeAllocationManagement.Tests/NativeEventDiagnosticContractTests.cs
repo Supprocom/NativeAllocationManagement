@@ -32,7 +32,7 @@ public sealed class NativeEventDiagnosticContractTests
             Assert.NotNull(proof);
             Assert.True(proof.IsDefined(typeof(FactAttribute)) || proof.IsDefined(typeof(TheoryAttribute)));
         }
-        MethodInfo? packageProof = typeof(PackageSmokeTests).GetMethod(registry.GetProperty("packageProof").GetString()!.Split('.', 2)[1]);
+        MethodInfo? packageProof = typeof(PackageSmokeTestsOracles).GetMethod(registry.GetProperty("packageProof").GetString()!.Split('.', 2)[1]);
         Assert.NotNull(packageProof);
         Assert.True(packageProof.IsDefined(typeof(FactAttribute)));
     }

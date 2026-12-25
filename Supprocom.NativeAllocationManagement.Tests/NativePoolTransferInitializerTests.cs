@@ -6,8 +6,6 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 // initializer runs completes the rent through the generation.
 public sealed class NativePoolTransferInitializerTests
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
-
     // The hooks that count records fold the cache, which would empty the
     // stash; these tests read the thread's cache lists without folding.
     [Fact]
@@ -81,7 +79,7 @@ public sealed class NativePoolTransferInitializerTests
                 using NativeTransfer<int> transfer = pool.RentTransferable(4, writer =>
                 {
                     entered.Set();
-                    if (!release.Wait(Timeout))
+                    if (!release.Wait(TestDeadline.Hang))
                     {
                         throw new TimeoutException("The fold did not finish.");
                     }
@@ -96,13 +94,13 @@ public sealed class NativePoolTransferInitializerTests
             }
         });
         owner.Start();
-        Assert.True(entered.Wait(Timeout));
+        Assert.True(entered.Wait(TestDeadline.Hang));
 
         // Statistics fold every thread cache, this one's initializing record included.
         Assert.Equal(1, pool.CurrentInitializationCountForTest);
         _ = pool.GetStatistics();
         release.Set();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         Assert.Null(failure);
         Assert.Equal(6, seen);

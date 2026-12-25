@@ -103,7 +103,7 @@ public sealed class NativeBudgetedReuseTests
                 kept.Set();
             }
 
-            if (failure is not null || !taken.Wait(TimeSpan.FromSeconds(30)))
+            if (failure is not null || !taken.Wait(TestDeadline.Hang))
             {
                 return;
             }
@@ -125,7 +125,7 @@ public sealed class NativeBudgetedReuseTests
             IsBackground = true
         };
         thread.Start();
-        Assert.True(kept.Wait(TimeSpan.FromSeconds(30)));
+        Assert.True(kept.Wait(TestDeadline.Hang));
         Assert.Null(failure);
 
         // Fits only once the other thread's kept slab is back in the budget.
@@ -136,7 +136,7 @@ public sealed class NativeBudgetedReuseTests
         }
 
         taken.Set();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(thread.Join(TestDeadline.Hang));
         Assert.Null(failure);
         GC.KeepAlive(keeper);
     }
@@ -284,7 +284,7 @@ public sealed class NativeBudgetedReuseTests
             IsBackground = true
         };
         worker.Start();
-        Assert.True(worker.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(worker.Join(TestDeadline.Hang));
         if (failure is not null)
         {
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();

@@ -174,7 +174,7 @@ public sealed class NativeSpecializedPreparedRepresentationTests
                 catch (InvalidOperationException exception) { failure = exception; }
             });
             coordinator.Start();
-            Assert.True(coordinator.Join(TimeSpan.FromSeconds(5)));
+            Assert.True(coordinator.Join(TestDeadline.Hang));
             Assert.Null(failure);
             Assert.Equal(NativeOwnerLifecycle.Disposed, pool.CaptureDiagnosticSnapshot().Lifecycle);
             Assert.Equal(0, pool.CaptureDiagnosticSnapshot().OutstandingNativeBytes);

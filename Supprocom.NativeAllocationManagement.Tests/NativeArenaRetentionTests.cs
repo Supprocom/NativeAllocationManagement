@@ -281,7 +281,7 @@ public sealed class NativeArenaRetentionTests
             maintenanceFailure = Record.Exception(() => arena.MaintainRetention());
         });
         other.Start();
-        Assert.True(other.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(other.Join(TestDeadline.Hang));
         Assert.IsType<NativeAllocationStateException>(snapshotFailure);
         Assert.IsType<NativeAllocationStateException>(maintenanceFailure);
         Assert.Equal(0, arena.CaptureRetentionSnapshot().MaintenanceCount);

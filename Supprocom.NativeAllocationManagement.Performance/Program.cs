@@ -514,10 +514,10 @@ internal static class Program
         Task<string> outputTask = process.StandardOutput.ReadToEndAsync();
         Task<string> errorTask = process.StandardError.ReadToEndAsync();
         Task exitTask = process.WaitForExitAsync();
-        if (await Task.WhenAny(exitTask, Task.Delay(TimeSpan.FromSeconds(90))).ConfigureAwait(false) != exitTask)
+        if (await Task.WhenAny(exitTask, Task.Delay(WorkerDeadline.Hang)).ConfigureAwait(false) != exitTask)
         {
             process.Kill(entireProcessTree: true);
-            throw new TimeoutException($"Isolated workload '{workloadName}' exceeded the 90 second limit.");
+            throw new TimeoutException($"Isolated workload '{workloadName}' exceeded the {WorkerDeadline.Hang.TotalMinutes} minute limit.");
         }
 
         string output = await outputTask.ConfigureAwait(false);

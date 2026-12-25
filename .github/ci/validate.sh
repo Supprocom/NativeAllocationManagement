@@ -11,10 +11,8 @@ mkdir -p "$ev"/{logs,trx,tmp,build,cli-home,restore-cache}
 export DOTNET_CLI_HOME=$ev/cli-home DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
 export DOTNET_GENERATE_ASPNET_CERTIFICATE=false DOTNET_CLI_USE_MSBUILD_SERVER=0 MSBUILDDISABLENODEREUSE=1
 export UseSharedCompilation=false ContinuousIntegrationBuild=true UseArtifactsOutput=true ArtifactsPath=$ev/build
-export NUGET_PACKAGES=$ev/restore-cache NAM_RUN_VOXEL_DEMO=1 NAM_RETAIN_PACKAGE_EVIDENCE=1 NAM_EVIDENCE_ROOT=$ev
+export NUGET_PACKAGES=$ev/restore-cache NAM_RUN_VOXEL_DEMO=1 NAM_RETAIN_PACKAGE_EVIDENCE=1
 export TMPDIR=$ev/tmp TMP=$ev/tmp TEMP=$ev/tmp
-# Tests start this bash: on Windows a bare "bash" resolves to System32's WSL launcher before PATH.
-export NAM_BASH=$BASH; if command -v cygpath >/dev/null; then NAM_BASH=$(cygpath -w "$BASH"); fi
 
 # A runner or caller must not steer JIT or tiering: the gates set their own.
 # Case-insensitive: Windows reads environment names that way.
@@ -34,20 +32,6 @@ run() {
 }
 fail() { cat "$ev/logs/$1.stdout.log" "$ev/logs/$1.stderr.log"; echo "Required command $1 did not pass." >&2; exit 1; }
 must() { run "$@"; [ "$code" -eq 0 ] || fail "$1"; }
-# trx_clean TRX [TEST...]: every result passed (none failed, skipped or unexecuted), the counters agree,
-# and each named test method ran exactly once.
-trx_clean() {
-  local trx=$1 results count name; shift
-  results=$(grep -o '<UnitTestResult [^>]*' "$trx" || true)
-  count=$(grep -c . <<<"$results" || true)
-  if [ "$count" -eq 0 ] || [ "$(grep -c 'outcome="Passed"' <<<"$results")" -ne "$count" ] ||
-    ! grep -q "<Counters total=\"$count\" executed=\"$count\" passed=\"$count\" failed=\"0\" error=\"0\" timeout=\"0\" aborted=\"0\" inconclusive=\"0\" passedButRunAborted=\"0\" notRunnable=\"0\" notExecuted=\"0\" " "$trx"; then
-    echo "TRX outcomes failed reconciliation: $trx" >&2; exit 1
-  fi
-  for name; do
-    [ "$(grep -c "testName=\"[^\"]*\.$name\"" <<<"$results")" -eq 1 ] || { echo "Required test $name did not run exactly once: $trx" >&2; exit 1; }
-  done
-}
 
 [ "$(git rev-parse HEAD)" = "$commit" ] || { echo "Checkout does not equal the requested commit." >&2; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "Validation requires a clean source checkout." >&2; exit 1; }
@@ -77,25 +61,10 @@ fi
 cp /proc/cpuinfo "$ev/processor-identity.txt" # Git Bash provides it on Windows too
 
 solution=Supprocom.NativeAllocationManagement.slnx
-tests=Supprocom.NativeAllocationManagement.Tests/Supprocom.NativeAllocationManagement.Tests.csproj
 must restore 900 dotnet restore $solution --force --no-cache --nologo -v minimal
 must solution-build 900 dotnet build $solution -c Release --no-restore --nologo -v minimal --disable-build-servers
 must unchanged-format 900 dotnet format whitespace $solution --no-restore --verify-no-changes --verbosity diagnostic
 
-# Alone on the host, before the other test gates: code generation of the unchanged workers under JIT
-# instrumentation (diagnosis only, not timing acceptance), then published 0.3.6 against the candidate.
-NAM_RUN_JIT_CAPTURE=1 NAM_RUN_PUBLISHED_REGION=1 must host-alone 1800 dotnet test $tests -c Release --no-build --no-restore --nologo -v normal \
-  --filter 'FullyQualifiedName~InstrumentedWorkersReconcileOutputAndExit|FullyQualifiedName~PublishedRegionComparisonTests' \
-  --logger 'trx;LogFileName=host-alone.trx' --results-directory "$ev/trx" --disable-build-servers
-trx_clean "$ev/trx/host-alone.trx" InstrumentedWorkersReconcileOutputAndExit CandidateRegionIsNotMateriallySlowerThanThePublishedRuntime
-cat "$ev"/allocator-jit-*/*.jit.log "$ev/logs/host-alone.stdout.log"
-must package-consumers 2400 dotnet test $tests -c Release --no-build --no-restore --nologo -v normal \
-  --filter FullyQualifiedName~PackageSmokeTests --logger 'trx;LogFileName=package.trx' --results-directory "$ev/trx" --disable-build-servers
-trx_clean "$ev/trx/package.trx"
-must non-package-tests 1800 dotnet test $tests -c Release --no-build --no-restore --nologo -v normal \
-  --filter 'FullyQualifiedName!~PackageSmokeTests&FullyQualifiedName!~PublishedRegionComparisonTests&FullyQualifiedName!~InstrumentedWorkersReconcileOutputAndExit' \
-  --logger 'trx;LogFileName=non-package.trx' --results-directory "$ev/trx" --disable-build-servers
-trx_clean "$ev/trx/non-package.trx" NativeRegionBeatsOptimizedTypedArrayPools NativeArenaBeatsOptimizedTypedArrayPools \
-  WrapperTimeoutValidationRejectsUnsafeBounds WrapperTimeoutValidationReportsPlainErrorsForInvalidPlans RetentionKeepsOnlyDeadRuntimeEndpoints
+./.github/ci/test.sh "$ev"
 [ -z "$(git status --porcelain)" ] || { echo "A producer mutated the exact source checkout." >&2; exit 1; }
 passed=true

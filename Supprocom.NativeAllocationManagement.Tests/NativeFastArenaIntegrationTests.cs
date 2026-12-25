@@ -302,7 +302,7 @@ public sealed class NativeFastArenaIntegrationTests
             }
         });
         worker.Start();
-        Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(worker.Join(TestDeadline.Hang));
         Assert.IsType<NativeAllocationStateException>(failure);
         Assert.False(invoked);
         Assert.Equal(0, arena.CapturePreparedSnapshot().SuccessfulScratchCount);

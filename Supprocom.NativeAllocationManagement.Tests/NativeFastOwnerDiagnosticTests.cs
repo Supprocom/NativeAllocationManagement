@@ -188,7 +188,7 @@ public sealed class NativeFastOwnerDiagnosticTests
             arenaFailure = Record.Exception(() => { _ = arena.CaptureDiagnosticSnapshot(); });
         });
         thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(thread.Join(TestDeadline.Hang));
         Assert.IsType<NativeAllocationStateException>(poolFailure);
         Assert.IsType<NativeAllocationStateException>(arenaFailure);
     }

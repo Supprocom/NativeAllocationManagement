@@ -182,7 +182,7 @@ public sealed class NativeFinalizationGuardTests
             }
         });
         worker.Start();
-        Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(worker.Join(TestDeadline.Hang));
         if (failure is not null)
         {
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();

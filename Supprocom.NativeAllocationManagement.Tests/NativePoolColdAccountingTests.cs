@@ -159,7 +159,7 @@ public sealed class NativePoolColdAccountingTests
         Exception? failure = null;
         Thread thread = new(() => failure = Record.Exception(action));
         thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(thread.Join(TestDeadline.Hang));
         Assert.Null(failure);
     }
 }

@@ -15,7 +15,7 @@ public sealed class ConcurrencyTests
             if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
             {
                 entered.Set();
-                release.Wait(TimeSpan.FromSeconds(10));
+                release.Wait(TestDeadline.Hang);
             }
         });
 
@@ -28,7 +28,7 @@ public sealed class ConcurrencyTests
                 lease.Dispose();
             });
 
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             NativeAllocationInUseException exception = Assert.Throws<NativeAllocationInUseException>(pool.ReturnMemoryToNativeMemory);
             Assert.Contains("No lease was invalidated", exception.Message, StringComparison.OrdinalIgnoreCase);
             Assert.Equal(NativeOwnerLifecycle.Active, exception.CurrentLifecycle);
@@ -65,7 +65,7 @@ public sealed class ConcurrencyTests
             if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
             {
                 entered.Set();
-                release.Wait(TimeSpan.FromSeconds(10));
+                release.Wait(TestDeadline.Hang);
             }
         });
 
@@ -78,7 +78,7 @@ public sealed class ConcurrencyTests
                 lease.Dispose();
             });
 
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             NativeMemoryTestMetrics beforeReturn = NativeMemoryTestHooks.Snapshot();
             pool.ReturnMemoryToGarbageCollector();
             NativeMemoryTestMetrics detached = NativeMemoryTestHooks.Snapshot();
@@ -180,7 +180,7 @@ public sealed class ConcurrencyTests
                 }
             });
 
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             Assert.Null(await worker.ConfigureAwait(true));
             Assert.NotNull(returnException);
             ConcurrentPooled<int> reused = pool.Rent(2, static writer => writer.Fill(default!));

@@ -51,6 +51,8 @@ generally faster than the equivalent managed implementation.
   verifying its official SHA-512.
 - `validate.sh RID EVIDENCE_ROOT COMMIT` validates one exact commit on one native RID from the checkout root.
   Evidence stays outside the checkout.
+- `test.sh EVIDENCE_ROOT` runs the tests of a checkout built in Release, at nice 19 and within 30 minutes in all;
+  `validate.sh` calls it. The times of each run are in `EVIDENCE_ROOT/logs/test-times.tsv`.
 - `retain.sh RID EVIDENCE_ROOT UPLOAD_ROOT COMMIT` bundles the evidence and the exact source into one tar.gz.
 - `published-region/` is the standalone worker that compares the published 0.3.6 runtime with the candidate.
   The bounds (median at most 1.10 with tiering off, geometric mean at most 1.25 with default tiering) are checked in

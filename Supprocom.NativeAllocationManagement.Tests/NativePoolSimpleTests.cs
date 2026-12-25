@@ -317,7 +317,7 @@ public sealed class NativePoolSimpleTests
             }
         });
         thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(5)));
+        Assert.True(thread.Join(TestDeadline.Hang));
         Assert.IsType<NativeAllocationStateException>(failure);
     }
 
@@ -461,7 +461,7 @@ public sealed class NativePoolSimpleTests
             }
         });
         coordinator.Start();
-        Assert.True(coordinator.Join(TimeSpan.FromSeconds(5)));
+        Assert.True(coordinator.Join(TestDeadline.Hang));
         Assert.Null(failure);
 
         NativeMemoryTestMetrics released =
@@ -568,7 +568,7 @@ public sealed class NativePoolSimpleTests
             }
         });
         thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(5)));
+        Assert.True(thread.Join(TestDeadline.Hang));
 
         Assert.Equal(4, failures.Count);
         Assert.All(
@@ -610,7 +610,7 @@ public sealed class NativePoolSimpleTests
 
         foreach (Thread coordinator in coordinators)
         {
-            Assert.True(coordinator.Join(TimeSpan.FromSeconds(5)));
+            Assert.True(coordinator.Join(TestDeadline.Hang));
         }
 
         SingleExpected(failures);
@@ -663,7 +663,7 @@ public sealed class NativePoolSimpleTests
 
         foreach (Thread thread in threads)
         {
-            Assert.True(thread.Join(TimeSpan.FromSeconds(15)));
+            Assert.True(thread.Join(TestDeadline.Hang));
         }
 
         Assert.Empty(failures);

@@ -4,9 +4,6 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal sealed class PersistentMapWorkers : IDisposable
 {
-    private static readonly TimeSpan WorkerTimeout =
-        TimeSpan.FromSeconds(10);
-
     private readonly int _mapCount;
     private readonly int _workerCount;
     private readonly Thread[] _threads;
@@ -37,8 +34,8 @@ internal sealed class PersistentMapWorkers : IDisposable
         int mapCount,
         Action<int>? onWorkerStop = null,
         Action? onWorkersStopped = null)
-        : this(workerCount, mapCount, WorkerTimeout, WorkerTimeout,
-            WorkerTimeout, onWorkerStop, null, null, onWorkersStopped)
+        : this(workerCount, mapCount, WorkerDeadline.Hang, WorkerDeadline.Hang,
+            WorkerDeadline.Hang, onWorkerStop, null, null, onWorkersStopped)
     {
     }
 

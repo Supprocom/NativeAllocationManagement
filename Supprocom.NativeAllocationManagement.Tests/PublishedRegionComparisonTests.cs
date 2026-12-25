@@ -37,7 +37,7 @@ public sealed class PublishedRegionComparisonTests
         foreach (string[] command in (string[][])[["restore", "--force", "--no-cache"], ["build", "--no-restore", "-c", "Release", "--disable-build-servers"]])
         {
             await RunAsync("dotnet", [command[0], Path.Combine(inputs, "PublishedRegionWorker.csproj"), $"-p:ArtifactsPath={build}", "--nologo", "-v", "minimal", .. command[1..]],
-                inputs, null, 300_000, command[0]).ConfigureAwait(true);
+                inputs, null, (int)TestDeadline.Hang.TotalMilliseconds, command[0]).ConfigureAwait(true);
         }
 
         string candidate = typeof(NativeRegion).Assembly.Location;
@@ -53,10 +53,10 @@ public sealed class PublishedRegionComparisonTests
             }
 
             (_, string identityOutput) = await RunAsync("dotnet", [Path.Combine(directory, "PublishedRegionWorker.dll"), "--identity"],
-                inputs, null, 10_000, "identity-" + variant).ConfigureAwait(true);
+                inputs, null, (int)TestDeadline.Hang.TotalMilliseconds, "identity-" + variant).ConfigureAwait(true);
             using JsonDocument identity = JsonDocument.Parse(identityOutput);
             JsonElement actual = identity.RootElement;
-            Assert.Equal(".NET 10.0.14", actual.GetProperty("Framework").GetString());
+            Assert.Equal(RuntimeInformation.FrameworkDescription, actual.GetProperty("Framework").GetString());
             Assert.Equal(RuntimeInformation.RuntimeIdentifier, actual.GetProperty("Rid").GetString());
             // Full paths: on Windows the evidence root may arrive with forward slashes, the runtime reports backslashes.
             Assert.Equal(Path.GetFullPath(Path.Combine(directory, Dll)), Path.GetFullPath(actual.GetProperty("RuntimePath").GetString()!));
@@ -144,7 +144,7 @@ public sealed class PublishedRegionComparisonTests
         }
 
         DateTimeOffset started = DateTimeOffset.UtcNow;
-        (int exit, string output) = await RunAsync("dotnet", [Path.Combine(root, variant, "PublishedRegionWorker.dll")], root, environment, 10_000, name, allowedExit: 3).ConfigureAwait(true);
+        (int exit, string output) = await RunAsync("dotnet", [Path.Combine(root, variant, "PublishedRegionWorker.dll")], root, environment, (int)TestDeadline.Hang.TotalMilliseconds, name, allowedExit: 3).ConfigureAwait(true);
         DateTimeOffset ended = DateTimeOffset.UtcNow;
         _output.WriteLine(name + ": " + output.Trim());
         using (JsonDocument cpu = JsonDocument.Parse(await File.ReadAllTextAsync(cpuPath).ConfigureAwait(true)))

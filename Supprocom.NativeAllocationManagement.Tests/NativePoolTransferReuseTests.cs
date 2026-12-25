@@ -7,8 +7,6 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 // that thread's next transferable rent of the same element type.
 public sealed class NativePoolTransferReuseTests
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
-
     // Length and Capacity read a transferable lease's shape in its thread's
     // cache without entering the pool; once the pool is disposed, the
     // invalidated transfer is refused as before.
@@ -111,12 +109,12 @@ public sealed class NativePoolTransferReuseTests
             result = transfer.Process<int, int, BlockingProcessor>(1);
         });
         owner.Start();
-        Assert.True(BlockingProcessor.Entered.Wait(Timeout));
+        Assert.True(BlockingProcessor.Entered.Wait(TestDeadline.Hang));
 
         Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
         BlockingProcessor.Release.Set();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         Assert.Equal(6, result);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
@@ -161,7 +159,7 @@ public sealed class NativePoolTransferReuseTests
         }
 
         queue.CompleteAdding();
-        Assert.True(consumer.Join(Timeout));
+        Assert.True(consumer.Join(TestDeadline.Hang));
         Assert.Null(failure);
         Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
         Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
@@ -180,7 +178,7 @@ public sealed class NativePoolTransferReuseTests
         public static int Invoke(Span<int> span, in int add)
         {
             Entered.Set();
-            Assert.True(Release.Wait(Timeout));
+            Assert.True(Release.Wait(TestDeadline.Hang));
             return span[^1] + add;
         }
     }

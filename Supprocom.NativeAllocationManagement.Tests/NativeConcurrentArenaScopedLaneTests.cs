@@ -18,8 +18,6 @@ public sealed class ConcurrentArenaScopedLaneGroup
 public sealed class NativeConcurrentArenaScopedLaneTests
 {
     private const int SegmentBytes = 64 * 1024;
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
-
     [Fact]
     public void AWorkersScopedRangeDoesNotOverlapTheOwnersLane()
     {
@@ -36,7 +34,7 @@ public sealed class NativeConcurrentArenaScopedLaneTests
         NativeMemoryTestHooks.SetBeforeScopedCursorWrite(() =>
         {
             workerPlacing.Set();
-            Assert.True(ownerDone.Wait(Timeout));
+            Assert.True(ownerDone.Wait(TestDeadline.Hang));
         });
         try
         {
@@ -46,7 +44,7 @@ public sealed class NativeConcurrentArenaScopedLaneTests
                 workerWrong = scoped.Read(static view => CountOther(view.AsSpan(), 7));
             }));
             worker.Start();
-            Assert.True(workerPlacing.Wait(Timeout));
+            Assert.True(workerPlacing.Wait(TestDeadline.Hang));
 
             // The owner fills all but 512 bytes of its lane, without the owner
             // lock: past the 4,096 bytes the worker's range needs at the top.
@@ -55,7 +53,7 @@ public sealed class NativeConcurrentArenaScopedLaneTests
             {
                 ConcurrentArenaLease<byte> rest = arena.Scratch<byte>(capacity - 512, static writer => writer.Fill(9));
                 ownerDone.Set();
-                Assert.True(worker.Join(Timeout));
+                Assert.True(worker.Join(TestDeadline.Hang));
                 ownerWrong = rest.Read(static view => CountOther(view.AsSpan(), (byte)9));
             }
             finally
@@ -90,7 +88,7 @@ public sealed class NativeConcurrentArenaScopedLaneTests
         NativeMemoryTestHooks.SetBeforeScopedCursorWrite(() =>
         {
             workerPlacing.Set();
-            Assert.True(ownerDone.Wait(Timeout));
+            Assert.True(ownerDone.Wait(TestDeadline.Hang));
         });
         try
         {
@@ -123,14 +121,14 @@ public sealed class NativeConcurrentArenaScopedLaneTests
                     + four.Read(static view => CountOther(view.AsSpan(), 7));
             }));
             worker.Start();
-            Assert.True(workerPlacing.Wait(Timeout));
+            Assert.True(workerPlacing.Wait(TestDeadline.Hang));
 
             int ownerWrong;
             try
             {
                 ConcurrentArenaLease<byte> rest = arena.Scratch<byte>(capacity - 512, static writer => writer.Fill(9));
                 ownerDone.Set();
-                Assert.True(worker.Join(Timeout));
+                Assert.True(worker.Join(TestDeadline.Hang));
                 ownerWrong = rest.Read(static view => CountOther(view.AsSpan(), (byte)9));
             }
             finally

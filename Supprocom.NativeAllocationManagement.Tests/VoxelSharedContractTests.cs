@@ -2426,8 +2426,6 @@ public sealed class VoxelSharedContractTests
     [VoxelDemonstrationFact]
     public void PressureCapacityCoversThePredeclaredCanonicalChunkRange()
     {
-        VoxelCell[] cells = new VoxelCell[VoxelMath.CellsPerChunk];
-        SectionSummary[] sections = new SectionSummary[VoxelMath.SectionsPerChunk];
         PressureChunkShape[] shapes = new PressureChunkShape[
             PressureWorkContract.CanonicalPressureCorpusLength];
         int maximumFaces = 0;
@@ -2435,14 +2433,24 @@ public sealed class VoxelSharedContractTests
         int maximumMaskWords = 0;
         int maximumUpload = 0;
         long maximumRetained = 0;
-        for (int chunk = 0; chunk < shapes.Length; chunk++)
+        Parallel.For(
+            0,
+            shapes.Length,
+            static () => (
+                Cells: new VoxelCell[VoxelMath.CellsPerChunk],
+                Sections: new SectionSummary[VoxelMath.SectionsPerChunk]),
+            (chunk, _, buffers) =>
+            {
+                PressureWorkContract.GenerateCells(
+                    PressureWorkContract.CanonicalPressureSeed,
+                    chunk,
+                    buffers.Cells);
+                shapes[chunk] = PressureWorkContract.DeriveChunkShape(buffers.Cells, buffers.Sections);
+                return buffers;
+            },
+            static _ => { });
+        foreach (PressureChunkShape shape in shapes)
         {
-            PressureWorkContract.GenerateCells(
-                PressureWorkContract.CanonicalPressureSeed,
-                chunk,
-                cells);
-            PressureChunkShape shape = PressureWorkContract.DeriveChunkShape(cells, sections);
-            shapes[chunk] = shape;
             PressureWorkContract.EnsurePressureCapacity(shape);
             maximumRecords = Math.Max(maximumRecords, shape.RecordCount);
             maximumFaces = Math.Max(maximumFaces, shape.FaceCount);
@@ -2879,6 +2887,12 @@ public sealed class VoxelSharedContractTests
             cycleDemand,
             capBytes / 2,
             capBytes / 2 + capBytes / 200);
+        // The plan repeats its first cycle: generating a later chunk gives the same shape.
+        VoxelCell[] cells = new VoxelCell[VoxelMath.CellsPerChunk];
+        SectionSummary[] sections = new SectionSummary[VoxelMath.SectionsPerChunk];
+        foreach (PressureChunkPlanEntry entry in largest[^cycleLength..])
+            Assert.Equal(entry.Shape, PressureWorkContract.GenerateChunk(
+                PressureWorkContract.CanonicalPressureSeed, entry.ChunkId, cells, sections));
         foreach (int percent in new[]
             {
                 50,
@@ -2890,8 +2904,10 @@ public sealed class VoxelSharedContractTests
             })
         {
             int cycleCount = percent / 50;
-            PressureChunkPlanEntry[] plan =
-                PressureWorkContract.CreateCanonicalChunkPlan(
+            // The 10000 percent plan is the one already made above.
+            PressureChunkPlanEntry[] plan = percent == 10000
+                ? largest
+                : PressureWorkContract.CreateCanonicalChunkPlan(
                     PressureWorkContract.CanonicalPressureSeed,
                     checked(capBytes * percent / 100),
                     minimumChunks: 0);
@@ -3785,7 +3801,7 @@ public sealed class VoxelSharedContractTests
         // This bounds the wrapper with stub commands, not a measured demo or
         // compiler operation: its watchdog test needs the 61-second minimum
         // inactivity timeout plus shared-host cold startup.
-        if (!process.WaitForExit(120_000))
+        if (!process.WaitForExit(TestDeadline.Hang))
         {
             process.Kill(entireProcessTree: true);
             throw new TimeoutException(

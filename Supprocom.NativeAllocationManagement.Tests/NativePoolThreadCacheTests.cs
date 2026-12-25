@@ -4,8 +4,6 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 // threads against the operations that revoke those caches.
 public sealed class NativePoolThreadCacheTests
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
-
     [Fact]
     public void ThreadsSharingAPoolKeepTheirOwnDataWhileStatisticsAndTrimsRevokeTheirCaches()
     {
@@ -58,7 +56,7 @@ public sealed class NativePoolThreadCacheTests
 
         foreach (Thread thread in threads)
         {
-            Assert.True(thread.Join(Timeout));
+            Assert.True(thread.Join(TestDeadline.Hang));
         }
 
         Assert.All(failures, static failure => Assert.Null(failure));
@@ -82,18 +80,18 @@ public sealed class NativePoolThreadCacheTests
             result = lease.Read(view =>
             {
                 entered.Set();
-                Assert.True(release.Wait(Timeout));
+                Assert.True(release.Wait(TestDeadline.Hang));
                 return view[3];
             });
         });
         owner.Start();
-        Assert.True(entered.Wait(Timeout));
+        Assert.True(entered.Wait(TestDeadline.Hang));
 
         Assert.Equal(16, pool.GetStatistics().InitializedPayloadBytes);
         Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
         release.Set();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         Assert.Equal(5, result);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
@@ -113,18 +111,18 @@ public sealed class NativePoolThreadCacheTests
             using ConcurrentPooled<int> lease = pool.Rent(2, writer =>
             {
                 entered.Set();
-                Assert.True(release.Wait(Timeout));
+                Assert.True(release.Wait(TestDeadline.Hang));
                 writer.Fill(9);
             });
             result = lease.Read(static view => view[1]);
         });
         owner.Start();
-        Assert.True(entered.Wait(Timeout));
+        Assert.True(entered.Wait(TestDeadline.Hang));
 
         Assert.Equal(1, pool.CurrentInitializationCountForTest);
         Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
         release.Set();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         Assert.Equal(9, result);
         Assert.Equal(0, pool.CurrentInitializationCountForTest);
@@ -143,7 +141,7 @@ public sealed class NativePoolThreadCacheTests
         {
             ConcurrentPooled<int> lease = pool.Rent(3, static writer => writer.Fill(4));
             rented.Set();
-            Assert.True(released.Wait(Timeout));
+            Assert.True(released.Wait(TestDeadline.Hang));
             try
             {
                 _ = lease.Read(static view => view[0]);
@@ -158,10 +156,10 @@ public sealed class NativePoolThreadCacheTests
             renewed = next.Read(static view => view[2]);
         });
         owner.Start();
-        Assert.True(rented.Wait(Timeout));
+        Assert.True(rented.Wait(TestDeadline.Hang));
         pool.ReleaseLeasesToNativeMemory();
         released.Set();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         Assert.IsAssignableFrom<NativeAllocationException>(staleRead);
         Assert.Equal(8, renewed);
@@ -186,7 +184,7 @@ public sealed class NativePoolThreadCacheTests
             _ = pool.Rent(8, static writer => writer.Fill(3));
         });
         owner.Start();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         Assert.Equal(32, pool.GetStatistics().InitializedPayloadBytes);
         Assert.Equal(1, pool.CurrentAllocationRecordCountForTest);
@@ -262,7 +260,7 @@ public sealed class NativePoolThreadCacheTests
             using ConcurrentPooled<int> lease = pool.Rent(16, static writer => writer.Fill(1));
         });
         owner.Start();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         using ConcurrentPooled<int> reused = pool.Rent(16, static writer => writer.Fill(2));
         Assert.Equal(2, reused.Read(static view => view[15]));
@@ -278,7 +276,7 @@ public sealed class NativePoolThreadCacheTests
             using ConcurrentPooled<int> lease = pool.Rent(16, static writer => writer.Fill(1));
         });
         owner.Start();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         using ConcurrentPooled<int> reused = pool.Rent(16, static writer => writer.Fill(2));
         Assert.Equal(1, pool.GetStatistics().SegmentCount);
@@ -298,7 +296,7 @@ public sealed class NativePoolThreadCacheTests
             NativeTransfer<int>? transfer = null;
             Thread producer = new(() => transfer = pool.RentTransferable(16, writer => writer.Fill(round)));
             producer.Start();
-            Assert.True(producer.Join(Timeout));
+            Assert.True(producer.Join(TestDeadline.Hang));
             NativeTransfer<int> received = transfer!.Value;
             Thread consumer = new(() =>
             {
@@ -306,7 +304,7 @@ public sealed class NativePoolThreadCacheTests
                 received.Dispose();
             });
             consumer.Start();
-            Assert.True(consumer.Join(Timeout));
+            Assert.True(consumer.Join(TestDeadline.Hang));
         }
 
         Assert.Equal(segments, pool.GetStatistics().SegmentCount);
@@ -340,7 +338,7 @@ public sealed class NativePoolThreadCacheTests
                     }
 
                     filled.Release();
-                    if (!drained.Wait(Timeout))
+                    if (!drained.Wait(TestDeadline.Hang))
                     {
                         throw new InvalidOperationException("The consumer did not return the batch.");
                     }
@@ -358,7 +356,7 @@ public sealed class NativePoolThreadCacheTests
             {
                 for (int round = 0; round < rounds; round++)
                 {
-                    if (!filled.Wait(Timeout))
+                    if (!filled.Wait(TestDeadline.Hang))
                     {
                         throw new InvalidOperationException("The producer did not fill the batch.");
                     }
@@ -384,8 +382,8 @@ public sealed class NativePoolThreadCacheTests
         });
         producer.Start();
         consumer.Start();
-        Assert.True(producer.Join(Timeout));
-        Assert.True(consumer.Join(Timeout));
+        Assert.True(producer.Join(TestDeadline.Hang));
+        Assert.True(consumer.Join(TestDeadline.Hang));
         Assert.Null(failure);
         NativeOwnerStatistics statistics = pool.GetStatistics();
         Assert.Equal(0, statistics.InitializedPayloadBytes);
@@ -436,12 +434,12 @@ public sealed class NativePoolThreadCacheTests
             transfer.Dispose();
         });
         consumer.Start();
-        Assert.True(BlockingProcessor.Entered.Wait(Timeout));
+        Assert.True(BlockingProcessor.Entered.Wait(TestDeadline.Hang));
 
         Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
         BlockingProcessor.Release.Set();
-        Assert.True(consumer.Join(Timeout));
+        Assert.True(consumer.Join(TestDeadline.Hang));
 
         Assert.Equal(6, result);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
@@ -512,14 +510,14 @@ public sealed class NativePoolThreadCacheTests
             ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(1));
             lease.Dispose();
             rented.Set();
-            Assert.True(disposed.Wait(Timeout));
+            Assert.True(disposed.Wait(TestDeadline.Hang));
             afterDispose = Record.Exception(() => pool.Rent(4, static writer => writer.Fill(2)));
         });
         owner.Start();
-        Assert.True(rented.Wait(Timeout));
+        Assert.True(rented.Wait(TestDeadline.Hang));
         pool.Dispose();
         disposed.Set();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         Assert.IsAssignableFrom<NativeAllocationException>(afterDispose);
         Assert.Equal(NativeOwnerLifecycle.Disposed, pool.GetStatistics().Lifecycle);
@@ -555,12 +553,12 @@ public sealed class NativePoolThreadCacheTests
             result = lease.Process<int, int, BlockingProcessor>(3, 1);
         });
         owner.Start();
-        Assert.True(BlockingProcessor.Entered.Wait(Timeout));
+        Assert.True(BlockingProcessor.Entered.Wait(TestDeadline.Hang));
 
         Assert.Equal(1, pool.CurrentGenerationActiveOperationsForTest);
         Assert.Throws<NativeAllocationInUseException>(pool.ReleaseLeasesToNativeMemory);
         BlockingProcessor.Release.Set();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
 
         Assert.Equal(6, result);
         Assert.Equal(0, pool.CurrentGenerationActiveOperationsForTest);
@@ -651,7 +649,7 @@ public sealed class NativePoolThreadCacheTests
             pooled = lease.Read(view =>
             {
                 entered.Signal();
-                Assert.True(release.Wait(Timeout));
+                Assert.True(release.Wait(TestDeadline.Hang));
                 return view[0];
             });
             exited.Signal();
@@ -662,14 +660,14 @@ public sealed class NativePoolThreadCacheTests
             scratched = scratch.Read(view =>
             {
                 entered.Signal();
-                Assert.True(release.Wait(Timeout));
+                Assert.True(release.Wait(TestDeadline.Hang));
                 return view[1];
             });
             exited.Signal();
         });
         poolOwner.Start();
         arenaOwner.Start();
-        Assert.True(entered.Wait(Timeout));
+        Assert.True(entered.Wait(TestDeadline.Hang));
 
         // Both operations are folded into their generations, then their owners'
         // locks are held while the operations end.
@@ -682,18 +680,18 @@ public sealed class NativePoolThreadCacheTests
             poolGate.Enter();
             arenaGate.Enter();
             held.Set();
-            Assert.True(unlock.Wait(Timeout));
+            Assert.True(unlock.Wait(TestDeadline.Hang));
             arenaGate.Exit();
             poolGate.Exit();
         });
         holder.Start();
-        Assert.True(held.Wait(Timeout));
+        Assert.True(held.Wait(TestDeadline.Hang));
         release.Set();
-        bool exitedWhileHeld = exited.Wait(Timeout);
+        bool exitedWhileHeld = exited.Wait(TestDeadline.Hang);
         unlock.Set();
-        Assert.True(holder.Join(Timeout));
-        Assert.True(poolOwner.Join(Timeout));
-        Assert.True(arenaOwner.Join(Timeout));
+        Assert.True(holder.Join(TestDeadline.Hang));
+        Assert.True(poolOwner.Join(TestDeadline.Hang));
+        Assert.True(arenaOwner.Join(TestDeadline.Hang));
 
         Assert.True(exitedWhileHeld);
         Assert.Equal(3, pooled);
@@ -729,7 +727,7 @@ public sealed class NativePoolThreadCacheTests
         public static int Invoke(Span<int> span, in int add)
         {
             Entered.Set();
-            Assert.True(Release.Wait(Timeout));
+            Assert.True(Release.Wait(TestDeadline.Hang));
             return span[^1] + add;
         }
     }

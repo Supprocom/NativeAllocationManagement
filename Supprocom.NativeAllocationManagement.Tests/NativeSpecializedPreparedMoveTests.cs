@@ -129,7 +129,7 @@ public sealed class NativeSpecializedPreparedMoveTests
             }
         });
         worker.Start();
-        Assert.True(worker.Join(TimeSpan.FromSeconds(5)));
+        Assert.True(worker.Join(TestDeadline.Hang));
         Assert.Equal("Rent", Assert.IsType<NativeAllocationStateException>(failure).Operation);
         PreparedPooled<int> destination = PreparedPooled<int>.Move(ref source);
         Assert.Equal(84, destination.Read(static view => view[0] + view[1]));

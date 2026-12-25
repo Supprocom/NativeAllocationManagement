@@ -4,6 +4,7 @@ using Supprocom.NativeAllocationManagement.Analyzers;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[ParallelTests]
 public sealed class NativeBuilderAnalyzerTests
 {
     [Fact]

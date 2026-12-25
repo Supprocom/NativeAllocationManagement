@@ -6,6 +6,7 @@ using Supprocom.NativeAllocationManagement.Analyzers;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[ParallelTests]
 public sealed class AnalyzerContractTests
 {
     [Fact]
@@ -2339,16 +2340,6 @@ public sealed class AnalyzerContractTests
     {
         CSharpParseOptions parseOptions = new(languageVersion);
         SyntaxTree tree = CSharpSyntaxTree.ParseText(source, parseOptions);
-        List<MetadataReference> references =
-        [
-            ..GetTrustedPlatformReferences(),
-            MetadataReference.CreateFromFile(typeof(NativeConcurrentPool<int>).Assembly.Location)
-        ];
-        if (library is not null)
-        {
-            references.Add(library);
-        }
-
         CSharpCompilationOptions options = new(
             outputKind,
             allowUnsafe: true);
@@ -2358,11 +2349,14 @@ public sealed class AnalyzerContractTests
                 ReportDiagnostic.Error);
         }
 
-        CSharpCompilation compilation = CSharpCompilation.Create(
-            assemblyName: "NativeAllocationAnalyzerContract",
-            syntaxTrees: [tree],
-            references: references,
-            options: options);
+        CSharpCompilation compilation = RuntimeBase
+            .WithAssemblyName("NativeAllocationAnalyzerContract")
+            .AddSyntaxTrees(tree)
+            .WithOptions(options);
+        if (library is not null)
+        {
+            compilation = compilation.AddReferences(library);
+        }
 
         CompilationWithAnalyzers analyzed = compilation.WithAnalyzers(
             ImmutableArray.Create<DiagnosticAnalyzer>(
@@ -2381,17 +2375,10 @@ public sealed class AnalyzerContractTests
     {
         CSharpParseOptions parseOptions = new(LanguageVersion.CSharp13);
         SyntaxTree tree = CSharpSyntaxTree.ParseText(source, parseOptions);
-        List<MetadataReference> references =
-        [
-            ..GetTrustedPlatformReferences(),
-            MetadataReference.CreateFromFile(
-                typeof(NativeConcurrentPool<int>).Assembly.Location)
-        ];
-        CSharpCompilation compilation = CSharpCompilation.Create(
-            assemblyName: "NativeAllocationCompilerContract",
-            syntaxTrees: [tree],
-            references: references,
-            options: new CSharpCompilationOptions(
+        CSharpCompilation compilation = RuntimeBase
+            .WithAssemblyName("NativeAllocationCompilerContract")
+            .AddSyntaxTrees(tree)
+            .WithOptions(new CSharpCompilationOptions(
                 outputKind,
                 allowUnsafe: true));
         return compilation.GetDiagnostics();
@@ -2399,24 +2386,43 @@ public sealed class AnalyzerContractTests
 
     internal static MetadataReference Library(string source)
     {
-        CSharpCompilation compilation = CSharpCompilation.Create(
-            assemblyName: "NativeAllocationAnalyzerLibrary",
-            syntaxTrees: [CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview))],
-            references: GetTrustedPlatformReferences(),
-            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
+        CSharpCompilation compilation = PlatformBase
+            .WithAssemblyName("NativeAllocationAnalyzerLibrary")
+            .AddSyntaxTrees(CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview)));
         using MemoryStream image = new();
         Assert.True(compilation.Emit(image).Success);
         return MetadataReference.CreateFromImage(image.ToArray());
     }
 
-    private static IEnumerable<MetadataReference> GetTrustedPlatformReferences()
+    // One reference object for each assembly, for every in-process compilation: Roslyn reads and binds an
+    // assembly once for each reference object, and keeps what it bound only while a compilation holds it.
+    private static readonly ImmutableArray<MetadataReference> PlatformReferences = CreatePlatformReferences();
+
+    // Without the NAM runtime.
+    private static readonly CSharpCompilation PlatformBase = CreateBoundCompilation(PlatformReferences);
+
+    // Add the syntax trees and set the options.
+    internal static readonly CSharpCompilation RuntimeBase = CreateBoundCompilation(
+        PlatformReferences.Add(MetadataReference.CreateFromFile(typeof(NativeConcurrentPool<int>).Assembly.Location)));
+
+    private static ImmutableArray<MetadataReference> CreatePlatformReferences()
     {
         string trustedAssemblies =
             AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string
             ?? throw new InvalidOperationException("The test host did not expose trusted platform assemblies.");
 
-        return trustedAssemblies
+        return [.. trustedAssemblies
             .Split(Path.PathSeparator)
-            .Select(path => MetadataReference.CreateFromFile(path));
+            .Select(static path => (MetadataReference)MetadataReference.CreateFromFile(path))];
+    }
+
+    private static CSharpCompilation CreateBoundCompilation(ImmutableArray<MetadataReference> references)
+    {
+        CSharpCompilation compilation = CSharpCompilation.Create(
+            assemblyName: "NativeAllocationContractBase",
+            references: references,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
+        _ = compilation.GetSpecialType(SpecialType.System_Object);
+        return compilation;
     }
 }

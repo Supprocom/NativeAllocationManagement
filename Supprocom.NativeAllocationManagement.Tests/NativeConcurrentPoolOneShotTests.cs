@@ -58,7 +58,7 @@ public sealed class NativeConcurrentPoolOneShotTests
         });
         revoker.Start();
         Assert.Equal(5, pool.Process<Handshake, int, WaitForRevocation>(4, 5, handshake));
-        Assert.True(revoker.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(revoker.Join(TestDeadline.Hang));
         Assert.Equal(0, pool.GetStatistics().RequestedBytes);
         Assert.Equal(4, pool.Process<int, int, SumPlus>(4, 1, 0));
     }
@@ -106,7 +106,7 @@ public sealed class NativeConcurrentPoolOneShotTests
         public static int Invoke(Span<int> span, in Handshake state)
         {
             state.Entered.Set();
-            Assert.True(state.Release.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(state.Release.Wait(TestDeadline.Hang));
             return span[3];
         }
     }

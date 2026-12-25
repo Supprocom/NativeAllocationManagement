@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis;
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 // Compiler success is required before ownership diagnostics can establish proof.
+[ParallelTests]
 public sealed class NativePreparedArenaAnalyzerTests
 {
     [Theory]

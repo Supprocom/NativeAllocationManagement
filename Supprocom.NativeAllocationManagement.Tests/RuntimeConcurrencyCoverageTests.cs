@@ -94,7 +94,7 @@ public sealed class RuntimeConcurrencyCoverageTests
                     disposeException = exception;
                 }
 
-                release.Wait(TimeSpan.FromSeconds(10));
+                release.Wait(TestDeadline.Hang);
             });
 
             try
@@ -112,7 +112,7 @@ public sealed class RuntimeConcurrencyCoverageTests
                     }
                 });
 
-                Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+                Assert.True(entered.Wait(TestDeadline.Hang));
                 release.Set();
                 await worker.ConfigureAwait(true);
                 Assert.IsType<NativeAllocationInUseException>(disposeException);
@@ -142,7 +142,7 @@ public sealed class RuntimeConcurrencyCoverageTests
                     if (string.Equals(operation, nameof(ConcurrentPooled<int>.Access), StringComparison.Ordinal))
                     {
                         entered.Set();
-                        release.Wait(TimeSpan.FromSeconds(10));
+                        release.Wait(TestDeadline.Hang);
                     }
                 });
 
@@ -161,7 +161,7 @@ public sealed class RuntimeConcurrencyCoverageTests
                         }
                     });
 
-                    Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+                    Assert.True(entered.Wait(TestDeadline.Hang));
                     Assert.Equal((nuint)0, TrimPool(pool, trimKind));
                     release.Set();
                     await worker.ConfigureAwait(true);
@@ -182,7 +182,7 @@ public sealed class RuntimeConcurrencyCoverageTests
                     if (string.Equals(operation, nameof(ConcurrentArenaLease<int>.Access), StringComparison.Ordinal))
                     {
                         arenaEntered.Set();
-                        arenaRelease.Wait(TimeSpan.FromSeconds(10));
+                        arenaRelease.Wait(TestDeadline.Hang);
                     }
                 });
 
@@ -194,7 +194,7 @@ public sealed class RuntimeConcurrencyCoverageTests
                         lease.Access(static span => span[0] = 2);
                     });
 
-                    Assert.True(arenaEntered.Wait(TimeSpan.FromSeconds(10)));
+                    Assert.True(arenaEntered.Wait(TestDeadline.Hang));
                     Assert.Equal((nuint)0, TrimArena(arena, trimKind));
                     arenaRelease.Set();
                     await worker.ConfigureAwait(true);
@@ -224,7 +224,7 @@ public sealed class RuntimeConcurrencyCoverageTests
 
             Thread returnThread = new(() =>
             {
-                barrier.SignalAndWait(TimeSpan.FromSeconds(10));
+                barrier.SignalAndWait(TestDeadline.Hang);
                 try
                 {
                     Return(pool, policy);
@@ -236,7 +236,7 @@ public sealed class RuntimeConcurrencyCoverageTests
             });
             Thread leaseThread = new(() =>
             {
-                barrier.SignalAndWait(TimeSpan.FromSeconds(10));
+                barrier.SignalAndWait(TestDeadline.Hang);
                 try
                 {
                     pool.LeaseFromMemory();
@@ -249,9 +249,9 @@ public sealed class RuntimeConcurrencyCoverageTests
 
             returnThread.Start();
             leaseThread.Start();
-            barrier.SignalAndWait(TimeSpan.FromSeconds(10));
-            Assert.True(returnThread.Join(TimeSpan.FromSeconds(10)));
-            Assert.True(leaseThread.Join(TimeSpan.FromSeconds(10)));
+            barrier.SignalAndWait(TestDeadline.Hang);
+            Assert.True(returnThread.Join(TestDeadline.Hang));
+            Assert.True(leaseThread.Join(TestDeadline.Hang));
             Assert.Null(returnException);
             Assert.True(leaseException is null or NativeAllocationStateException or NativeAllocationInUseException, leaseException?.ToString());
 
@@ -279,7 +279,7 @@ public sealed class RuntimeConcurrencyCoverageTests
             Exception? disposeException = null;
             Thread leaseThread = new(() =>
             {
-                barrier.SignalAndWait(TimeSpan.FromSeconds(10));
+                barrier.SignalAndWait(TestDeadline.Hang);
                 try
                 {
                     pool.LeaseFromMemory();
@@ -291,7 +291,7 @@ public sealed class RuntimeConcurrencyCoverageTests
             });
             Thread disposeThread = new(() =>
             {
-                barrier.SignalAndWait(TimeSpan.FromSeconds(10));
+                barrier.SignalAndWait(TestDeadline.Hang);
                 try
                 {
                     pool.Dispose();
@@ -304,9 +304,9 @@ public sealed class RuntimeConcurrencyCoverageTests
 
             leaseThread.Start();
             disposeThread.Start();
-            barrier.SignalAndWait(TimeSpan.FromSeconds(10));
-            Assert.True(leaseThread.Join(TimeSpan.FromSeconds(10)));
-            Assert.True(disposeThread.Join(TimeSpan.FromSeconds(10)));
+            barrier.SignalAndWait(TestDeadline.Hang);
+            Assert.True(leaseThread.Join(TestDeadline.Hang));
+            Assert.True(disposeThread.Join(TestDeadline.Hang));
             Assert.True(leaseException is null or NativeAllocationDisposedException, leaseException?.ToString());
             Assert.Null(disposeException);
 
@@ -365,7 +365,7 @@ public sealed class RuntimeConcurrencyCoverageTests
 
             Thread returnThread = new(() =>
             {
-                barrier.SignalAndWait(TimeSpan.FromSeconds(10));
+                barrier.SignalAndWait(TestDeadline.Hang);
                 try
                 {
                     pool.ReturnMemoryToNativeMemory();
@@ -377,7 +377,7 @@ public sealed class RuntimeConcurrencyCoverageTests
             });
             Thread disposeThread = new(() =>
             {
-                barrier.SignalAndWait(TimeSpan.FromSeconds(10));
+                barrier.SignalAndWait(TestDeadline.Hang);
                 try
                 {
                     pool.Dispose();
@@ -390,9 +390,9 @@ public sealed class RuntimeConcurrencyCoverageTests
 
             returnThread.Start();
             disposeThread.Start();
-            barrier.SignalAndWait(TimeSpan.FromSeconds(10));
-            Assert.True(returnThread.Join(TimeSpan.FromSeconds(10)));
-            Assert.True(disposeThread.Join(TimeSpan.FromSeconds(10)));
+            barrier.SignalAndWait(TestDeadline.Hang);
+            Assert.True(returnThread.Join(TestDeadline.Hang));
+            Assert.True(disposeThread.Join(TestDeadline.Hang));
             Assert.True(returnException is null or NativeAllocationDisposedException or NativeAllocationInUseException, returnException?.ToString());
             Assert.True(disposeException is null or NativeAllocationInUseException, disposeException?.ToString());
             Assert.True(CaptureReturnedOrDisposed(stale));
@@ -413,14 +413,14 @@ public sealed class RuntimeConcurrencyCoverageTests
             if (string.Equals(name, operation, StringComparison.Ordinal))
             {
                 entered.Set();
-                release.Wait(TimeSpan.FromSeconds(10));
+                release.Wait(TestDeadline.Hang);
             }
         });
 
         try
         {
             Task worker = Task.Run(() => ExecuteOperation(pool, operation));
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), $"Operation {operation} did not enter.");
+            Assert.True(entered.Wait(TestDeadline.Hang), $"Operation {operation} did not enter.");
 
             if (policy == NativeMemoryReturn.Free)
             {
@@ -467,7 +467,7 @@ public sealed class RuntimeConcurrencyCoverageTests
             if (string.Equals(name, operation, StringComparison.Ordinal))
             {
                 entered.Set();
-                release.Wait(TimeSpan.FromSeconds(10));
+                release.Wait(TestDeadline.Hang);
             }
         });
 
@@ -479,7 +479,7 @@ public sealed class RuntimeConcurrencyCoverageTests
                 ExecuteArenaOperation(lease, operation);
             });
 
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), $"Arena operation {operation} did not enter.");
+            Assert.True(entered.Wait(TestDeadline.Hang), $"Arena operation {operation} did not enter.");
             if (returnMemory)
             {
                 if (policy == NativeMemoryReturn.Free)
@@ -550,7 +550,7 @@ public sealed class RuntimeConcurrencyCoverageTests
             if (string.Equals(name, operation, StringComparison.Ordinal))
             {
                 beforeEntry.Set();
-                release.Wait(TimeSpan.FromSeconds(10));
+                release.Wait(TestDeadline.Hang);
             }
         });
 
@@ -569,7 +569,7 @@ public sealed class RuntimeConcurrencyCoverageTests
                 }
             });
 
-            Assert.True(beforeEntry.Wait(TimeSpan.FromSeconds(10)), $"Arena operation {operation} did not reach its entry barrier.");
+            Assert.True(beforeEntry.Wait(TestDeadline.Hang), $"Arena operation {operation} did not reach its entry barrier.");
             if (returnMemory)
             {
                 if (policy == NativeMemoryReturn.Free)
@@ -732,7 +732,7 @@ public sealed class RuntimeConcurrencyCoverageTests
             if (string.Equals(name, operation, StringComparison.Ordinal))
             {
                 beforeEntry.Set();
-                release.Wait(TimeSpan.FromSeconds(10));
+                release.Wait(TestDeadline.Hang);
             }
         });
 
@@ -756,7 +756,7 @@ public sealed class RuntimeConcurrencyCoverageTests
                 }
             });
 
-            Assert.True(beforeEntry.Wait(TimeSpan.FromSeconds(10)), $"Operation {operation} did not reach its entry barrier.");
+            Assert.True(beforeEntry.Wait(TestDeadline.Hang), $"Operation {operation} did not reach its entry barrier.");
             if (policy == NativeMemoryReturn.Free)
             {
                 pool.ReturnMemoryToNativeMemory();

@@ -130,7 +130,7 @@ public sealed class NativePooledMoveTests
             }
         });
         worker.Start();
-        Assert.True(worker.Join(TimeSpan.FromSeconds(5)));
+        Assert.True(worker.Join(TestDeadline.Hang));
         Assert.Equal("Rent", Assert.IsType<NativeAllocationStateException>(failure).Operation);
         Pooled<int> destination = Pooled<int>.Move(ref source);
         Assert.Equal(84, destination.Read(static view => view[0] + view[1]));

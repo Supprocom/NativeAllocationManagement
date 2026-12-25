@@ -4,6 +4,7 @@ using Microsoft.CodeAnalysis.CSharp;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[ParallelTests]
 public sealed class NativeSpanLifetimeViewFlowTests
 {
     // `s` views a lease; `own` views a managed array.

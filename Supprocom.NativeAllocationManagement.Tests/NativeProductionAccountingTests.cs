@@ -54,7 +54,7 @@ public sealed class NativeProductionAccountingTests
         {
             Thread prior = new(static () => NativeMemoryAccounting.RecordBumpTraversalVisit());
             prior.Start();
-            Assert.True(prior.Join(TimeSpan.FromSeconds(10)));
+            Assert.True(prior.Join(TestDeadline.Hang));
             Assert.Equal(1, NativeMemoryDiagnostics.Snapshot().BumpTraversalVisitCount);
             NativeMemoryTestHooks.FailAccountingClaimAt(boundary);
             Exception? failure = null;
@@ -77,14 +77,14 @@ public sealed class NativeProductionAccountingTests
                 });
             });
             actor.Start();
-            Assert.True(actor.Join(TimeSpan.FromSeconds(10)));
+            Assert.True(actor.Join(TestDeadline.Hang));
             Assert.Null(failure);
             Assert.True(shared);
             Assert.Equal(0, allocated);
             Assert.Equal(1_002, NativeMemoryDiagnostics.Snapshot().BumpTraversalVisitCount);
             Thread next = new(static () => NativeMemoryAccounting.RecordBumpTraversalVisit());
             next.Start();
-            Assert.True(next.Join(TimeSpan.FromSeconds(10)));
+            Assert.True(next.Join(TestDeadline.Hang));
             Assert.Equal(1_003, NativeMemoryDiagnostics.Snapshot().BumpTraversalVisitCount);
         }
         finally
@@ -406,11 +406,11 @@ public sealed class NativeProductionAccountingTests
                     .SetValue(metrics, long.MaxValue);
             });
             first.Start();
-            Assert.True(first.Join(TimeSpan.FromSeconds(10)));
+            Assert.True(first.Join(TestDeadline.Hang));
             Assert.False(NativeMemoryDiagnostics.Snapshot().HistoryOverflowed);
             Thread second = new(NativeMemoryAccounting.RecordReusedNativeSegment);
             second.Start();
-            Assert.True(second.Join(TimeSpan.FromSeconds(10)));
+            Assert.True(second.Join(TestDeadline.Hang));
             NativeMemoryStatistics aggregate = NativeMemoryDiagnostics.Snapshot();
             Assert.Equal(long.MaxValue, aggregate.ReusedNativeSegmentCount);
             Assert.True(aggregate.HistoryOverflowed);
@@ -474,7 +474,7 @@ public sealed class NativeProductionAccountingTests
                     NativeMemoryAccounting.RecordReclaimedRangeReuse(2, 8);
                 });
                 thread.Start();
-                Assert.True(thread.Join(TimeSpan.FromSeconds(10)));
+                Assert.True(thread.Join(TestDeadline.Hang));
                 Array actualSlots = (Array)AccountingField("HotMetrics").GetValue(null)!;
                 slots ??= actualSlots;
                 Assert.Same(slots, actualSlots);
@@ -503,7 +503,7 @@ public sealed class NativeProductionAccountingTests
         WeakReference<Thread> observed = StartUnretainedThread(ready, release);
         try
         {
-            Assert.True(ready.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(ready.Wait(TestDeadline.Hang));
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
@@ -516,7 +516,7 @@ public sealed class NativeProductionAccountingTests
                 NativeMemoryAccounting.RecordBumpTraversalVisit();
             });
             competitor.Start();
-            Assert.True(competitor.Join(TimeSpan.FromSeconds(10)));
+            Assert.True(competitor.Join(TestDeadline.Hang));
             Assert.Equal(3, NativeMemoryDiagnostics.Snapshot().BumpTraversalVisitCount);
         }
         finally
@@ -524,7 +524,7 @@ public sealed class NativeProductionAccountingTests
             release.Set();
             if (observed.TryGetTarget(out Thread? alive))
             {
-                Assert.True(alive.Join(TimeSpan.FromSeconds(10)));
+                Assert.True(alive.Join(TestDeadline.Hang));
             }
             NativeMemoryTestHooks.Reset();
         }
@@ -588,7 +588,7 @@ public sealed class NativeProductionAccountingTests
                             Interlocked.Increment(ref sharedCount);
                         }
                         ready.Signal();
-                        if (!execute.Wait(TimeSpan.FromSeconds(30)))
+                        if (!execute.Wait(TestDeadline.Hang))
                         {
                             throw new TimeoutException("Accounting execution was not released.");
                         }
@@ -602,14 +602,14 @@ public sealed class NativeProductionAccountingTests
                         allocations[worker] = GC.GetAllocatedBytesForCurrentThread() - before;
                     });
                     completed.Signal();
-                    release.Wait(TimeSpan.FromSeconds(30));
+                    release.Wait(TestDeadline.Hang);
                 });
                 workers[index].Start();
             }
-            Assert.True(ready.Wait(TimeSpan.FromSeconds(30)));
+            Assert.True(ready.Wait(TestDeadline.Hang));
             GC.Collect();
             execute.Set();
-            Assert.True(completed.Wait(TimeSpan.FromSeconds(30)));
+            Assert.True(completed.Wait(TestDeadline.Hang));
             Assert.All(failures, static failure => Assert.Null(failure));
             Assert.All(allocations, static allocated => Assert.Equal(0, allocated));
             Assert.True(sharedCount >= 8);
@@ -626,7 +626,7 @@ public sealed class NativeProductionAccountingTests
             {
                 if (thread is not null)
                 {
-                    Assert.True(thread.Join(TimeSpan.FromSeconds(10)));
+                    Assert.True(thread.Join(TestDeadline.Hang));
                 }
             }
             NativeMemoryTestHooks.Reset();
@@ -667,7 +667,7 @@ public sealed class NativeProductionAccountingTests
         {
             NativeMemoryAccounting.RecordBumpTraversalVisit();
             ready.Set();
-            release.Wait(TimeSpan.FromSeconds(30));
+            release.Wait(TestDeadline.Hang);
         });
         thread.Start();
         return new WeakReference<Thread>(thread);

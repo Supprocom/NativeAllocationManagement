@@ -703,11 +703,11 @@ internal static class NativeWorkspaceStateBenchmark
         Task exitTask = process.WaitForExitAsync();
         if (await Task.WhenAny(
                 exitTask,
-                Task.Delay(TimeSpan.FromSeconds(60))).ConfigureAwait(false) != exitTask)
+                Task.Delay(WorkerDeadline.Hang)).ConfigureAwait(false) != exitTask)
         {
             process.Kill(entireProcessTree: true);
             throw new TimeoutException(
-                "The workspace pair worker exceeded 60 seconds.");
+                $"The workspace pair worker exceeded {WorkerDeadline.Hang.TotalMinutes} minutes.");
         }
 
         string output = await outputTask.ConfigureAwait(false);
@@ -966,7 +966,7 @@ internal static class NativeWorkspaceStateBenchmark
                     _completed);
             }
 
-            if (!_ready.Wait(TimeSpan.FromSeconds(30)))
+            if (!_ready.Wait(WorkerDeadline.Hang))
             {
                 throw new TimeoutException(
                     "The persistent workspace workers did not start.");
@@ -1046,7 +1046,7 @@ internal static class NativeWorkspaceStateBenchmark
             RunCommand(WorkspaceWorkerCommand.Stop);
             foreach (WorkspaceWorker worker in _workers)
             {
-                if (!worker.Join(TimeSpan.FromSeconds(30)))
+                if (!worker.Join(WorkerDeadline.Hang))
                 {
                     throw new TimeoutException(
                         "A persistent workspace worker did not stop.");
@@ -1070,10 +1070,10 @@ internal static class NativeWorkspaceStateBenchmark
                 worker.Begin(command);
             }
 
-            if (!_completed.Wait(TimeSpan.FromSeconds(60)))
+            if (!_completed.Wait(WorkerDeadline.Hang))
             {
                 throw new TimeoutException(
-                    "The persistent workspace batch exceeded 60 seconds.");
+                    $"The persistent workspace batch exceeded {WorkerDeadline.Hang.TotalMinutes} minutes.");
             }
 
             ThrowWorkerFailure();

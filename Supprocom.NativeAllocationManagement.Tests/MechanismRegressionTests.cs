@@ -205,11 +205,11 @@ public sealed class MechanismRegressionTests
             {
                 ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
                 lease.Access(__namIndexedView => __namIndexedView[0] = 91);
-                lease.Access(_ => allowCallback.Wait(TimeSpan.FromSeconds(10)));
+                lease.Access(_ => allowCallback.Wait(TestDeadline.Hang));
                 return lease.Read(__namIndexedView => __namIndexedView[0]);
             });
 
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             NativeMemoryTestHooks.FailNextQuarantineReservation();
             Assert.Throws<InvalidOperationException>(() => pool.ReleaseLeasesToGarbageCollector());
             Assert.Equal(NativeOwnerLifecycle.Active, pool.CurrentLifecycle);
@@ -392,13 +392,13 @@ public sealed class MechanismRegressionTests
                 int observed = 0;
                 lease.Access(view =>
                 {
-                    allowCallback.Wait(TimeSpan.FromSeconds(10));
+                    allowCallback.Wait(TestDeadline.Hang);
                     observed = view[0];
                 });
                 return observed;
             });
 
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             pool.ReleaseLeasesToGarbageCollector();
             allowCallback.Set();
             Assert.Equal(42, await worker.ConfigureAwait(true));
@@ -437,13 +437,13 @@ public sealed class MechanismRegressionTests
                 int observed = 0;
                 lease.Access(view =>
                 {
-                    allowCallback.Wait(TimeSpan.FromSeconds(10));
+                    allowCallback.Wait(TestDeadline.Hang);
                     observed = view[0];
                 });
                 return observed;
             });
 
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             pool.ReturnMemoryToGarbageCollector();
             Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
             allowCallback.Set();
@@ -480,10 +480,10 @@ public sealed class MechanismRegressionTests
             Task worker = Task.Run(() =>
             {
                 ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
-                lease.Access(_ => allowCallback.Wait(TimeSpan.FromSeconds(10)));
+                lease.Access(_ => allowCallback.Wait(TestDeadline.Hang));
             });
 
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             pool.ReturnMemoryToGarbageCollector();
             long freeAfterReturn = NativeMemoryTestHooks.Snapshot().FreeCount;
             allowCallback.Set();
@@ -526,10 +526,10 @@ public sealed class MechanismRegressionTests
             Task worker = Task.Run(() =>
             {
                 ConcurrentArenaLease<byte> first = arena.Scratch<byte>(4_096, static writer => writer.Fill(default!));
-                first.Access(_ => allowCallback.Wait(TimeSpan.FromSeconds(10)));
+                first.Access(_ => allowCallback.Wait(TestDeadline.Hang));
             });
 
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             _ = arena.Scratch<byte>(4_096, static writer => writer.Fill(default!));
             arena.ReleaseLeasesToGarbageCollector();
             _ = arena.Scratch<byte>(8_192, static writer => writer.Fill(default!));
@@ -569,10 +569,10 @@ public sealed class MechanismRegressionTests
             Task worker = Task.Run(() =>
             {
                 ConcurrentPooled<int> first = pool.Rent(1, static writer => writer.Fill(default!));
-                first.Access(_ => allowCallback.Wait(TimeSpan.FromSeconds(10)));
+                first.Access(_ => allowCallback.Wait(TestDeadline.Hang));
             });
 
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             _ = pool.Rent(2, static writer => writer.Fill(default!));
             pool.ReleaseLeasesToGarbageCollector();
             allowCallback.Set();
@@ -615,7 +615,7 @@ public sealed class MechanismRegressionTests
                 try
                 {
                     ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
-                    lease.Access(_ => allowCallback.Wait(TimeSpan.FromSeconds(10)));
+                    lease.Access(_ => allowCallback.Wait(TestDeadline.Hang));
                     return null;
                 }
                 catch (Exception exception)
@@ -624,7 +624,7 @@ public sealed class MechanismRegressionTests
                 }
             });
 
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             pool.ReleaseLeasesToGarbageCollector();
             NativeMemoryTestHooks.FailAfterCommitBoundary(1);
             NativeOwnerDiagnosticSnapshot retiring = pool.CaptureDiagnosticSnapshot();
@@ -685,7 +685,7 @@ public sealed class MechanismRegressionTests
             Task<Exception?> secondWorker = Task.Run(() =>
                 HoldBusyLease(pool, 2, 34, allowCallback));
 
-            Assert.True(bothEntered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(bothEntered.Wait(TestDeadline.Hang));
             pool.ReleaseLeasesToGarbageCollector();
             NativeMemoryTestHooks.FailAfterCommitBoundary(1);
             allowCallback.Set();
@@ -733,7 +733,7 @@ public sealed class MechanismRegressionTests
                 try
                 {
                     ConcurrentPooled<int> lease = pool.Rent(1, static writer => writer.Fill(default!));
-                    lease.Access(_ => allowCallback.Wait(TimeSpan.FromSeconds(10)));
+                    lease.Access(_ => allowCallback.Wait(TestDeadline.Hang));
                     return null;
                 }
                 catch (Exception exception)
@@ -742,7 +742,7 @@ public sealed class MechanismRegressionTests
                 }
             });
 
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             pool.ReleaseLeasesToGarbageCollector();
             NativeMemoryTestHooks.FailAfterCommitBoundary(2);
             allowCallback.Set();
@@ -790,7 +790,7 @@ public sealed class MechanismRegressionTests
                     allows[generationIndex],
                     entered[generationIndex]));
 
-                Assert.True(entered[index].Wait(TimeSpan.FromSeconds(10)));
+                Assert.True(entered[index].Wait(TestDeadline.Hang));
                 pool.ReleaseLeasesToGarbageCollector();
                 Assert.Equal(index + 1, pool.RetiredGenerationCountForTest);
             }
@@ -871,7 +871,7 @@ public sealed class MechanismRegressionTests
                     allows[generationIndex],
                     entered[generationIndex]));
 
-                Assert.True(entered[index].Wait(TimeSpan.FromSeconds(10)));
+                Assert.True(entered[index].Wait(TestDeadline.Hang));
                 pool.ReleaseLeasesToGarbageCollector();
             }
 
@@ -950,7 +950,7 @@ public sealed class MechanismRegressionTests
                     allows[generationIndex],
                     entered[generationIndex]));
 
-                Assert.True(entered[index].Wait(TimeSpan.FromSeconds(10)));
+                Assert.True(entered[index].Wait(TestDeadline.Hang));
                 arena.ReleaseLeasesToGarbageCollector();
                 Assert.Equal(index + 1, arena.RetiredGenerationCountForTest);
             }
@@ -1030,7 +1030,7 @@ public sealed class MechanismRegressionTests
                     allows[generationIndex],
                     entered[generationIndex]));
 
-                Assert.True(entered[index].Wait(TimeSpan.FromSeconds(10)));
+                Assert.True(entered[index].Wait(TestDeadline.Hang));
                 arena.ReleaseLeasesToGarbageCollector();
             }
 
@@ -1218,7 +1218,7 @@ public sealed class MechanismRegressionTests
             lease.Access(_ =>
             {
                 entered?.Set();
-                allowCallback.Wait(TimeSpan.FromSeconds(10));
+                allowCallback.Wait(TestDeadline.Hang);
             });
             return null;
         }
@@ -1244,7 +1244,7 @@ public sealed class MechanismRegressionTests
             lease.Access(_ =>
             {
                 entered?.Set();
-                allowCallback.Wait(TimeSpan.FromSeconds(10));
+                allowCallback.Wait(TestDeadline.Hang);
             });
             return null;
         }

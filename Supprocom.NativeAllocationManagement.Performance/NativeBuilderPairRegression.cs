@@ -645,11 +645,11 @@ internal static class NativeBuilderPairRegression
         Task exitTask = process.WaitForExitAsync();
         if (await Task.WhenAny(
                 exitTask,
-                Task.Delay(TimeSpan.FromSeconds(60))).ConfigureAwait(false) != exitTask)
+                Task.Delay(WorkerDeadline.Hang)).ConfigureAwait(false) != exitTask)
         {
             process.Kill(entireProcessTree: true);
             throw new TimeoutException(
-                "The composite builder benchmark worker exceeded 60 seconds.");
+                $"The composite builder benchmark worker exceeded {WorkerDeadline.Hang.TotalMinutes} minutes.");
         }
 
         string output = await outputTask.ConfigureAwait(false);

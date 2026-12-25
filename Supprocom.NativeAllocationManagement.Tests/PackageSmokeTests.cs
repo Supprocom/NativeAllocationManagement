@@ -6,16 +6,500 @@ using Xunit.Abstractions;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
-public sealed class PackageSmokeTests
+// The package (packed once per process) and the helpers of the package consumer tests. The tests are
+// in the classes below, which run side by side.
+#pragma warning disable CA1515 // Base class of public xUnit test classes.
+public abstract class PackageSmokeTestsBase : IClassFixture<PackageCompilerServer>
+#pragma warning restore CA1515
 {
+    // Only catches a hung child process: the suite as a whole has its own time limit.
+    internal static readonly int ProcessTimeoutSeconds = (int)TestDeadline.Hang.TotalSeconds;
+
+    // One compiler server for this test process's builds, under a pipe name nobody else uses.
+    internal static readonly string CompilerServerId = "nam-" + Guid.NewGuid().ToString("N");
+
+    private static readonly string CompilerServerProperties =
+        "-p:UseSharedCompilation=true -p:SharedCompilationId=" + CompilerServerId;
+
     private static readonly SemaphoreSlim PackageGate = new(1, 1);
     private static PackageEvidence? _package;
     private static readonly System.Text.Json.JsonSerializerOptions SymbolJsonOptions = new() { WriteIndented = true };
-    private readonly ITestOutputHelper _output;
+    private protected readonly ITestOutputHelper _output;
 
-    public PackageSmokeTests(ITestOutputHelper output)
+    protected PackageSmokeTestsBase(ITestOutputHelper output)
     {
         _output = output;
+    }
+
+    private protected async Task RunPublishedConsumerAsync(bool nativeAot)
+    {
+        PackageEvidence package = await GetPackageAsync().ConfigureAwait(true);
+        WriteEvidence(package);
+        string root = CreateConsumerRoot();
+        try
+        {
+            string rid = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier;
+            _output.WriteLine($"deploymentRid={rid};nativeAot={nativeAot};coldPublishDeadlineSeconds={ProcessTimeoutSeconds}");
+            WriteConsumerProject(root, package, excludeAnalyzer: false, suppressDiagnostics: false,
+                executable: true, treatWarningsAsErrors: true);
+            string project = Path.Combine(root, "Consumer.csproj");
+            XDocument deployment = XDocument.Load(project);
+            XElement properties = deployment.Root!.Element("PropertyGroup")!;
+            properties.Add(new XElement("RuntimeIdentifier", rid), new XElement("SelfContained", "true"),
+                new XElement("PublishTrimmed", "true"), new XElement("TrimMode", "full"),
+                new XElement("PublishAot", nativeAot ? "true" : "false"),
+                new XElement("TrimmerSingleWarn", "false"), new XElement("ILLinkTreatWarningsAsErrors", "true"));
+            deployment.Root.Add(new XElement("ItemGroup",
+                new XElement("TrimmerRootAssembly", new XAttribute("Include", "Supprocom.NativeAllocationManagement"))));
+            deployment.Save(project);
+            await WriteGeneratedRuntimeSourcesAsync(root).ConfigureAwait(true);
+            string configuration = Path.Combine(root, "NuGet.config");
+            await File.WriteAllTextAsync(configuration, PackageFixtureEvidence.RestoreConfiguration(package.SourceDirectory)).ConfigureAwait(true);
+            CommandResult restore = await RunDotnetAsync(
+                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(root, ".packages")}\" --configfile \"{configuration}\"", root).ConfigureAwait(true);
+            Assert.True(restore.ExitCode == 0, restore.Output);
+            string published = Path.Combine(root, "published");
+            CommandResult publish = await RunDotnetAsync(
+                $"publish \"{project}\" -c Release --no-restore --nologo --self-contained true -o \"{published}\" {CompilerServerProperties}", root).ConfigureAwait(true);
+            Assert.True(publish.ExitCode == 0, publish.Output);
+            string executable = Path.Combine(published, OperatingSystem.IsWindows() ? "Consumer.exe" : "Consumer");
+            Assert.True(File.Exists(executable), publish.Output);
+            CommandResult execution = await RunProcessAsync(executable, string.Empty, root).ConfigureAwait(true);
+            Assert.True(execution.ExitCode == 0, execution.Output);
+            Assert.Contains("generatedRuntimeModels=passed;seeds=3;projectReferences=0", execution.Output, StringComparison.Ordinal);
+            Assert.Contains("generatedBoundaryModels=passed;seeds=4;families=3;tracing-modes=2", execution.Output, StringComparison.Ordinal);
+            Assert.Contains($"dynamicCodeSupported={!nativeAot}", execution.Output, StringComparison.Ordinal);
+            Assert.Contains($"hostRid={rid}", execution.Output, StringComparison.Ordinal);
+            _output.WriteLine($"publishedExecutable={executable}");
+            using FileStream executableBytes = File.OpenRead(executable);
+            byte[] executableHash = await SHA256.HashDataAsync(executableBytes).ConfigureAwait(true);
+            _output.WriteLine($"publishedExecutableSha256={Convert.ToHexString(executableHash)}");
+            if (RetainPackageEvidence && PackageFixtureEvidence.RetainArchive(root, "executed-package-consumer") is { } consumerArchive)
+                _output.WriteLine($"durableConsumerArchive={consumerArchive}");
+        }
+        finally { DeleteConsumerRoot(root); }
+    }
+
+    private protected static Task<CommandResult> BuildConsumerAsync(string consumerRoot, string extraArguments = "")
+        => RunDotnetAsync(
+            $"build \"{Path.Combine(consumerRoot, "Consumer.csproj")}\" --no-restore --nologo {CompilerServerProperties}{extraArguments}",
+            consumerRoot);
+
+    // The built program itself: `dotnet run` would start the CLI and MSBuild only to start it.
+    private protected static Task<CommandResult> RunConsumerAsync(string consumerRoot, string arguments = "")
+        => RunDotnetAsync($"\"{PackageFixtureEvidence.ConsumerAssembly(consumerRoot)}\" {arguments}", consumerRoot);
+
+    private protected static async Task WriteGeneratedRuntimeSourcesAsync(string root)
+    {
+        string project = Path.Combine(root, "Consumer.csproj");
+        XDocument generatedProject = XDocument.Load(project);
+        // This fixture's actual SafeBuffer provider is the explicit unsafe
+        // registration boundary, not an escaping unsafe ordinary consumer.
+        generatedProject.Root!.Element("PropertyGroup")!.Add(new XElement("AllowUnsafeBlocks", "true"));
+        generatedProject.Save(project);
+        string ownershipDiagnostics = string.Join(", ", new Analyzers.NativeAllocationAnalyzer().SupportedDiagnostics
+            .Select(static descriptor => descriptor.Id).Order(StringComparer.Ordinal));
+        foreach (string source in new[] { "NativeGeneratedScenarios.cs", "NativeGeneratedScenarios.Concurrent.cs",
+            "NativeGeneratedScenarios.StorageBoundaries.cs", "NativeGeneratedScenarios.MappedBoundaries.cs" })
+        {
+            string text = await File.ReadAllTextAsync(Path.Combine(RepositoryTestPaths.Root, "Supprocom.NativeAllocationManagement.Tests", source)).ConfigureAwait(false);
+            // Adversarial stored aliases/forwarding test runtime guards with the
+            // actual bundled analyzer loaded. No deployment warning is suppressed.
+            await File.WriteAllTextAsync(Path.Combine(root, source),
+                $"#pragma warning disable {ownershipDiagnostics}\n" + text).ConfigureAwait(false);
+        }
+        await File.WriteAllTextAsync(Path.Combine(root, "Program.cs"), """
+            using Supprocom.NativeAllocationManagement.Tests;
+            public static class Consumer
+            {
+                public static async System.Threading.Tasks.Task<int> Main()
+                {
+                    System.Console.WriteLine($"hostRid={System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier}");
+                    System.Console.WriteLine($"dynamicCodeSupported={System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported}");
+                    foreach (int seed in new[] { 17, 101, 379 })
+                    {
+                        System.Console.WriteLine($"seed={seed}");
+                        NativeGeneratedScenarios.RunAdmission(seed, 2048, System.Console.WriteLine);
+                        NativeGeneratedScenarios.RunSharing(seed, 512, System.Console.WriteLine);
+                        NativeGeneratedScenarios.RunPreparedPool(seed, 512, System.Console.WriteLine);
+                        NativeGeneratedScenarios.RunPreparedArena(seed, 512, System.Console.WriteLine);
+                        NativeGeneratedScenarios.RunLayouts(seed, 64, System.Console.WriteLine);
+                        NativeGeneratedScenarios.RunOutliers(seed, 128, System.Console.WriteLine);
+                        NativeGeneratedScenarios.RunDirectOwners(seed, 128, System.Console.WriteLine);
+                        await NativeGeneratedScenarios.RunSharingSchedulesAsync(seed, 32, System.Console.WriteLine);
+                        await NativeGeneratedScenarios.RunBorrowReturnSchedulesAsync(seed, 16, System.Console.WriteLine);
+                    }
+                    System.Console.WriteLine("generatedRuntimeModels=passed;seeds=3;projectReferences=0");
+                    foreach (int seed in new[] { 23, 149, 541, 887 })
+                    {
+                        foreach (int traceCapacity in new[] { 0, 64 })
+                        {
+                            NativeGeneratedScenarios.RunSparsePageReuse(seed, 32, traceCapacity, System.Console.WriteLine);
+                            NativeGeneratedScenarios.RunTighterGrowthAtTheCap(seed, 32, traceCapacity, System.Console.WriteLine);
+                            NativeGeneratedScenarios.RunMappedCompositeFailures(seed, 16, traceCapacity, System.Console.WriteLine);
+                        }
+                    }
+                    System.Console.WriteLine("generatedBoundaryModels=passed;seeds=4;families=3;tracing-modes=2");
+                    return 0;
+                }
+            }
+            """).ConfigureAwait(false);
+    }
+
+    private protected void WriteEvidence(PackageEvidence package)
+    {
+        _output.WriteLine($"package={package.Path}");
+        _output.WriteLine($"version={package.Version}");
+        _output.WriteLine($"commit={package.RepositoryCommit}");
+        _output.WriteLine($"artifactSha256={package.ArtifactSha256}");
+        _output.WriteLine($"runtimeSha256={package.RuntimeAssemblySha256}");
+        _output.WriteLine($"analyzerSha256={package.AnalyzerAssemblySha256}");
+        _output.WriteLine($"codeFixSha256={package.CodeFixAssemblySha256}");
+        _output.WriteLine($"symbols={package.SymbolPath}");
+        _output.WriteLine($"symbolsSha256={package.SymbolArtifactSha256}");
+        _output.WriteLine($"symbolVerification={Path.Combine(package.SourceDirectory, "symbols-verification.json")}");
+        if (RetainPackageEvidence && PackageFixtureEvidence.RetainArchive(package.SourceDirectory, "verified-package-pair") is { } packageArchive)
+            _output.WriteLine($"durablePackageArchive={packageArchive}");
+    }
+
+    private protected static void WriteConsumerProject(
+        string consumerRoot,
+        PackageEvidence package,
+        bool excludeAnalyzer,
+        bool suppressDiagnostics,
+        bool executable = false,
+        bool treatWarningsAsErrors = false)
+    {
+        File.WriteAllText(Path.Combine(consumerRoot, "NuGet.config"),
+            PackageFixtureEvidence.RestoreConfiguration(package.SourceDirectory));
+        string analyzerAssets = excludeAnalyzer ? " ExcludeAssets=\"analyzers\"" : string.Empty;
+        string outputType = executable || suppressDiagnostics ? "Exe" : "Library";
+        string warningsAsErrors = treatWarningsAsErrors
+            ? "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
+            : string.Empty;
+        string analyzerRemovalTarget = excludeAnalyzer
+            ? """
+              <Target Name="RemoveBundledAnalyzerAsset" BeforeTargets="NAMVerifyAnalyzerPresence">
+                <ItemGroup>
+                  <Analyzer Remove="@(Analyzer)" />
+                </ItemGroup>
+              </Target>
+            """
+            : string.Empty;
+        string noWarn = suppressDiagnostics
+            ? "<NoWarn>$(NoWarn);NAM1003;NAM1004;NAM1007;NAM1009;NAM1017</NoWarn>"
+            : string.Empty;
+        File.WriteAllText(
+            Path.Combine(consumerRoot, "Consumer.csproj"),
+            $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <OutputType>{outputType}</OutputType>
+                <TargetFramework>net10.0</TargetFramework>
+                <ImplicitUsings>enable</ImplicitUsings>
+                <Nullable>enable</Nullable>
+                {noWarn}
+                {warningsAsErrors}
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Supprocom.NativeAllocationManagement" Version="{package.Version}"{analyzerAssets} />
+                <!-- Consumers verify per-event process counters, which are opt-in. -->
+                <RuntimeHostConfigurationOption Include="Supprocom.NativeAllocationManagement.DetailedCounters" Value="true" />
+              </ItemGroup>
+              {analyzerRemovalTarget}
+            </Project>
+            """);
+    }
+
+    // One restore per distinct Consumer.csproj: a later consumer with the same project text takes a copy
+    // of that restore's obj folder, which names the first consumer's package folder. The classes run side by
+    // side, so the dictionary is read and filled under RestoreGate; a filled template is only read.
+    private static readonly SemaphoreSlim RestoreGate = new(1, 1);
+    private static readonly Dictionary<string, string> RestoredConsumers = new(StringComparer.Ordinal);
+
+    private protected static async Task<CommandResult> RestoreConsumerAsync(string consumerRoot, PackageEvidence package)
+    {
+        string project = Path.Combine(consumerRoot, "Consumer.csproj");
+        string key = await File.ReadAllTextAsync(project).ConfigureAwait(true);
+        string? template;
+        await RestoreGate.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            if (!RestoredConsumers.TryGetValue(key, out template))
+            {
+                template = Path.Combine(Path.GetTempPath(), "nam-package-restored-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(template);
+                foreach (string name in new[] { "Consumer.csproj", "Directory.Build.props" })
+                    File.Copy(Path.Combine(consumerRoot, name), Path.Combine(template, name));
+                CommandResult restored = await RunDotnetAsync(
+                    $"restore \"{Path.Combine(template, "Consumer.csproj")}\" --nologo --force --no-cache --packages \"{Path.Combine(template, ".packages")}\" --source \"{package.SourceDirectory}\"",
+                    template).ConfigureAwait(true);
+                if (restored.ExitCode != 0) return restored;
+                RestoredConsumers.Add(key, template);
+            }
+        }
+        finally
+        {
+            RestoreGate.Release();
+        }
+
+        // BuildProperties puts obj under .build (artifacts layout).
+        foreach (string file in Directory.EnumerateFiles(Path.Combine(template, ".build", "obj"), "*", SearchOption.AllDirectories))
+        {
+            string target = Path.Combine(consumerRoot, Path.GetRelativePath(template, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target);
+        }
+
+        return new CommandResult(0, string.Empty);
+    }
+
+    private protected static async Task<PackageEvidence> GetPackageAsync()
+    {
+        await PackageGate.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            if (_package is not null)
+            {
+                return _package;
+            }
+
+            string repositoryRoot = FindRepositoryRoot();
+            string version = "0.1.0-smoke."
+                + Guid.NewGuid().ToString("N")[..12];
+            string packageDirectory = Path.Combine(Path.GetTempPath(), "nam-package-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(packageDirectory);
+            string packagePath = Path.Combine(packageDirectory, $"Supprocom.NativeAllocationManagement.{version}.nupkg");
+            CommandResult pack = await RunDotnetAsync(
+                $"pack Supprocom.NativeAllocationManagement\\Supprocom.NativeAllocationManagement.csproj --no-restore --nologo -c Release -p:PackageVersion={version} -p:PackageOutputPath=\"{packageDirectory}\" {CompilerServerProperties}",
+                repositoryRoot).ConfigureAwait(true);
+            Assert.True(pack.ExitCode == 0, pack.Output);
+            Assert.True(File.Exists(packagePath), pack.Output);
+
+            PackageEvidence evidence = ReadPackage(packagePath, packageDirectory, version);
+            string expectedCommit = await ReadGitHeadAsync(repositoryRoot).ConfigureAwait(true);
+            Assert.Equal(expectedCommit, evidence.RepositoryCommit);
+            _package = evidence;
+            return evidence;
+        }
+        finally
+        {
+            PackageGate.Release();
+        }
+    }
+
+    private protected static PackageEvidence ReadPackage(string packagePath, string sourceDirectory, string version)
+    {
+        using FileStream stream = File.OpenRead(packagePath);
+        string artifactHash = Convert.ToHexString(SHA256.HashData(stream));
+        stream.Position = 0;
+        using ZipArchive archive = new(stream, ZipArchiveMode.Read, leaveOpen: false);
+        ZipArchiveEntry nuspecEntry = archive.GetEntry("Supprocom.NativeAllocationManagement.nuspec")
+            ?? throw new InvalidDataException("The package does not contain its nuspec.");
+        using StreamReader reader = new(nuspecEntry.Open());
+        XDocument nuspec = XDocument.Parse(reader.ReadToEnd());
+        string commit = nuspec.Descendants().First(element => string.Equals(element.Name.LocalName, "repository", StringComparison.Ordinal)).Attribute("commit")?.Value
+            ?? throw new InvalidDataException("The package nuspec does not contain repository commit metadata.");
+        string authors = nuspec.Descendants().First(element => string.Equals(element.Name.LocalName, "authors", StringComparison.Ordinal)).Value;
+        string description = nuspec.Descendants().First(element => string.Equals(element.Name.LocalName, "description", StringComparison.Ordinal)).Value;
+        XElement licenseElement = nuspec.Descendants().First(element => string.Equals(element.Name.LocalName, "license", StringComparison.Ordinal));
+        string license = licenseElement.Attribute("type")?.Value
+            ?? throw new InvalidDataException("The package nuspec does not contain license metadata.");
+        Assert.Equal("Supprocom", authors);
+        Assert.DoesNotContain("Package Description", description, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("file", license);
+        Assert.Equal("PACKAGE-LICENSE.txt", licenseElement.Value);
+        string runtimeHash = HashEntry(archive, "lib/net10.0/Supprocom.NativeAllocationManagement.dll");
+        string analyzerHash = HashEntry(archive, "analyzers/dotnet/cs/Supprocom.NativeAllocationManagement.Analyzers.dll");
+        string codeFixHash = HashEntry(archive, "analyzers/dotnet/cs/Supprocom.NativeAllocationManagement.CodeFixes.dll");
+        Assert.DoesNotContain(nuspec.Descendants(), static element => string.Equals(element.Name.LocalName, "dependency", StringComparison.Ordinal));
+        string symbolPath = Path.ChangeExtension(packagePath, ".snupkg");
+        using FileStream symbolStream = File.OpenRead(symbolPath);
+        string symbolHash = Convert.ToHexString(SHA256.HashData(symbolStream));
+        symbolStream.Position = 0;
+        using ZipArchive symbols = new(symbolStream, ZipArchiveMode.Read, leaveOpen: false);
+        using StreamReader symbolNuspecReader = new(symbols.GetEntry("Supprocom.NativeAllocationManagement.nuspec")!.Open());
+        XDocument symbolNuspec = XDocument.Parse(symbolNuspecReader.ReadToEnd());
+        Assert.Equal("Supprocom.NativeAllocationManagement", symbolNuspec.Descendants()
+            .First(static element => string.Equals(element.Name.LocalName, "id", StringComparison.Ordinal)).Value);
+        Assert.Equal(version, symbolNuspec.Descendants().First(static element => string.Equals(element.Name.LocalName, "version", StringComparison.Ordinal)).Value);
+        Assert.Equal(commit, symbolNuspec.Descendants().First(static element => string.Equals(element.Name.LocalName, "repository", StringComparison.Ordinal)).Attribute("commit")!.Value);
+        Assert.Contains(symbolNuspec.Descendants(), static element => string.Equals(element.Name.LocalName, "packageType", StringComparison.Ordinal)
+            && string.Equals(element.Attribute("name")?.Value, "SymbolsPackage", StringComparison.Ordinal));
+        List<object> symbolEvidence = [];
+        foreach (string assemblyPath in new[] { "lib/net10.0/Supprocom.NativeAllocationManagement.dll",
+            "analyzers/dotnet/cs/Supprocom.NativeAllocationManagement.Analyzers.dll",
+            "analyzers/dotnet/cs/Supprocom.NativeAllocationManagement.CodeFixes.dll" })
+        {
+            string pdbPath = Path.ChangeExtension(assemblyPath, ".pdb");
+            byte[] assemblyBytes = ReadEntry(archive, assemblyPath);
+            byte[] pdbBytes = ReadEntry(symbols, pdbPath);
+            NativePackageSymbolVerifier.VerifyPair(assemblyBytes, pdbBytes);
+            NativeSymbolSourceEvidence sourceEvidence = NativePackageSymbolVerifier.VerifySource(pdbBytes, FindRepositoryRoot(), commit);
+            string pdbHash = Convert.ToHexString(SHA256.HashData(pdbBytes));
+            if (assemblyPath.StartsWith("analyzers/", StringComparison.Ordinal))
+                Assert.Equal(pdbHash, HashEntry(archive, pdbPath));
+            symbolEvidence.Add(new
+            {
+                AssemblyPath = assemblyPath,
+                PdbPath = pdbPath,
+                PdbLength = pdbBytes.Length,
+                PdbSHA256 = pdbHash,
+                Source = sourceEvidence
+            });
+        }
+        Assert.Equal(3, symbols.Entries.Count(static entry => entry.FullName.EndsWith(".pdb", StringComparison.Ordinal)));
+        Assert.DoesNotContain(symbols.Entries, static entry => entry.FullName.EndsWith(".dll", StringComparison.Ordinal));
+        File.WriteAllText(Path.Combine(sourceDirectory, "symbols-verification.json"),
+            System.Text.Json.JsonSerializer.Serialize(symbolEvidence, SymbolJsonOptions));
+        return new PackageEvidence(packagePath, sourceDirectory, version, commit, artifactHash, runtimeHash, analyzerHash, codeFixHash,
+            symbolPath, symbolHash);
+    }
+
+    private protected static byte[] ReadEntry(ZipArchive archive, string name)
+    {
+        ZipArchiveEntry entry = archive.GetEntry(name) ?? throw new InvalidDataException($"The package does not contain {name}.");
+        using Stream content = entry.Open();
+        using MemoryStream result = new();
+        content.CopyTo(result);
+        return result.ToArray();
+    }
+
+    private protected static string HashEntry(ZipArchive archive, string name)
+    {
+        ZipArchiveEntry entry = archive.GetEntry(name) ?? throw new InvalidDataException($"The package does not contain {name}.");
+        using Stream content = entry.Open();
+        return Convert.ToHexString(SHA256.HashData(content));
+    }
+
+    private protected static async Task<string> ReadGitHeadAsync(string repositoryRoot)
+    {
+        CommandResult result = await RunProcessAsync("git", "rev-parse HEAD", repositoryRoot).ConfigureAwait(true);
+        Assert.Equal(0, result.ExitCode);
+        return result.Output.Trim();
+    }
+
+    internal static async Task<CommandResult> RunDotnetAsync(string arguments, string workingDirectory)
+    {
+        return await RunProcessAsync(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet", arguments, workingDirectory).ConfigureAwait(true);
+    }
+
+    internal static async Task<CommandResult> RunProcessAsync(string fileName, string arguments, string workingDirectory)
+    {
+        int timeoutSeconds = ProcessTimeoutSeconds;
+        string? evidence = PackageFixtureEvidence.Begin(workingDirectory, RetainPackageEvidence);
+        using Process process = new()
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = fileName,
+                Arguments = arguments,
+                WorkingDirectory = workingDirectory,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            }
+        };
+
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        try
+        {
+            Assert.True(process.Start(), $"The {fileName} process did not start.");
+        }
+        catch (System.ComponentModel.Win32Exception exception)
+        {
+            await PackageFixtureEvidence.CompleteAsync(evidence, fileName, arguments, workingDirectory, startedAt,
+                exitCode: null, timedOut: false, string.Empty, exception.ToString(), timeoutSeconds).ConfigureAwait(true);
+            throw;
+        }
+        Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderr = process.StandardError.ReadToEndAsync();
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(timeoutSeconds));
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException exception)
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            await PackageFixtureEvidence.CompleteAsync(evidence, fileName, arguments, workingDirectory, startedAt,
+                process.HasExited ? process.ExitCode : null, timedOut: true,
+                await stdout.ConfigureAwait(true), await stderr.ConfigureAwait(true), timeoutSeconds).ConfigureAwait(true);
+            throw new TimeoutException($"{fileName} {arguments} exceeded the {timeoutSeconds} second smoke-test timeout.", exception);
+        }
+
+        string standardOutput = await stdout.ConfigureAwait(true);
+        string standardError = await stderr.ConfigureAwait(true);
+        await PackageFixtureEvidence.CompleteAsync(evidence, fileName, arguments, workingDirectory, startedAt,
+            process.ExitCode, timedOut: false, standardOutput, standardError, timeoutSeconds,
+            Environment.GetEnvironmentVariable("NAM_DURABLE_PACKAGE_EVIDENCE_ROOT")).ConfigureAwait(true);
+        string output = standardOutput + Environment.NewLine + standardError;
+        return new CommandResult(process.ExitCode, output);
+    }
+
+    private protected static bool RetainPackageEvidence => PackageFixtureEvidence.IsEnabled(
+        Environment.GetEnvironmentVariable("NAM_RETAIN_PACKAGE_EVIDENCE"));
+
+    private protected static string FindRepositoryRoot()
+        => RepositoryTestPaths.Root;
+
+    private protected string CreateConsumerRoot()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "nam-package-smoke-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        File.WriteAllText(Path.Combine(path, "Directory.Build.props"), PackageFixtureEvidence.BuildProperties);
+        _output.WriteLine($"consumerRoot={path}");
+        return path;
+    }
+
+    private protected static void DeleteConsumerRoot(string path)
+    {
+        if (RetainPackageEvidence) return;
+        if (Directory.Exists(path))
+        {
+            Directory.Delete(path, recursive: true);
+        }
+    }
+
+    private protected sealed record PackageEvidence(
+        string Path,
+        string SourceDirectory,
+        string Version,
+        string RepositoryCommit,
+        string ArtifactSha256,
+        string RuntimeAssemblySha256,
+        string AnalyzerAssemblySha256,
+        string CodeFixAssemblySha256,
+        string SymbolPath,
+        string SymbolArtifactSha256);
+
+    internal sealed class CommandResult
+    {
+        internal CommandResult(int exitCode, string output)
+        {
+            ExitCode = exitCode;
+            Output = output;
+        }
+
+        internal int ExitCode { get; }
+        internal string Output { get; }
+    }
+}
+
+[ParallelTests]
+public sealed class PackageSmokeTestsOracles : PackageSmokeTestsBase
+{
+    public PackageSmokeTestsOracles(ITestOutputHelper output)
+        : base(output)
+    {
     }
 
     [Theory]
@@ -45,10 +529,9 @@ public sealed class PackageSmokeTests
                 }
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"", consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode != 0, build.Output);
             Assert.Contains("error NAM1003", build.Output, StringComparison.Ordinal);
             Assert.DoesNotContain("error CS", build.Output, StringComparison.Ordinal);
@@ -80,12 +563,11 @@ public sealed class PackageSmokeTests
                 Console.WriteLine("lease-replacement completed=2 value=2");
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"", consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
             Assert.Contains("lease-replacement completed=2 value=2", run.Output, StringComparison.Ordinal);
         }
@@ -122,12 +604,11 @@ public sealed class PackageSmokeTests
                 System.Console.WriteLine("event-oracle normal-families=7 event-fields=12 tracing-modes=2 histories=complete cleanup=complete");
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"", consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
             Assert.Contains("event-oracle normal-families=7 event-fields=12 tracing-modes=2 histories=complete cleanup=complete", run.Output, StringComparison.Ordinal);
         }
@@ -160,12 +641,11 @@ public sealed class PackageSmokeTests
                 System.Console.WriteLine("layout-oracle schemas=2 fields=24 nested-fields=38 tracing-modes=2 paths=prepared,moved,detached,empty cleanup=complete");
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"", consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
             Assert.Contains("layout-oracle schemas=2 fields=24 nested-fields=38 tracing-modes=2 paths=prepared,moved,detached,empty cleanup=complete", run.Output, StringComparison.Ordinal);
         }
@@ -201,12 +681,11 @@ public sealed class PackageSmokeTests
                 System.Console.WriteLine("owner-oracle schemas=2 fields=47 tracing-modes=2 paths=builder,workspace,pool,arena,region,roots cleanup=complete");
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"", consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
             Assert.Contains("owner-oracle schemas=2 fields=47 tracing-modes=2 paths=builder,workspace,pool,arena,region,roots cleanup=complete", run.Output, StringComparison.Ordinal);
         }
@@ -239,12 +718,11 @@ public sealed class PackageSmokeTests
                 System.Console.WriteLine("trace-oracle schemas=1 fields=12 tracing-modes=3 paths=growth,reservation,ownerless,generation-zero cleanup=complete");
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"", consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
             Assert.Contains("trace-oracle schemas=1 fields=12 tracing-modes=3 paths=growth,reservation,ownerless,generation-zero cleanup=complete", run.Output, StringComparison.Ordinal);
         }
@@ -278,12 +756,11 @@ public sealed class PackageSmokeTests
                 System.Console.WriteLine("capacity-oracle schemas=3 fields=45 tracing-modes=2 paths=pages,lanes,retention cleanup=complete");
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"", consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
             Assert.Contains("capacity-oracle schemas=3 fields=45 tracing-modes=2 paths=pages,lanes,retention cleanup=complete", run.Output, StringComparison.Ordinal);
         }
@@ -313,12 +790,11 @@ public sealed class PackageSmokeTests
                 System.Console.WriteLine("admission-oracle schemas=3 fields=60 modes=2 paths=reservation,activation,unique cleanup=complete");
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"", consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
             Assert.Contains("admission-oracle schemas=3 fields=60 modes=2 paths=reservation,activation,unique cleanup=complete", run.Output, StringComparison.Ordinal);
         }
@@ -346,12 +822,11 @@ public sealed class PackageSmokeTests
                 System.Console.WriteLine("sharing-oracle schemas=1 fields=26 modes=2 paths=share,weak,slice,detach cleanup=complete");
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"", consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
             Assert.Contains("sharing-oracle schemas=1 fields=26 modes=2 paths=share,weak,slice,detach cleanup=complete", run.Output, StringComparison.Ordinal);
         }
@@ -378,12 +853,11 @@ public sealed class PackageSmokeTests
                 System.Console.WriteLine("process-oracle schemas=1 fields=20 paths=workspace,builder,transfer cleanup=complete");
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"", consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
             Assert.Contains("process-oracle schemas=1 fields=20 paths=workspace,builder,transfer cleanup=complete", run.Output, StringComparison.Ordinal);
         }
@@ -411,16 +885,24 @@ public sealed class PackageSmokeTests
                 System.Console.WriteLine("budget-oracle schemas=1 fields=19 modes=2 paths=builder,pending,prepared");
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"", consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
             Assert.Contains("budget-oracle schemas=1 fields=19 modes=2 paths=builder,pending,prepared", run.Output, StringComparison.Ordinal);
         }
         finally { DeleteConsumerRoot(consumerRoot); }
+    }
+}
+
+[ParallelTests]
+public sealed class PackageSmokeTestsOwners : PackageSmokeTestsBase
+{
+    public PackageSmokeTestsOwners(ITestOutputHelper output)
+        : base(output)
+    {
     }
 
     [Fact]
@@ -474,19 +956,13 @@ public sealed class PackageSmokeTests
             string project = Path.Combine(
                 consumerRoot,
                 "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync(
-                $"build \"{project}\" --no-restore --nologo",
-                consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
 
-            CommandResult run = await RunDotnetAsync(
-                $"run --project \"{project}\" --no-build --no-restore",
-                consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
         }
         finally
@@ -578,9 +1054,7 @@ public sealed class PackageSmokeTests
                 consumerRoot);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync(
-                $"build \"{Path.Combine(consumerRoot, "Consumer.csproj")}\" --no-restore --nologo",
-                consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
         }
         finally
@@ -701,13 +1175,11 @@ public sealed class PackageSmokeTests
                 }
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             _output.WriteLine(run.Output);
             Assert.True(run.ExitCode == 0, run.Output);
             await File.WriteAllTextAsync(program,
@@ -734,7 +1206,7 @@ public sealed class PackageSmokeTests
                     }
                 }
                 """);
-            CommandResult invalid = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo -t:Rebuild", consumerRoot);
+            CommandResult invalid = await BuildConsumerAsync(consumerRoot, " -t:Rebuild");
             _output.WriteLine(invalid.Output);
             Assert.NotEqual(0, invalid.ExitCode);
             Assert.Contains("error NAM1029", invalid.Output, StringComparison.OrdinalIgnoreCase);
@@ -805,19 +1277,13 @@ public sealed class PackageSmokeTests
             string project = Path.Combine(
                 consumerRoot,
                 "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult validBuild = await RunDotnetAsync(
-                $"build \"{project}\" --no-restore --nologo",
-                consumerRoot);
+            CommandResult validBuild = await BuildConsumerAsync(consumerRoot);
             Assert.True(validBuild.ExitCode == 0, validBuild.Output);
 
-            CommandResult run = await RunDotnetAsync(
-                $"run --project \"{project}\" --no-build --no-restore",
-                consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
 
             await File.WriteAllTextAsync(
@@ -860,9 +1326,7 @@ public sealed class PackageSmokeTests
                 }
                 """);
 
-            CommandResult invalidBuild = await RunDotnetAsync(
-                $"build \"{project}\" --no-restore --nologo -t:Rebuild",
-                consumerRoot);
+            CommandResult invalidBuild = await BuildConsumerAsync(consumerRoot, " -t:Rebuild");
             Assert.True(
                 invalidBuild.ExitCode != 0,
                 invalidBuild.Output);
@@ -1156,14 +1620,13 @@ public sealed class PackageSmokeTests
                 }
                 """);
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"", consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             _output.WriteLine(restore.Output);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             _output.WriteLine(build.Output);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             _output.WriteLine(run.Output);
             Assert.True(run.ExitCode == 0, run.Output);
             await File.WriteAllTextAsync(program,
@@ -1179,7 +1642,7 @@ public sealed class PackageSmokeTests
                     }
                 }
                 """);
-            CommandResult invalid = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo -t:Rebuild", consumerRoot);
+            CommandResult invalid = await BuildConsumerAsync(consumerRoot, " -t:Rebuild");
             _output.WriteLine(invalid.Output);
             Assert.NotEqual(0, invalid.ExitCode);
             Assert.Contains("error NAM1050", invalid.Output, StringComparison.OrdinalIgnoreCase);
@@ -1196,7 +1659,7 @@ public sealed class PackageSmokeTests
                     }
                 }
                 """);
-            CommandResult invalidArena = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo -t:Rebuild", consumerRoot);
+            CommandResult invalidArena = await BuildConsumerAsync(consumerRoot, " -t:Rebuild");
             _output.WriteLine(invalidArena.Output);
             Assert.NotEqual(0, invalidArena.ExitCode);
             Assert.Contains("error NAM1050", invalidArena.Output, StringComparison.OrdinalIgnoreCase);
@@ -1213,7 +1676,7 @@ public sealed class PackageSmokeTests
                     }
                 }
                 """);
-            CommandResult invalidAdmission = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo -t:Rebuild", consumerRoot);
+            CommandResult invalidAdmission = await BuildConsumerAsync(consumerRoot, " -t:Rebuild");
             _output.WriteLine(invalidAdmission.Output);
             Assert.NotEqual(0, invalidAdmission.ExitCode);
             Assert.Contains("error NAM1050", invalidAdmission.Output, StringComparison.OrdinalIgnoreCase);
@@ -1232,7 +1695,7 @@ public sealed class PackageSmokeTests
                     }
                 }
                 """);
-            CommandResult invalidLayout = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo -t:Rebuild", consumerRoot);
+            CommandResult invalidLayout = await BuildConsumerAsync(consumerRoot, " -t:Rebuild");
             _output.WriteLine(invalidLayout.Output);
             Assert.NotEqual(0, invalidLayout.ExitCode);
             Assert.Contains("error NAM1050", invalidLayout.Output, StringComparison.OrdinalIgnoreCase);
@@ -1257,7 +1720,7 @@ public sealed class PackageSmokeTests
                     }
                 }
                 """);
-            CommandResult invalidGroup = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo -t:Rebuild", consumerRoot);
+            CommandResult invalidGroup = await BuildConsumerAsync(consumerRoot, " -t:Rebuild");
             _output.WriteLine(invalidGroup.Output);
             Assert.NotEqual(0, invalidGroup.ExitCode);
             Assert.Contains("error NAM1050", invalidGroup.Output, StringComparison.OrdinalIgnoreCase);
@@ -1277,7 +1740,7 @@ public sealed class PackageSmokeTests
                     }
                 }
                 """);
-            CommandResult invalidSharing = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo -t:Rebuild", consumerRoot);
+            CommandResult invalidSharing = await BuildConsumerAsync(consumerRoot, " -t:Rebuild");
             _output.WriteLine(invalidSharing.Output);
             Assert.NotEqual(0, invalidSharing.ExitCode);
             Assert.Contains("error NAM1050", invalidSharing.Output, StringComparison.OrdinalIgnoreCase);
@@ -1296,7 +1759,7 @@ public sealed class PackageSmokeTests
                     }
                 }
                 """);
-            CommandResult sharingAlias = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo -t:Rebuild", consumerRoot);
+            CommandResult sharingAlias = await BuildConsumerAsync(consumerRoot, " -t:Rebuild");
             _output.WriteLine(sharingAlias.Output);
             Assert.NotEqual(0, sharingAlias.ExitCode);
             Assert.Contains("error NAM1021", sharingAlias.Output, StringComparison.OrdinalIgnoreCase);
@@ -1305,6 +1768,20 @@ public sealed class PackageSmokeTests
         {
             DeleteConsumerRoot(consumerRoot);
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    public Task PackageGeneratedRuntimeModelsRunAsActualTrimmedAndNativeBinaries(bool nativeAot)
+        => RunPublishedConsumerAsync(nativeAot);
+}
+
+[ParallelTests]
+public sealed class PackageSmokeTestsDiagnostics : PackageSmokeTestsBase
+{
+    public PackageSmokeTestsDiagnostics(ITestOutputHelper output)
+        : base(output)
+    {
     }
 
     [Fact]
@@ -1379,15 +1856,13 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
 
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
         }
         finally
@@ -1422,12 +1897,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode != 0, build.Output);
             Assert.Contains("NAM1018", build.Output, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("NAM1007", build.Output, StringComparison.OrdinalIgnoreCase);
@@ -1460,12 +1933,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
         }
         finally
@@ -1494,12 +1965,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
             Assert.DoesNotContain("NAM1006", build.Output, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("NAM1012", build.Output, StringComparison.OrdinalIgnoreCase);
@@ -1531,12 +2000,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
             Assert.DoesNotContain("NAM1006", build.Output, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("NAM1010", build.Output, StringComparison.OrdinalIgnoreCase);
@@ -1574,12 +2041,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
             Assert.DoesNotContain("NAM1006", build.Output, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("NAM1012", build.Output, StringComparison.OrdinalIgnoreCase);
@@ -1621,14 +2086,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync(
-                $"build \"{project}\" --no-restore --nologo",
-                consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode != 0, build.Output);
             Assert.Contains("NAM1035", build.Output, StringComparison.OrdinalIgnoreCase);
         }
@@ -1671,14 +2132,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult accepted = await RunDotnetAsync(
-                $"build \"{project}\" --no-restore --nologo",
-                consumerRoot);
+            CommandResult accepted = await BuildConsumerAsync(consumerRoot);
             Assert.True(accepted.ExitCode == 0, accepted.Output);
 
             await File.WriteAllTextAsync(
@@ -1699,9 +2156,7 @@ public sealed class PackageSmokeTests
                 }
                 """);
 
-            CommandResult rejected = await RunDotnetAsync(
-                $"build \"{project}\" --no-restore --nologo",
-                consumerRoot);
+            CommandResult rejected = await BuildConsumerAsync(consumerRoot);
             Assert.True(rejected.ExitCode != 0, rejected.Output);
             Assert.Contains("NAM1006", rejected.Output, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("NAM1035", rejected.Output, StringComparison.OrdinalIgnoreCase);
@@ -1744,12 +2199,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode != 0, build.Output);
             Assert.Contains("NAM1009", build.Output, StringComparison.OrdinalIgnoreCase);
         }
@@ -1784,12 +2237,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode != 0, build.Output);
             Assert.Contains("CS1061", build.Output, StringComparison.OrdinalIgnoreCase);
         }
@@ -1826,12 +2277,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode != 0, build.Output);
             Assert.Contains("CS1061", build.Output, StringComparison.OrdinalIgnoreCase);
         }
@@ -1868,12 +2317,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode != 0, build.Output);
             Assert.Contains("CS1061", build.Output, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("TrimRetainedMemory", build.Output, StringComparison.OrdinalIgnoreCase);
@@ -1924,12 +2371,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode != 0, build.Output);
             string[] diagnostics = build.Output
                 .Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
@@ -1975,9 +2420,7 @@ public sealed class PackageSmokeTests
                 consumerRoot);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync(
-                $"build \"{Path.Combine(consumerRoot, "Consumer.csproj")}\" --no-restore --nologo",
-                consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode != 0, build.Output);
             Assert.True(build.Output.Contains("NAM1004", StringComparison.OrdinalIgnoreCase), build.Output);
         }
@@ -2017,9 +2460,7 @@ public sealed class PackageSmokeTests
                 consumerRoot);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync(
-                $"build \"{Path.Combine(consumerRoot, "Consumer.csproj")}\" --no-restore --nologo",
-                consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode != 0, build.Output);
             Assert.True(build.Output.Contains("NAM9001", StringComparison.OrdinalIgnoreCase), build.Output);
         }
@@ -2060,14 +2501,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult warningBuild = await RunDotnetAsync(
-                $"build \"{project}\" --no-restore --nologo",
-                consumerRoot);
+            CommandResult warningBuild = await BuildConsumerAsync(consumerRoot);
             Assert.True(warningBuild.ExitCode == 0, warningBuild.Output);
             Assert.Contains("warning NAM1017", warningBuild.Output, StringComparison.OrdinalIgnoreCase);
 
@@ -2077,9 +2514,7 @@ public sealed class PackageSmokeTests
                 excludeAnalyzer: false,
                 suppressDiagnostics: false,
                 treatWarningsAsErrors: true);
-            CommandResult errorBuild = await RunDotnetAsync(
-                $"build \"{project}\" --no-restore --nologo",
-                consumerRoot);
+            CommandResult errorBuild = await BuildConsumerAsync(consumerRoot);
             Assert.True(errorBuild.ExitCode != 0, errorBuild.Output);
             Assert.Contains("error NAM1017", errorBuild.Output, StringComparison.OrdinalIgnoreCase);
         }
@@ -2116,14 +2551,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync(
-                $"build \"{project}\" --no-restore --nologo",
-                consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode != 0, build.Output);
             Assert.Contains("error NAM1007", build.Output, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("NAM1017", build.Output, StringComparison.OrdinalIgnoreCase);
@@ -2132,6 +2563,20 @@ public sealed class PackageSmokeTests
         {
             DeleteConsumerRoot(consumerRoot);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    public Task PackageGeneratedRuntimeModelsRunAsActualTrimmedAndNativeBinaries(bool nativeAot)
+        => RunPublishedConsumerAsync(nativeAot);
+}
+
+[ParallelTests]
+public sealed class PackageSmokeTestsGuards : PackageSmokeTestsBase
+{
+    public PackageSmokeTestsGuards(ITestOutputHelper output)
+        : base(output)
+    {
     }
 
     [Fact]
@@ -2162,14 +2607,10 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult warningBuild = await RunDotnetAsync(
-                $"build \"{project}\" --no-restore --nologo",
-                consumerRoot);
+            CommandResult warningBuild = await BuildConsumerAsync(consumerRoot);
             Assert.True(warningBuild.ExitCode == 0, warningBuild.Output);
             Assert.Contains("warning NAM1020", warningBuild.Output, StringComparison.OrdinalIgnoreCase);
 
@@ -2179,9 +2620,7 @@ public sealed class PackageSmokeTests
                 excludeAnalyzer: false,
                 suppressDiagnostics: false,
                 treatWarningsAsErrors: true);
-            CommandResult errorBuild = await RunDotnetAsync(
-                $"build \"{project}\" --no-restore --nologo",
-                consumerRoot);
+            CommandResult errorBuild = await BuildConsumerAsync(consumerRoot);
             Assert.True(errorBuild.ExitCode != 0, errorBuild.Output);
             Assert.Contains("error NAM1020", errorBuild.Output, StringComparison.OrdinalIgnoreCase);
         }
@@ -2275,15 +2714,13 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
 
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
         }
         finally
@@ -2366,15 +2803,13 @@ public sealed class PackageSmokeTests
                 """);
 
             string project = Path.Combine(consumerRoot, "Consumer.csproj");
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(consumerRoot, ".packages")}\" --source \"{package.SourceDirectory}\"",
-                consumerRoot);
+            CommandResult restore = await RestoreConsumerAsync(consumerRoot, package);
             Assert.True(restore.ExitCode == 0, restore.Output);
 
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             Assert.True(build.ExitCode == 0, build.Output);
 
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot);
             Assert.True(run.ExitCode == 0, run.Output);
         }
         finally
@@ -2401,10 +2836,10 @@ public sealed class PackageSmokeTests
                 consumerRoot);
             _output.WriteLine(restore.Output);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", consumerRoot);
+            CommandResult build = await BuildConsumerAsync(consumerRoot);
             _output.WriteLine(build.Output);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore -- {package.RuntimeAssemblySha256} {package.AnalyzerAssemblySha256} {package.CodeFixAssemblySha256}", consumerRoot);
+            CommandResult run = await RunConsumerAsync(consumerRoot, $"{package.RuntimeAssemblySha256} {package.AnalyzerAssemblySha256} {package.CodeFixAssemblySha256}");
             _output.WriteLine(run.Output);
             Assert.True(run.ExitCode == 0, run.Output);
             Assert.Contains("packageMefExports=1;codeActions=1;correctedCompilerErrors=0;correctedNamDiagnostics=0", run.Output, StringComparison.Ordinal);
@@ -2443,7 +2878,7 @@ public sealed class PackageSmokeTests
                 """);
             CommandResult restore = await RunDotnetAsync($"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(root, ".packages")}\" --source \"{package.SourceDirectory}\"", root);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult invalid = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", root);
+            CommandResult invalid = await BuildConsumerAsync(root);
             _output.WriteLine(invalid.Output);
             Assert.NotEqual(0, invalid.ExitCode);
             Assert.Contains("NAM1025", invalid.Output, StringComparison.Ordinal);
@@ -2458,7 +2893,7 @@ public sealed class PackageSmokeTests
                     { System.Action<{{type}}> end = owner => { owner.Dispose(); _ = owner.Id; }; }
                 }
                 """);
-            CommandResult valid = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", root);
+            CommandResult valid = await BuildConsumerAsync(root);
             Assert.True(valid.ExitCode == 0, valid.Output);
         }
         finally { DeleteConsumerRoot(root); }
@@ -2477,428 +2912,44 @@ public sealed class PackageSmokeTests
             string project = Path.Combine(root, "Consumer.csproj");
             CommandResult restore = await RunDotnetAsync($"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(root, ".packages")}\" --source \"{package.SourceDirectory}\"", root);
             Assert.True(restore.ExitCode == 0, restore.Output);
-            CommandResult build = await RunDotnetAsync($"build \"{project}\" --no-restore --nologo", root);
+            CommandResult build = await BuildConsumerAsync(root);
             Assert.True(build.ExitCode == 0, build.Output);
-            CommandResult run = await RunDotnetAsync($"run --project \"{project}\" --no-build --no-restore", root);
+            CommandResult run = await RunConsumerAsync(root);
             Assert.True(run.ExitCode == 0, run.Output);
             Assert.Contains("generatedRuntimeModels=passed;seeds=3;projectReferences=0", run.Output, StringComparison.Ordinal);
             Assert.Contains("generatedBoundaryModels=passed;seeds=4;families=3;tracing-modes=2", run.Output, StringComparison.Ordinal);
         }
         finally { DeleteConsumerRoot(root); }
     }
+}
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PackageGeneratedRuntimeModelsRunAsActualTrimmedAndNativeBinaries(bool nativeAot)
+// Shuts the suite's compiler server down when no package test class is left running. A class that
+// starts later builds with the same pipe name, which starts the server again.
+#pragma warning disable CA1515 // xUnit requires fixture classes to be public.
+public sealed class PackageCompilerServer : IAsyncLifetime
+#pragma warning restore CA1515
+{
+    private static int _users;
+
+    public Task InitializeAsync()
     {
-        const int ColdPublishDeadlineSeconds = 300;
-        PackageEvidence package = await GetPackageAsync();
-        WriteEvidence(package);
-        string root = CreateConsumerRoot();
-        try
-        {
-            string rid = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier;
-            _output.WriteLine($"deploymentRid={rid};nativeAot={nativeAot};coldPublishDeadlineSeconds={ColdPublishDeadlineSeconds}");
-            WriteConsumerProject(root, package, excludeAnalyzer: false, suppressDiagnostics: false,
-                executable: true, treatWarningsAsErrors: true);
-            string project = Path.Combine(root, "Consumer.csproj");
-            XDocument deployment = XDocument.Load(project);
-            XElement properties = deployment.Root!.Element("PropertyGroup")!;
-            properties.Add(new XElement("RuntimeIdentifier", rid), new XElement("SelfContained", "true"),
-                new XElement("PublishTrimmed", "true"), new XElement("TrimMode", "full"),
-                new XElement("PublishAot", nativeAot ? "true" : "false"),
-                new XElement("TrimmerSingleWarn", "false"), new XElement("ILLinkTreatWarningsAsErrors", "true"));
-            deployment.Root.Add(new XElement("ItemGroup",
-                new XElement("TrimmerRootAssembly", new XAttribute("Include", "Supprocom.NativeAllocationManagement"))));
-            deployment.Save(project);
-            await WriteGeneratedRuntimeSourcesAsync(root);
-            string configuration = Path.Combine(root, "NuGet.config");
-            await File.WriteAllTextAsync(configuration, PackageFixtureEvidence.RestoreConfiguration(package.SourceDirectory));
-            CommandResult restore = await RunDotnetAsync(
-                $"restore \"{project}\" --nologo --force --no-cache --packages \"{Path.Combine(root, ".packages")}\" --configfile \"{configuration}\"", root);
-            Assert.True(restore.ExitCode == 0, restore.Output);
-            string published = Path.Combine(root, "published");
-            CommandResult publish = await RunDotnetAsync(
-                $"publish \"{project}\" -c Release --no-restore --nologo --self-contained true -o \"{published}\"", root,
-                ColdPublishDeadlineSeconds);
-            Assert.True(publish.ExitCode == 0, publish.Output);
-            string executable = Path.Combine(published, OperatingSystem.IsWindows() ? "Consumer.exe" : "Consumer");
-            Assert.True(File.Exists(executable), publish.Output);
-            CommandResult execution = await RunProcessAsync(executable, string.Empty, root);
-            Assert.True(execution.ExitCode == 0, execution.Output);
-            Assert.Contains("generatedRuntimeModels=passed;seeds=3;projectReferences=0", execution.Output, StringComparison.Ordinal);
-            Assert.Contains("generatedBoundaryModels=passed;seeds=4;families=3;tracing-modes=2", execution.Output, StringComparison.Ordinal);
-            Assert.Contains($"dynamicCodeSupported={!nativeAot}", execution.Output, StringComparison.Ordinal);
-            Assert.Contains($"hostRid={rid}", execution.Output, StringComparison.Ordinal);
-            _output.WriteLine($"publishedExecutable={executable}");
-            using FileStream executableBytes = File.OpenRead(executable);
-            byte[] executableHash = await SHA256.HashDataAsync(executableBytes);
-            _output.WriteLine($"publishedExecutableSha256={Convert.ToHexString(executableHash)}");
-            if (RetainPackageEvidence && PackageFixtureEvidence.RetainArchive(root, "executed-package-consumer") is { } consumerArchive)
-                _output.WriteLine($"durableConsumerArchive={consumerArchive}");
-        }
-        finally { DeleteConsumerRoot(root); }
+        Interlocked.Increment(ref _users);
+        return Task.CompletedTask;
     }
 
-    private static async Task WriteGeneratedRuntimeSourcesAsync(string root)
+    public async Task DisposeAsync()
     {
-        string project = Path.Combine(root, "Consumer.csproj");
-        XDocument generatedProject = XDocument.Load(project);
-        // This fixture's actual SafeBuffer provider is the explicit unsafe
-        // registration boundary, not an escaping unsafe ordinary consumer.
-        generatedProject.Root!.Element("PropertyGroup")!.Add(new XElement("AllowUnsafeBlocks", "true"));
-        generatedProject.Save(project);
-        string ownershipDiagnostics = string.Join(", ", new Analyzers.NativeAllocationAnalyzer().SupportedDiagnostics
-            .Select(static descriptor => descriptor.Id).Order(StringComparer.Ordinal));
-        foreach (string source in new[] { "NativeGeneratedScenarios.cs", "NativeGeneratedScenarios.Concurrent.cs",
-            "NativeGeneratedScenarios.StorageBoundaries.cs", "NativeGeneratedScenarios.MappedBoundaries.cs" })
-        {
-            string text = await File.ReadAllTextAsync(Path.Combine(RepositoryTestPaths.Root, "Supprocom.NativeAllocationManagement.Tests", source)).ConfigureAwait(false);
-            // Adversarial stored aliases/forwarding test runtime guards with the
-            // actual bundled analyzer loaded. No deployment warning is suppressed.
-            await File.WriteAllTextAsync(Path.Combine(root, source),
-                $"#pragma warning disable {ownershipDiagnostics}\n" + text).ConfigureAwait(false);
-        }
-        await File.WriteAllTextAsync(Path.Combine(root, "Program.cs"), """
-            using Supprocom.NativeAllocationManagement.Tests;
-            public static class Consumer
-            {
-                public static async System.Threading.Tasks.Task<int> Main()
-                {
-                    System.Console.WriteLine($"hostRid={System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier}");
-                    System.Console.WriteLine($"dynamicCodeSupported={System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported}");
-                    foreach (int seed in new[] { 17, 101, 379 })
-                    {
-                        System.Console.WriteLine($"seed={seed}");
-                        NativeGeneratedScenarios.RunAdmission(seed, 2048, System.Console.WriteLine);
-                        NativeGeneratedScenarios.RunSharing(seed, 512, System.Console.WriteLine);
-                        NativeGeneratedScenarios.RunPreparedPool(seed, 512, System.Console.WriteLine);
-                        NativeGeneratedScenarios.RunPreparedArena(seed, 512, System.Console.WriteLine);
-                        NativeGeneratedScenarios.RunLayouts(seed, 64, System.Console.WriteLine);
-                        NativeGeneratedScenarios.RunOutliers(seed, 128, System.Console.WriteLine);
-                        NativeGeneratedScenarios.RunDirectOwners(seed, 128, System.Console.WriteLine);
-                        await NativeGeneratedScenarios.RunSharingSchedulesAsync(seed, 32, System.Console.WriteLine);
-                        await NativeGeneratedScenarios.RunBorrowReturnSchedulesAsync(seed, 16, System.Console.WriteLine);
-                    }
-                    System.Console.WriteLine("generatedRuntimeModels=passed;seeds=3;projectReferences=0");
-                    foreach (int seed in new[] { 23, 149, 541, 887 })
-                    {
-                        foreach (int traceCapacity in new[] { 0, 64 })
-                        {
-                            NativeGeneratedScenarios.RunSparsePageReuse(seed, 32, traceCapacity, System.Console.WriteLine);
-                            NativeGeneratedScenarios.RunTighterGrowthAtTheCap(seed, 32, traceCapacity, System.Console.WriteLine);
-                            NativeGeneratedScenarios.RunMappedCompositeFailures(seed, 16, traceCapacity, System.Console.WriteLine);
-                        }
-                    }
-                    System.Console.WriteLine("generatedBoundaryModels=passed;seeds=4;families=3;tracing-modes=2");
-                    return 0;
-                }
-            }
-            """).ConfigureAwait(false);
-    }
-
-    private void WriteEvidence(PackageEvidence package)
-    {
-        _output.WriteLine($"package={package.Path}");
-        _output.WriteLine($"version={package.Version}");
-        _output.WriteLine($"commit={package.RepositoryCommit}");
-        _output.WriteLine($"artifactSha256={package.ArtifactSha256}");
-        _output.WriteLine($"runtimeSha256={package.RuntimeAssemblySha256}");
-        _output.WriteLine($"analyzerSha256={package.AnalyzerAssemblySha256}");
-        _output.WriteLine($"codeFixSha256={package.CodeFixAssemblySha256}");
-        _output.WriteLine($"symbols={package.SymbolPath}");
-        _output.WriteLine($"symbolsSha256={package.SymbolArtifactSha256}");
-        _output.WriteLine($"symbolVerification={Path.Combine(package.SourceDirectory, "symbols-verification.json")}");
-        if (RetainPackageEvidence && PackageFixtureEvidence.RetainArchive(package.SourceDirectory, "verified-package-pair") is { } packageArchive)
-            _output.WriteLine($"durablePackageArchive={packageArchive}");
-    }
-
-    private static void WriteConsumerProject(
-        string consumerRoot,
-        PackageEvidence package,
-        bool excludeAnalyzer,
-        bool suppressDiagnostics,
-        bool executable = false,
-        bool treatWarningsAsErrors = false)
-    {
-        File.WriteAllText(Path.Combine(consumerRoot, "NuGet.config"),
-            PackageFixtureEvidence.RestoreConfiguration(package.SourceDirectory));
-        string analyzerAssets = excludeAnalyzer ? " ExcludeAssets=\"analyzers\"" : string.Empty;
-        string outputType = executable || suppressDiagnostics ? "Exe" : "Library";
-        string warningsAsErrors = treatWarningsAsErrors
-            ? "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
-            : string.Empty;
-        string analyzerRemovalTarget = excludeAnalyzer
-            ? """
-              <Target Name="RemoveBundledAnalyzerAsset" BeforeTargets="NAMVerifyAnalyzerPresence">
-                <ItemGroup>
-                  <Analyzer Remove="@(Analyzer)" />
-                </ItemGroup>
-              </Target>
-            """
-            : string.Empty;
-        string noWarn = suppressDiagnostics
-            ? "<NoWarn>$(NoWarn);NAM1003;NAM1004;NAM1007;NAM1009;NAM1017</NoWarn>"
-            : string.Empty;
-        File.WriteAllText(
-            Path.Combine(consumerRoot, "Consumer.csproj"),
-            $"""
-            <Project Sdk="Microsoft.NET.Sdk">
-              <PropertyGroup>
-                <OutputType>{outputType}</OutputType>
-                <TargetFramework>net10.0</TargetFramework>
-                <ImplicitUsings>enable</ImplicitUsings>
-                <Nullable>enable</Nullable>
-                {noWarn}
-                {warningsAsErrors}
-              </PropertyGroup>
-              <ItemGroup>
-                <PackageReference Include="Supprocom.NativeAllocationManagement" Version="{package.Version}"{analyzerAssets} />
-                <!-- Consumers verify per-event process counters, which are opt-in. -->
-                <RuntimeHostConfigurationOption Include="Supprocom.NativeAllocationManagement.DetailedCounters" Value="true" />
-              </ItemGroup>
-              {analyzerRemovalTarget}
-            </Project>
-            """);
-    }
-
-    private static async Task<PackageEvidence> GetPackageAsync()
-    {
-        await PackageGate.WaitAsync().ConfigureAwait(true);
-        try
-        {
-            if (_package is not null)
-            {
-                return _package;
-            }
-
-            string repositoryRoot = FindRepositoryRoot();
-            string version = "0.1.0-smoke."
-                + Guid.NewGuid().ToString("N")[..12];
-            string packageDirectory = Path.Combine(Path.GetTempPath(), "nam-package-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(packageDirectory);
-            string packagePath = Path.Combine(packageDirectory, $"Supprocom.NativeAllocationManagement.{version}.nupkg");
-            CommandResult pack = await RunDotnetAsync(
-                $"pack Supprocom.NativeAllocationManagement\\Supprocom.NativeAllocationManagement.csproj --no-restore --nologo -c Release -p:PackageVersion={version} -p:PackageOutputPath=\"{packageDirectory}\"",
-                repositoryRoot).ConfigureAwait(true);
-            Assert.True(pack.ExitCode == 0, pack.Output);
-            Assert.True(File.Exists(packagePath), pack.Output);
-
-            PackageEvidence evidence = ReadPackage(packagePath, packageDirectory, version);
-            string expectedCommit = await ReadGitHeadAsync(repositoryRoot).ConfigureAwait(true);
-            Assert.Equal(expectedCommit, evidence.RepositoryCommit);
-            _package = evidence;
-            return evidence;
-        }
-        finally
-        {
-            PackageGate.Release();
-        }
-    }
-
-    private static PackageEvidence ReadPackage(string packagePath, string sourceDirectory, string version)
-    {
-        using FileStream stream = File.OpenRead(packagePath);
-        string artifactHash = Convert.ToHexString(SHA256.HashData(stream));
-        stream.Position = 0;
-        using ZipArchive archive = new(stream, ZipArchiveMode.Read, leaveOpen: false);
-        ZipArchiveEntry nuspecEntry = archive.GetEntry("Supprocom.NativeAllocationManagement.nuspec")
-            ?? throw new InvalidDataException("The package does not contain its nuspec.");
-        using StreamReader reader = new(nuspecEntry.Open());
-        XDocument nuspec = XDocument.Parse(reader.ReadToEnd());
-        string commit = nuspec.Descendants().First(element => string.Equals(element.Name.LocalName, "repository", StringComparison.Ordinal)).Attribute("commit")?.Value
-            ?? throw new InvalidDataException("The package nuspec does not contain repository commit metadata.");
-        string authors = nuspec.Descendants().First(element => string.Equals(element.Name.LocalName, "authors", StringComparison.Ordinal)).Value;
-        string description = nuspec.Descendants().First(element => string.Equals(element.Name.LocalName, "description", StringComparison.Ordinal)).Value;
-        XElement licenseElement = nuspec.Descendants().First(element => string.Equals(element.Name.LocalName, "license", StringComparison.Ordinal));
-        string license = licenseElement.Attribute("type")?.Value
-            ?? throw new InvalidDataException("The package nuspec does not contain license metadata.");
-        Assert.Equal("Supprocom", authors);
-        Assert.DoesNotContain("Package Description", description, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal("file", license);
-        Assert.Equal("PACKAGE-LICENSE.txt", licenseElement.Value);
-        string runtimeHash = HashEntry(archive, "lib/net10.0/Supprocom.NativeAllocationManagement.dll");
-        string analyzerHash = HashEntry(archive, "analyzers/dotnet/cs/Supprocom.NativeAllocationManagement.Analyzers.dll");
-        string codeFixHash = HashEntry(archive, "analyzers/dotnet/cs/Supprocom.NativeAllocationManagement.CodeFixes.dll");
-        Assert.DoesNotContain(nuspec.Descendants(), static element => string.Equals(element.Name.LocalName, "dependency", StringComparison.Ordinal));
-        string symbolPath = Path.ChangeExtension(packagePath, ".snupkg");
-        using FileStream symbolStream = File.OpenRead(symbolPath);
-        string symbolHash = Convert.ToHexString(SHA256.HashData(symbolStream));
-        symbolStream.Position = 0;
-        using ZipArchive symbols = new(symbolStream, ZipArchiveMode.Read, leaveOpen: false);
-        using StreamReader symbolNuspecReader = new(symbols.GetEntry("Supprocom.NativeAllocationManagement.nuspec")!.Open());
-        XDocument symbolNuspec = XDocument.Parse(symbolNuspecReader.ReadToEnd());
-        Assert.Equal("Supprocom.NativeAllocationManagement", symbolNuspec.Descendants()
-            .First(static element => string.Equals(element.Name.LocalName, "id", StringComparison.Ordinal)).Value);
-        Assert.Equal(version, symbolNuspec.Descendants().First(static element => string.Equals(element.Name.LocalName, "version", StringComparison.Ordinal)).Value);
-        Assert.Equal(commit, symbolNuspec.Descendants().First(static element => string.Equals(element.Name.LocalName, "repository", StringComparison.Ordinal)).Attribute("commit")!.Value);
-        Assert.Contains(symbolNuspec.Descendants(), static element => string.Equals(element.Name.LocalName, "packageType", StringComparison.Ordinal)
-            && string.Equals(element.Attribute("name")?.Value, "SymbolsPackage", StringComparison.Ordinal));
-        List<object> symbolEvidence = [];
-        foreach (string assemblyPath in new[] { "lib/net10.0/Supprocom.NativeAllocationManagement.dll",
-            "analyzers/dotnet/cs/Supprocom.NativeAllocationManagement.Analyzers.dll",
-            "analyzers/dotnet/cs/Supprocom.NativeAllocationManagement.CodeFixes.dll" })
-        {
-            string pdbPath = Path.ChangeExtension(assemblyPath, ".pdb");
-            byte[] assemblyBytes = ReadEntry(archive, assemblyPath);
-            byte[] pdbBytes = ReadEntry(symbols, pdbPath);
-            NativePackageSymbolVerifier.VerifyPair(assemblyBytes, pdbBytes);
-            NativeSymbolSourceEvidence sourceEvidence = NativePackageSymbolVerifier.VerifySource(pdbBytes, FindRepositoryRoot(), commit);
-            string pdbHash = Convert.ToHexString(SHA256.HashData(pdbBytes));
-            if (assemblyPath.StartsWith("analyzers/", StringComparison.Ordinal))
-                Assert.Equal(pdbHash, HashEntry(archive, pdbPath));
-            symbolEvidence.Add(new
-            {
-                AssemblyPath = assemblyPath,
-                PdbPath = pdbPath,
-                PdbLength = pdbBytes.Length,
-                PdbSHA256 = pdbHash,
-                Source = sourceEvidence
-            });
-        }
-        Assert.Equal(3, symbols.Entries.Count(static entry => entry.FullName.EndsWith(".pdb", StringComparison.Ordinal)));
-        Assert.DoesNotContain(symbols.Entries, static entry => entry.FullName.EndsWith(".dll", StringComparison.Ordinal));
-        File.WriteAllText(Path.Combine(sourceDirectory, "symbols-verification.json"),
-            System.Text.Json.JsonSerializer.Serialize(symbolEvidence, SymbolJsonOptions));
-        return new PackageEvidence(packagePath, sourceDirectory, version, commit, artifactHash, runtimeHash, analyzerHash, codeFixHash,
-            symbolPath, symbolHash);
-    }
-
-    private static byte[] ReadEntry(ZipArchive archive, string name)
-    {
-        ZipArchiveEntry entry = archive.GetEntry(name) ?? throw new InvalidDataException($"The package does not contain {name}.");
-        using Stream content = entry.Open();
-        using MemoryStream result = new();
-        content.CopyTo(result);
-        return result.ToArray();
-    }
-
-    private static string HashEntry(ZipArchive archive, string name)
-    {
-        ZipArchiveEntry entry = archive.GetEntry(name) ?? throw new InvalidDataException($"The package does not contain {name}.");
-        using Stream content = entry.Open();
-        return Convert.ToHexString(SHA256.HashData(content));
-    }
-
-    private static async Task<string> ReadGitHeadAsync(string repositoryRoot)
-    {
-        CommandResult result = await RunProcessAsync("git", "rev-parse HEAD", repositoryRoot).ConfigureAwait(true);
-        Assert.Equal(0, result.ExitCode);
-        return result.Output.Trim();
-    }
-
-    internal static async Task<CommandResult> RunDotnetAsync(string arguments, string workingDirectory, int timeoutSeconds = 90)
-    {
-        return await RunProcessAsync(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet", arguments, workingDirectory, timeoutSeconds).ConfigureAwait(true);
-    }
-
-    private static async Task<CommandResult> RunProcessAsync(string fileName, string arguments, string workingDirectory, int timeoutSeconds = 90)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(timeoutSeconds);
-        string? evidence = PackageFixtureEvidence.Begin(workingDirectory, RetainPackageEvidence);
-        using Process process = new()
-        {
-            StartInfo = new ProcessStartInfo
-            {
-                FileName = fileName,
-                Arguments = arguments,
-                WorkingDirectory = workingDirectory,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            }
-        };
-
-        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
-        try
-        {
-            Assert.True(process.Start(), $"The {fileName} process did not start.");
-        }
-        catch (System.ComponentModel.Win32Exception exception)
-        {
-            await PackageFixtureEvidence.CompleteAsync(evidence, fileName, arguments, workingDirectory, startedAt,
-                exitCode: null, timedOut: false, string.Empty, exception.ToString(), timeoutSeconds).ConfigureAwait(true);
-            throw;
-        }
-        Task<string> stdout = process.StandardOutput.ReadToEndAsync();
-        Task<string> stderr = process.StandardError.ReadToEndAsync();
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(timeoutSeconds));
-        try
-        {
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(true);
-        }
-        catch (OperationCanceledException exception)
-        {
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-            }
-
-            await PackageFixtureEvidence.CompleteAsync(evidence, fileName, arguments, workingDirectory, startedAt,
-                process.HasExited ? process.ExitCode : null, timedOut: true,
-                await stdout.ConfigureAwait(true), await stderr.ConfigureAwait(true), timeoutSeconds).ConfigureAwait(true);
-            throw new TimeoutException($"{fileName} {arguments} exceeded the {timeoutSeconds} second smoke-test timeout.", exception);
-        }
-
-        string standardOutput = await stdout.ConfigureAwait(true);
-        string standardError = await stderr.ConfigureAwait(true);
-        await PackageFixtureEvidence.CompleteAsync(evidence, fileName, arguments, workingDirectory, startedAt,
-            process.ExitCode, timedOut: false, standardOutput, standardError, timeoutSeconds,
-            Environment.GetEnvironmentVariable("NAM_DURABLE_PACKAGE_EVIDENCE_ROOT")).ConfigureAwait(true);
-        string output = standardOutput + Environment.NewLine + standardError;
-        return new CommandResult(process.ExitCode, output);
-    }
-
-    private static bool RetainPackageEvidence => PackageFixtureEvidence.IsEnabled(
-        Environment.GetEnvironmentVariable("NAM_RETAIN_PACKAGE_EVIDENCE"));
-
-    private static string FindRepositoryRoot()
-        => RepositoryTestPaths.Root;
-
-    private string CreateConsumerRoot()
-    {
-        string path = Path.Combine(Path.GetTempPath(), "nam-package-smoke-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(path);
-        File.WriteAllText(Path.Combine(path, "Directory.Build.props"), PackageFixtureEvidence.BuildProperties);
-        _output.WriteLine($"consumerRoot={path}");
-        return path;
-    }
-
-    private static void DeleteConsumerRoot(string path)
-    {
-        if (RetainPackageEvidence) return;
-        if (Directory.Exists(path))
-        {
-            Directory.Delete(path, recursive: true);
-        }
-    }
-
-    private sealed record PackageEvidence(
-        string Path,
-        string SourceDirectory,
-        string Version,
-        string RepositoryCommit,
-        string ArtifactSha256,
-        string RuntimeAssemblySha256,
-        string AnalyzerAssemblySha256,
-        string CodeFixAssemblySha256,
-        string SymbolPath,
-        string SymbolArtifactSha256);
-
-    internal sealed class CommandResult
-    {
-        internal CommandResult(int exitCode, string output)
-        {
-            ExitCode = exitCode;
-            Output = output;
-        }
-
-        internal int ExitCode { get; }
-        internal string Output { get; }
+        if (Interlocked.Decrement(ref _users) != 0) return;
+        string root = RepositoryTestPaths.Root;
+        PackageSmokeTestsBase.CommandResult version = await PackageSmokeTestsBase.RunDotnetAsync("--version", root).ConfigureAwait(true);
+        PackageSmokeTestsBase.CommandResult sdks = await PackageSmokeTestsBase.RunDotnetAsync("--list-sdks", root).ConfigureAwait(true);
+        string prefix = version.Output.Trim() + " [";
+        string line = sdks.Output.Split('\n').Select(static text => text.Trim())
+            .First(text => text.StartsWith(prefix, StringComparison.Ordinal));
+        string compiler = Path.Combine(line[prefix.Length..^1], version.Output.Trim(), "Roslyn", "bincore", "VBCSCompiler.dll");
+        // Never `dotnet build-server shutdown`: that stops other people's servers.
+        PackageSmokeTestsBase.CommandResult shutdown = await PackageSmokeTestsBase.RunDotnetAsync(
+            $"\"{compiler}\" -pipename:{PackageSmokeTestsBase.CompilerServerId} -shutdown", root).ConfigureAwait(true);
+        Assert.True(shutdown.ExitCode == 0, shutdown.Output);
     }
 }

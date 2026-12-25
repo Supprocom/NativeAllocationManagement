@@ -1487,7 +1487,7 @@ internal sealed class SafePressureSession :
                     }
                     else
                     {
-                        shape = PressureWorkContract.GenerateChunk(
+                        shape = PressureWorkContract.PlanChunkShape(
                             request.Seed,
                             request.GetChunkId(builtChunks),
                             cells!,

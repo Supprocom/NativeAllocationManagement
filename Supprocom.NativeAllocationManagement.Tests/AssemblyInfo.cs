@@ -1,4 +1,5 @@
 using Xunit;
 
-[assembly: CollectionBehavior(DisableTestParallelization = true)]
-
+[assembly: CollectionBehavior(
+    "Supprocom.NativeAllocationManagement.Tests.SideBySideCollectionFactory",
+    "Supprocom.NativeAllocationManagement.Tests")]

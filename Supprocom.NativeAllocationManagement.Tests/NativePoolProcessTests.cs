@@ -165,7 +165,7 @@ public sealed class NativePoolProcessTests
         Exception? failure = null;
         Thread worker = new(() => failure = Record.Exception(() => pool.Process(2, 7, 0, static (_, _) => 1)));
         worker.Start();
-        Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(worker.Join(TestDeadline.Hang));
         Assert.IsType<NativeAllocationStateException>(failure);
         Assert.Equal(0, pool.CurrentAllocationRecordCountForTest);
         pool.Dispose();

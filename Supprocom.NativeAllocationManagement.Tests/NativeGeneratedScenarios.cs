@@ -6,6 +6,9 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 // Public NAM calls only: the same source is compiled by isolated package consumers.
 internal static partial class NativeGeneratedScenarios
 {
+    // Only ends a hang. These files are also compiled into package consumers, so the class has its own.
+    private static readonly TimeSpan Hang = TimeSpan.FromMinutes(5);
+
     internal static void RunAdmission(int seed, int steps, Action<string> trace)
     {
         SeededRandom random = new(seed);

@@ -47,7 +47,7 @@ public sealed class NativeDetailedCountersTests
         using Process process = Process.Start(start) ?? throw new InvalidOperationException("The probe did not start.");
         Task<string> output = process.StandardOutput.ReadToEndAsync();
         Task<string> error = process.StandardError.ReadToEndAsync();
-        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        using CancellationTokenSource timeout = new(TestDeadline.Hang);
         await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
         string report = await output.ConfigureAwait(false);
         Assert.True(process.ExitCode == 0, report + await error.ConfigureAwait(false));

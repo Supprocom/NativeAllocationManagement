@@ -2,7 +2,7 @@
   "completeReleaseInventory": false,
   "schema": "Supprocom.NativeAllocationManagement.NativeMemoryTraceEvent",
   "oracleSource": "conformance/native-trace-diagnostic-oracle.cs",
-  "packageProof": "PackageSmokeTests.PackageTraceDiagnosticOracleMatchesEveryField",
+  "packageProof": "PackageSmokeTestsOracles.PackageTraceDiagnosticOracleMatchesEveryField",
   "scope": "One admitted native-byte domain's bounded value-only event history. Values hold numeric identities, never a pointer, owner reference or usable native authority. Event byte semantics are kind-specific and never process RSS.",
   "consistency": "Each event is assembled under the admission-domain lock immediately after its actual transition, with that transition's committed/reserved gauges. Copy preserves chronological order of the retained newest suffix; concurrent later activity cannot change copied values.",
   "resetPolicy": "No reset or consuming read. Bounded ring overwrite drops the oldest event and records loss. Short destinations receive the newest suffix. Physical cleanup and checked authority changes do not depend on trace retention.",

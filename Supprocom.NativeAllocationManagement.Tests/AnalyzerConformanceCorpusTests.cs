@@ -8,6 +8,7 @@ using Xunit.Abstractions;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[ParallelTests]
 public sealed class AnalyzerConformanceCorpusTests
 {
     private static readonly JsonSerializerOptions CorpusJsonOptions = new()
@@ -37,11 +38,9 @@ public sealed class AnalyzerConformanceCorpusTests
         foreach (CorpusCase testCase in cases)
         {
             SyntaxTree tree = CSharpSyntaxTree.ParseText(testCase.Source, new CSharpParseOptions(LanguageVersion.CSharp13));
-            CSharpCompilation compilation = CSharpCompilation.Create(
-                "NativeAllocationCorpus_" + testCase.Name,
-                [tree],
-                [.. GetTrustedPlatformReferences(), MetadataReference.CreateFromFile(typeof(NativePool<int>).Assembly.Location)],
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
+            CSharpCompilation compilation = AnalyzerContractTests.RuntimeBase
+                .WithAssemblyName("NativeAllocationCorpus_" + testCase.Name)
+                .AddSyntaxTrees(tree);
             Diagnostic[] compilerErrors = compilation.GetDiagnostics()
                 .Where(
                     static diagnostic =>
@@ -155,13 +154,6 @@ public sealed class AnalyzerConformanceCorpusTests
 
     private static string FindRepositoryRoot()
         => RepositoryTestPaths.Root;
-
-    private static IEnumerable<MetadataReference> GetTrustedPlatformReferences()
-    {
-        string trustedAssemblies = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string
-            ?? throw new InvalidOperationException("The test host did not expose trusted platform assemblies.");
-        return trustedAssemblies.Split(Path.PathSeparator).Select(path => MetadataReference.CreateFromFile(path));
-    }
 
     // JSON deserialization constructs these private corpus records by reflection.
 #pragma warning disable CA1812

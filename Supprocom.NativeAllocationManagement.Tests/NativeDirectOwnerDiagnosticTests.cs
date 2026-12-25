@@ -219,7 +219,7 @@ public sealed class NativeDirectOwnerDiagnosticTests
             catch (InvalidOperationException exception) { failure = exception; }
         });
         worker.Start();
-        Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(worker.Join(TestDeadline.Hang));
         Assert.IsType<InvalidOperationException>(failure);
         Assert.Equal(32, workspace.CaptureDiagnosticSnapshot().PeakOutstandingNativeBytes);
     }

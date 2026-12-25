@@ -1002,7 +1002,7 @@ internal static class NativeBuilderBenchmark
         Task exitTask = process.WaitForExitAsync();
         try
         {
-            await exitTask.WaitAsync(TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+            await exitTask.WaitAsync(WorkerDeadline.Hang).ConfigureAwait(false);
         }
         catch (TimeoutException exception)
         {
@@ -1010,7 +1010,7 @@ internal static class NativeBuilderBenchmark
                 process.Kill(entireProcessTree: true);
             await exitTask.ConfigureAwait(false);
             throw new TimeoutException(
-                $"The {implementation} native builder worker exceeded 60 seconds.", exception);
+                $"The {implementation} native builder worker exceeded {WorkerDeadline.Hang.TotalMinutes} minutes.", exception);
         }
 
         await exitTask.ConfigureAwait(false);

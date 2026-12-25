@@ -64,7 +64,7 @@ public sealed class NativeCompilerEvidenceTests
             using Process process = Process.Start(start) ?? throw new InvalidOperationException("Compiler host did not start.");
             Task<string> stdout = process.StandardOutput.ReadToEndAsync();
             Task<string> stderr = process.StandardError.ReadToEndAsync();
-            using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(120));
+            using CancellationTokenSource deadline = new(TestDeadline.Hang);
             try { await process.WaitForExitAsync(deadline.Token).ConfigureAwait(true); }
             catch (OperationCanceledException)
             {
@@ -132,14 +132,9 @@ public sealed class NativeCompilerEvidenceTests
     [Fact]
     public async Task AReferencedRuntimeWithoutAnyNativeOperationCannotClaimNativeCancellation()
     {
-        string[] framework = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
-            .Split(Path.PathSeparator);
-        MetadataReference[] references = framework.Select(static path =>
-            (MetadataReference)MetadataReference.CreateFromFile(path))
-            .Append(MetadataReference.CreateFromFile(typeof(NativePool<int>).Assembly.Location)).ToArray();
-        CSharpCompilation plain = CSharpCompilation.Create("No native operation",
-            [CSharpSyntaxTree.ParseText("public static class Plain { public static int Work() => 17; }")],
-            references, new(OutputKind.DynamicallyLinkedLibrary));
+        CSharpCompilation plain = AnalyzerContractTests.RuntimeBase.WithAssemblyName("No native operation")
+            .AddSyntaxTrees(CSharpSyntaxTree.ParseText("public static class Plain { public static int Work() => 17; }"))
+            .WithOptions(new(OutputKind.DynamicallyLinkedLibrary));
         Assert.DoesNotContain(plain.GetDiagnostics(), static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
         await Assert.ThrowsAsync<InvalidOperationException>(() => NativeAnalyzerCancellationWorker.MeasureAsync(plain));
     }
@@ -158,14 +153,9 @@ public sealed class NativeCompilerEvidenceTests
                 .Append("return lease.Read(static view => view[0]); }");
         }
         source.Append('}');
-        string[] framework = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
-            .Split(Path.PathSeparator);
-        MetadataReference[] references = framework.Select(static path =>
-            (MetadataReference)MetadataReference.CreateFromFile(path))
-            .Append(MetadataReference.CreateFromFile(typeof(NativePool<int>).Assembly.Location)).ToArray();
-        CSharpCompilation compilation = CSharpCompilation.Create("Cancellation mechanism fixture",
-            [CSharpSyntaxTree.ParseText(source.ToString())], references,
-            new(OutputKind.DynamicallyLinkedLibrary));
+        CSharpCompilation compilation = AnalyzerContractTests.RuntimeBase.WithAssemblyName("Cancellation mechanism fixture")
+            .AddSyntaxTrees(CSharpSyntaxTree.ParseText(source.ToString()))
+            .WithOptions(new(OutputKind.DynamicallyLinkedLibrary));
         Assert.DoesNotContain(compilation.GetDiagnostics(), static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
         NativeAnalyzerCancellationEvidence evidence = await NativeAnalyzerCancellationWorker.MeasureAsync(compilation);
         Assert.True(evidence.AnalysisWasInFlight);

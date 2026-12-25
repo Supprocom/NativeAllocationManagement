@@ -10,9 +10,10 @@ using Supprocom.NativeAllocationManagement.CodeFixes;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[ParallelTests]
 public sealed class NativeOwnershipCodeFixTests
 {
-    private static readonly ImmutableArray<MetadataReference> References = CreateReferences();
+    private static readonly ImmutableArray<MetadataReference> References = [.. AnalyzerContractTests.RuntimeBase.References];
 
     [Theory]
     [InlineData("NativeRegion region = new(); Local<int> value = region.Lease<int>(1, static writer => writer.Fill(17)); _ = value.Length;", "NAM1006", "using NativeRegion")]
@@ -127,13 +128,6 @@ public sealed class NativeOwnershipCodeFixTests
         Compilation compilation = (await document.Project.GetCompilationAsync(CancellationToken.None).ConfigureAwait(false))!;
         return await compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new NativeAllocationAnalyzer()))
             .GetAnalyzerDiagnosticsAsync(CancellationToken.None).ConfigureAwait(false);
-    }
-
-    private static ImmutableArray<MetadataReference> CreateReferences()
-    {
-        string platform = Assert.IsType<string>(AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"));
-        return platform.Split(Path.PathSeparator).Append(typeof(NativePool<int>).Assembly.Location)
-            .Distinct(StringComparer.Ordinal).Select(static path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToImmutableArray();
     }
 
     private static string Wrap(string body) => $$"""

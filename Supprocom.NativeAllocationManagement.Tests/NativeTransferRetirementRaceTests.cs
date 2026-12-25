@@ -14,8 +14,6 @@ public sealed class TransferRetirementRaceGroup
 [Collection(TransferRetirementRaceGroup.Name)]
 public sealed class NativeTransferRetirementRaceTests
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
-
     // A borrow that passed its active check before a move began finds the
     // lone slot taken and is refused by the closed admission. The holder of
     // the lone slot leaves while the refused borrow's increment is counted, so
@@ -37,14 +35,14 @@ public sealed class NativeTransferRetirementRaceTests
         Thread holder = new(() => holderFailure = Capture(() => transfer.Access(_ =>
         {
             holderInside.Set();
-            Assert.True(releaseHolder.Wait(Timeout));
+            Assert.True(releaseHolder.Wait(TestDeadline.Hang));
         })));
         NativeTransferRacesForTest.AfterActiveCheck = () =>
         {
             if (ReferenceEquals(Thread.CurrentThread, reader))
             {
                 readerChecked.Set();
-                Assert.True(releaseReader.Wait(Timeout));
+                Assert.True(releaseReader.Wait(TestDeadline.Hang));
             }
         };
         NativeTransferRacesForTest.BeforeRefusedExit = () =>
@@ -54,22 +52,22 @@ public sealed class NativeTransferRetirementRaceTests
                 // The holder leaves while this increment is counted: its exit
                 // does not see the last borrow leave.
                 releaseHolder.Set();
-                Assert.True(holder.Join(Timeout));
+                Assert.True(holder.Join(TestDeadline.Hang));
             }
         };
         try
         {
             holder.Start();
-            Assert.True(holderInside.Wait(Timeout));
+            Assert.True(holderInside.Wait(TestDeadline.Hang));
             reader = new(() => readerFailure = Capture(() => transfer.Read(static view => view[0])));
             reader.Start();
-            Assert.True(readerChecked.Wait(Timeout));
+            Assert.True(readerChecked.Wait(TestDeadline.Hang));
 
             Assert.Throws<InvalidOperationException>(() => NativeTransfer<int>.Move(ref source));
             Assert.Equal(NativeTransferLifecycle.Retiring, transfer.CaptureSnapshot().Lifecycle);
 
             releaseReader.Set();
-            Assert.True(reader.Join(Timeout));
+            Assert.True(reader.Join(TestDeadline.Hang));
             Assert.False(holder.IsAlive);
             Assert.Null(holderFailure);
             Assert.IsType<InvalidOperationException>(readerFailure);

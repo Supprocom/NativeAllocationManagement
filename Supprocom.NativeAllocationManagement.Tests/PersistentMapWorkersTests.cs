@@ -4,7 +4,6 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 
 public sealed class PersistentMapWorkersTests
 {
-    private static readonly TimeSpan TestDeadline = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ShortDeadline = TimeSpan.FromMilliseconds(50);
 
     [Fact]
@@ -39,7 +38,7 @@ public sealed class PersistentMapWorkersTests
         int[] stopped = new int[3];
         InvalidOperationException original = new("injected start failure");
         InvalidOperationException actual = Assert.Throws<InvalidOperationException>(() =>
-            new PersistentMapWorkers(3, 3, TestDeadline, TestDeadline, TestDeadline,
+            new PersistentMapWorkers(3, 3, TestDeadline.Hang, TestDeadline.Hang, TestDeadline.Hang,
                 index => Interlocked.Increment(ref stopped[index]),
                 (workers, index) =>
                 {
@@ -69,14 +68,14 @@ public sealed class PersistentMapWorkersTests
         try
         {
             AggregateException failure = Assert.Throws<AggregateException>(() =>
-                new PersistentMapWorkers(1, 1, ShortDeadline, TestDeadline, ShortDeadline, null,
+                new PersistentMapWorkers(1, 1, ShortDeadline, TestDeadline.Hang, ShortDeadline, null,
                     (workers, _) => witness = workers,
                     _ =>
                     {
                         entered.Set();
-                        if (!release.Wait(TestDeadline)) throw new TimeoutException("test readiness gate did not release");
+                        if (!release.Wait(TestDeadline.Hang)) throw new TimeoutException("test readiness gate did not release");
                     }, () => Interlocked.Increment(ref terminalCleanup)));
-            Assert.True(entered.Wait(TestDeadline));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             Assert.All(failure.InnerExceptions, static exception => Assert.IsType<TimeoutException>(exception));
             Assert.NotNull(witness);
             Assert.False(witness.ResourcesReleased);
@@ -86,7 +85,7 @@ public sealed class PersistentMapWorkersTests
         finally
         {
             release.Set();
-            if (witness is not null) Assert.True(SpinWait.SpinUntil(() => witness.ResourcesReleased, TestDeadline));
+            if (witness is not null) Assert.True(SpinWait.SpinUntil(() => witness.ResourcesReleased, TestDeadline.Hang));
             witness?.Dispose();
         }
         Assert.NotNull(witness);
@@ -101,16 +100,16 @@ public sealed class PersistentMapWorkersTests
         using ManualResetEventSlim entered = new(false);
         using ManualResetEventSlim release = new(false);
         int stopped = 0;
-        PersistentMapWorkers workers = new(1, 1, TestDeadline, ShortDeadline, ShortDeadline,
+        PersistentMapWorkers workers = new(1, 1, TestDeadline.Hang, ShortDeadline, ShortDeadline,
             _ => Interlocked.Increment(ref stopped), null, null);
         try
         {
             Assert.Throws<TimeoutException>(() => workers.Run((_, _) =>
             {
                 entered.Set();
-                if (!release.Wait(TestDeadline)) throw new TimeoutException("test phase gate did not release");
+                if (!release.Wait(TestDeadline.Hang)) throw new TimeoutException("test phase gate did not release");
             }));
-            Assert.True(entered.Wait(TestDeadline));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             Assert.Throws<ObjectDisposedException>(() => workers.Run(static (_, _) => { }));
             Assert.Throws<TimeoutException>(workers.Dispose);
             Assert.False(workers.ResourcesReleased);
@@ -119,9 +118,9 @@ public sealed class PersistentMapWorkersTests
         finally
         {
             release.Set();
-            // The production ten-second policy is not changed; only this controlled
+            // The production policy is not changed; only this controlled
             // fixture uses short deadlines to force the pending-cleanup transition.
-            Assert.True(SpinWait.SpinUntil(() => workers.ResourcesReleased, TestDeadline));
+            Assert.True(SpinWait.SpinUntil(() => workers.ResourcesReleased, TestDeadline.Hang));
             workers.Dispose();
         }
         Assert.Equal(1, stopped);

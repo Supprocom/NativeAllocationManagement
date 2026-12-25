@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[ParallelTests]
 public sealed class NativeRegionManagedAllocationAnalyzerTests
 {
     [Fact]

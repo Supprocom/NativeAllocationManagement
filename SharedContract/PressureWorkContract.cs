@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -277,6 +278,7 @@ public static class PressureWorkContract
         CalculateMaximumPayloadBytes();
     private static readonly byte[] PayloadPatterns =
         CreatePayloadPatterns();
+    private static readonly ConcurrentDictionary<(int, int), PressureChunkShape> PlannedShapes = new();
     private static readonly int[] EnabledByteCounts =
     [
         0, 1, 1, 2,
@@ -353,7 +355,7 @@ public static class PressureWorkContract
             || entries.Count % CanonicalPressureCycleLength != 0)
         {
             int chunkId = entries.Count;
-            PressureChunkShape shape = GenerateChunk(
+            PressureChunkShape shape = PlanChunkShape(
                 seed,
                 chunkId,
                 cells,
@@ -371,6 +373,24 @@ public static class PressureWorkContract
         }
 
         return entries.ToArray();
+    }
+
+    // A chunk's content depends on the seed and its source index alone, so
+    // capacity planning generates each shape once per process.
+    public static PressureChunkShape PlanChunkShape(
+        int seed,
+        int chunkId,
+        Span<VoxelCell> cells,
+        Span<SectionSummary> sections)
+    {
+        (int, int) key = (seed, PressureSourceChunkIndex(chunkId));
+        if (!PlannedShapes.TryGetValue(key, out PressureChunkShape shape))
+        {
+            shape = GenerateChunk(seed, chunkId, cells, sections);
+            PlannedShapes[key] = shape;
+        }
+
+        return shape;
     }
 
     public static int PressureSourceChunkIndex(int chunkId)

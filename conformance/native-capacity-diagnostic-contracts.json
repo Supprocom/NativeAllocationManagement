@@ -1,7 +1,7 @@
 {
   "completeReleaseInventory": false,
   "oracleSource": "conformance/native-capacity-diagnostic-oracle.cs",
-  "packageProof": "PackageSmokeTests.PackageCapacityDiagnosticOracleMatchesEveryField",
+  "packageProof": "PackageSmokeTestsOracles.PackageCapacityDiagnosticOracleMatchesEveryField",
   "oracleScope": "The isolated packaged oracle exercises owned page, lane and retention transitions under the bundled unsuppressed ownership analyzer. Failed arena initialization uses its own lexical owner; reuse ends lease scopes before reset and scoped batches recycle in finally. Entered initializer snapshots, real registered provider ranges, actual representation and saturation are independently verified by local tests; the package program does not capture a linear owner in a callback.",
   "availability": "Every listed field is implemented, including when tracing is off. Captures require the owning thread; prepared pool snapshots belong to the distinct fixed-shape owner; arena preparation snapshots reject unprepared arenas instead of returning fabricated zeros. Zero is a real gauge or documented invariant, not unavailable telemetry.",
   "unreviewedScope": "These 45 fields do not close owner statistics, owner diagnostics, typed layouts, trace events, complete API/lifecycle coverage, benefit evidence, platform validation or final release gates.",

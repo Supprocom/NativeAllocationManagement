@@ -258,7 +258,7 @@ public sealed class OwnerWideLifecycleTests
             pool.ReturnMemoryToGarbageCollector();
             pool.LeaseFromMemory();
             secondWorker = Task.Run(() => HoldBusyPoolLease(pool, 2, 2, secondAllow, secondEntered));
-            Assert.True(secondEntered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(secondEntered.Wait(TestDeadline.Hang));
             pool.ReleaseLeasesToGarbageCollector();
             pool.ReturnMemoryToGarbageCollector();
             Assert.Equal(0, pool.RetiredGenerationCountForTest);
@@ -319,7 +319,7 @@ public sealed class OwnerWideLifecycleTests
             arena.ReturnMemoryToGarbageCollector();
             arena.LeaseFromMemory();
             secondWorker = Task.Run(() => HoldBusyArenaLease(arena, 2, 2, secondAllow, secondEntered));
-            Assert.True(secondEntered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(secondEntered.Wait(TestDeadline.Hang));
             arena.ReleaseLeasesToGarbageCollector();
             arena.ReturnMemoryToGarbageCollector();
             Assert.Equal(0, arena.RetiredGenerationCountForTest);
@@ -721,7 +721,7 @@ public sealed class OwnerWideLifecycleTests
                 generationIndex + 1,
                 allows[generationIndex],
                 entered[generationIndex]));
-            Assert.True(entered[index].Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered[index].Wait(TestDeadline.Hang));
             pool.ReleaseLeasesToGarbageCollector();
         }
 
@@ -744,7 +744,7 @@ public sealed class OwnerWideLifecycleTests
                 generationIndex + 1,
                 allows[generationIndex],
                 entered[generationIndex]));
-            Assert.True(entered[index].Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered[index].Wait(TestDeadline.Hang));
             arena.ReleaseLeasesToGarbageCollector();
         }
 
@@ -755,7 +755,7 @@ public sealed class OwnerWideLifecycleTests
     {
         foreach (ManualResetEventSlim entry in busy.Entered)
         {
-            Assert.True(entry.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entry.Wait(TestDeadline.Hang));
         }
     }
 
@@ -806,7 +806,7 @@ public sealed class OwnerWideLifecycleTests
             lease.Access(_ =>
             {
                 entry.Set();
-                allow.Wait(TimeSpan.FromSeconds(10));
+                allow.Wait(TestDeadline.Hang);
             });
             return null;
         }
@@ -831,7 +831,7 @@ public sealed class OwnerWideLifecycleTests
             lease.Access(_ =>
             {
                 entry.Set();
-                allow.Wait(TimeSpan.FromSeconds(10));
+                allow.Wait(TestDeadline.Hang);
             });
             return null;
         }

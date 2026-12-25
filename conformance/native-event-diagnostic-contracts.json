@@ -2,7 +2,7 @@
   "completeReleaseInventory": false,
   "schema": "Supprocom.NativeAllocationManagement.NativeMemoryTraceKind",
   "oracleSource": "conformance/native-event-diagnostic-oracle.cs",
-  "packageProof": "PackageSmokeTests.PackageEventDiagnosticOracleVerifiesCompleteOrderedHistories",
+  "packageProof": "PackageSmokeTestsOracles.PackageEventDiagnosticOracleVerifiesCompleteOrderedHistories",
   "consistency": "Bounded value-only domain ring. Every recorded event snapshots domain charges at its actual emission boundary under the domain gate; later capture is not a cross-owner transaction. Sequence and monotonic-clock bounds are verified independently. Dropped events and sequence exhaustion are separately disclosed, never treated as complete history.",
   "resetPolicy": "One budget-domain lifetime; process metric reset does not reset domain events or ownership. Copy is non-consuming. Disabled tracing constructs no events; correctness counters remain enabled. Stale numeric events are not native-use authority.",
   "identityPolicy": "OwnerId is positive backing lineage or genuinely unavailable for ownerless admission. AllocationOrdinal identifies acquired backing when supplied; pre-acquisition absence is null, not fabricated zero. CorrelationId is event-specific owning control, descriptor, detach destination or generation. Generation zero is an actual identity, not unavailable.",

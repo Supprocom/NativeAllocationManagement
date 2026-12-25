@@ -166,7 +166,7 @@ public sealed class NativeTransferValueTests
                 alias.Access(view =>
                 {
                     entered.Set();
-                    Assert.True(release.Wait(TimeSpan.FromSeconds(5)));
+                    Assert.True(release.Wait(TestDeadline.Hang));
                     Assert.Equal(42, view[0]);
                 });
             }
@@ -177,13 +177,13 @@ public sealed class NativeTransferValueTests
         });
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             NativeMemoryTestHooks.SetBeforeOperationEntry(operation =>
             {
                 if (string.Equals(operation, "NativeTransfer.Retire", StringComparison.Ordinal))
                 {
                     release.Set();
-                    Assert.True(exited.Wait(TimeSpan.FromSeconds(5)));
+                    Assert.True(exited.Wait(TestDeadline.Hang));
                 }
             });
             Assert.Throws<InvalidOperationException>(() => NativeTransfer<int>.Move(ref source));

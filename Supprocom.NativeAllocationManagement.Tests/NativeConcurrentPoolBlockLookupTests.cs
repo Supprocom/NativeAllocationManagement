@@ -10,8 +10,6 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 [Collection(ProcessCounterGroup.Name)]
 public sealed class NativeConcurrentPoolBlockLookupTests
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
-
     [Fact]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000", Justification = "DisposeFromDeeperFrame disposes the lease from a deeper stack frame.")]
     public void AThreadReusingAnExitedThreadsBlockTakesItsCacheUntilARevocationDropsIt()
@@ -92,7 +90,7 @@ public sealed class NativeConcurrentPoolBlockLookupTests
         {
             for (int round = 0; round < 8; round++)
             {
-                if (!mine.Wait(Timeout))
+                if (!mine.Wait(TestDeadline.Hang))
                 {
                     Interlocked.Increment(ref failures);
                     return;
@@ -118,8 +116,8 @@ public sealed class NativeConcurrentPoolBlockLookupTests
         Thread two = Start(second, secondTurn, firstTurn, 200);
         one.Start();
         two.Start();
-        Assert.True(one.Join(Timeout));
-        Assert.True(two.Join(Timeout));
+        Assert.True(one.Join(TestDeadline.Hang));
+        Assert.True(two.Join(TestDeadline.Hang));
         Assert.Equal(0, failures);
         Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
     }
@@ -165,7 +163,7 @@ public sealed class NativeConcurrentPoolBlockLookupTests
             _ = pool.Rent(8, 3);
         });
         owner.Start();
-        Assert.True(owner.Join(Timeout));
+        Assert.True(owner.Join(TestDeadline.Hang));
         Assert.NotNull(cache);
         Assert.NotEqual((nuint)0, block);
         return (cache!, block);

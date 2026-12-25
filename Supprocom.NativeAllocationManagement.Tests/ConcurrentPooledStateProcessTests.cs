@@ -336,7 +336,7 @@ public sealed class ConcurrentPooledStateProcessTests
                     static (view, current) =>
                     {
                         current.Entered.Set();
-                        current.Release.Wait(TimeSpan.FromSeconds(10));
+                        current.Release.Wait(TestDeadline.Hang);
                         return view[0];
                     });
             }
@@ -348,7 +348,7 @@ public sealed class ConcurrentPooledStateProcessTests
 
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             Assert.Throws<NativeAllocationInUseException>(pool.Dispose);
             release.Set();
             await worker.ConfigureAwait(true);

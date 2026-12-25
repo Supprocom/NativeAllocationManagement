@@ -513,11 +513,11 @@ internal static class VoxelHandoffBenchmark
         Task exitTask = process.WaitForExitAsync();
         if (await Task.WhenAny(
             exitTask,
-            Task.Delay(TimeSpan.FromSeconds(60))).ConfigureAwait(false) != exitTask)
+            Task.Delay(WorkerDeadline.Hang)).ConfigureAwait(false) != exitTask)
         {
             process.Kill(entireProcessTree: true);
             throw new TimeoutException(
-                $"The {implementation} Voxel handoff worker exceeded 60 seconds.");
+                $"The {implementation} Voxel handoff worker exceeded {WorkerDeadline.Hang.TotalMinutes} minutes.");
         }
 
         string output = await outputTask.ConfigureAwait(false);

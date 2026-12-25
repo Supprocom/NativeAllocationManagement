@@ -8,7 +8,7 @@ public sealed class AllocatorWorkerEvidenceTests
 {
     // Normal completion includes cold shell startup on a shared host.
     // Deliberate timeout behavior has its own short, unchanged deadline below.
-    private const int NormalExitTimeoutMilliseconds = 60_000;
+    private static readonly int NormalExitTimeoutMilliseconds = (int)TestDeadline.Hang.TotalMilliseconds;
 
     [Theory]
     [InlineData(0)]

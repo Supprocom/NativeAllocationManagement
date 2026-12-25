@@ -9,7 +9,7 @@
   "wholeSnapshotProof": "NativeBudgetDiagnosticContractTests.PublicOperationsMatchEveryBudgetField",
   "ordinaryFaultProof": "NativeBudgetDiagnosticContractTests.OrdinaryBackendFailureRollsBackEveryBudgetGauge",
   "applicationFaultProof": "NativeBudgetDiagnosticContractTests.ApplicationBackendFailureKeepsPendingAdmissionForRetry",
-  "packageProof": "PackageSmokeTests.PackageBudgetDiagnosticOracleMatchesEveryField",
+  "packageProof": "PackageSmokeTestsOracles.PackageBudgetDiagnosticOracleMatchesEveryField",
   "unreviewedScope": "Other diagnostic schemas, trace payload semantics, public API/lifecycle contracts and the complete 0.3.0 performance/platform/release boundary remain open. This file is not global completion evidence.",
   "fields": [
     {

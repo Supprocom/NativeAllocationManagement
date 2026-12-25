@@ -6,6 +6,7 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 // The value-filled Scratch, ScratchScoped and Lease overloads must keep exactly the
 // ownership proof of their initializer forms: each body runs with both acquisitions.
 // Expected: "" none, null at least one, "*" parity only, otherwise that diagnostic.
+[ParallelTests]
 public sealed class NativeFilledBumpAnalyzerParityTests
 {
     private const string Initializer = "static writer => writer.Fill(default!)";

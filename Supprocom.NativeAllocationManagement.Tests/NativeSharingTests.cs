@@ -354,12 +354,12 @@ public sealed class NativeSharingTests
         {
             if (!string.Equals(operation, "NativeShared.Finalize", StringComparison.Ordinal)) return;
             finalizerEntered.Set();
-            if (!allowReturn.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Finalizer return was not released.");
+            if (!allowReturn.Wait(TestDeadline.Hang)) throw new TimeoutException("Finalizer return was not released.");
         });
         try
         {
             GC.Collect();
-            Assert.True(finalizerEntered.Wait(TimeSpan.FromSeconds(20)));
+            Assert.True(finalizerEntered.Wait(TestDeadline.Hang));
             Assert.False(payload.IsAlive);
             Assert.False(weak.TryUpgrade(out _, out NativeSharingExhaustionReason reason));
             Assert.Equal(NativeSharingExhaustionReason.ExpiredPayload, reason);
@@ -691,19 +691,19 @@ public sealed class NativeSharingTests
         Task reader = Task.Run(() => owner.Access(view =>
         {
             entered.Set();
-            Assert.True(finish.Wait(TimeSpan.FromSeconds(20)));
+            Assert.True(finish.Wait(TestDeadline.Hang));
             Assert.Equal(42, view[0]);
         }));
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(20)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             owner.Dispose();
             Assert.True(weak.IsExpired);
             Assert.False(weak.TryUpgrade(out _, out _));
             Assert.Equal(16, budget.CaptureStatistics().CommittedBytes);
         }
         finally { finish.Set(); }
-        await reader.WaitAsync(TimeSpan.FromSeconds(20));
+        await reader.WaitAsync(TestDeadline.Hang);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
         Assert.Equal(1, weak.CaptureSnapshot().PayloadReturnCount);
         weak.Dispose();
@@ -725,25 +725,25 @@ public sealed class NativeSharingTests
         Task firstReader = Task.Run(() => first.Access(view =>
         {
             firstEntered.Set();
-            Assert.True(finishFirst.Wait(TimeSpan.FromSeconds(20)));
+            Assert.True(finishFirst.Wait(TestDeadline.Hang));
             Assert.Equal(42, view[0]);
         }));
         Task secondReader = Task.Run(() => second.Access(view =>
         {
             secondEntered.Set();
-            Assert.True(finishSecond.Wait(TimeSpan.FromSeconds(20)));
+            Assert.True(finishSecond.Wait(TestDeadline.Hang));
             Assert.Equal(42, view[0]);
         }));
         try
         {
-            Assert.True(firstEntered.Wait(TimeSpan.FromSeconds(20)));
-            Assert.True(secondEntered.Wait(TimeSpan.FromSeconds(20)));
+            Assert.True(firstEntered.Wait(TestDeadline.Hang));
+            Assert.True(secondEntered.Wait(TestDeadline.Hang));
             first.Dispose();
             second.Dispose();
             Assert.True(weak.IsExpired);
             Assert.Equal(2, weak.CaptureSnapshot().ActiveReadCount);
             finishSecond.Set();
-            await secondReader.WaitAsync(TimeSpan.FromSeconds(20));
+            await secondReader.WaitAsync(TestDeadline.Hang);
             Assert.Equal(1, weak.CaptureSnapshot().ActiveReadCount);
             Assert.Equal(16, budget.CaptureStatistics().CommittedBytes);
         }
@@ -753,7 +753,7 @@ public sealed class NativeSharingTests
             finishSecond.Set();
         }
 
-        await firstReader.WaitAsync(TimeSpan.FromSeconds(20));
+        await firstReader.WaitAsync(TestDeadline.Hang);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
         Assert.Equal(1, weak.CaptureSnapshot().PayloadReturnCount);
         weak.Dispose();
@@ -915,7 +915,7 @@ public sealed class NativeSharingTests
             start.SignalAndWait();
             Thread.SpinWait(200 * (round % 7));
             owner.Dispose();
-            foreach (Thread reader in readers) Assert.True(reader.Join(TimeSpan.FromSeconds(10)));
+            foreach (Thread reader in readers) Assert.True(reader.Join(TestDeadline.Hang));
             Assert.Equal(0, wrong);
             NativeSharingStatistics returned = observers[0].CaptureSnapshot();
             Assert.Equal(1, returned.PayloadReturnCount);

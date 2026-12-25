@@ -306,17 +306,17 @@ public sealed class NativeInitializedPayloadHistoryTests
                 {
                     using ConcurrentPooled<int> lease = pool.Rent(4, static writer => writer.Fill(42));
                     if (Interlocked.Increment(ref published) == count) allPublished.SetResult();
-                    if (!release.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("Publication workers did not receive their release.");
+                    if (!release.Wait(TestDeadline.Hang)) throw new TimeoutException("Publication workers did not receive their release.");
                 });
             }
-            await allPublished.Task.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(true);
+            await allPublished.Task.WaitAsync(TestDeadline.Hang).ConfigureAwait(true);
             AssertDemand(pool.GetStatistics(), 128, 128);
             AssertDemand(pool.CaptureDiagnosticSnapshot(), 128, 128);
         }
         finally
         {
             release.Set();
-            await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(true);
+            await Task.WhenAll(workers).WaitAsync(TestDeadline.Hang).ConfigureAwait(true);
         }
         AssertDemand(pool.GetStatistics(), 0, 128);
     }

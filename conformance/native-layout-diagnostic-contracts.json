@@ -1,7 +1,7 @@
 {
   "completeReleaseInventory": false,
   "oracleSource": "conformance/native-layout-diagnostic-oracle.cs",
-  "packageProof": "PackageSmokeTests.PackageLayoutDiagnosticOracleMatchesEveryField",
+  "packageProof": "PackageSmokeTestsOracles.PackageLayoutDiagnosticOracleMatchesEveryField",
   "availability": "Every field is implemented. Genuine empty/non-applicable zero is not an unavailable measurement. Snapshots and descriptor tokens are numeric metadata, never payload authority.",
   "oracleScope": "Public-only linear programs independently model an alignment-one two-field layout, full nested ownership/permission records, preparation, activation, destructive movement, bounded read, explicit charged detach and cleanup. Empty descriptors/fields execute real control lifetimes without fabricated native events. Pointer alignment, provider failures, incomplete/cancelled publication, retry and history exhaustion remain separately linked local proofs.",
   "unreviewedScope": "These final 24 field definitions complete 251 declared diagnostic properties, not all public API/lifecycle/event-kind combinations, generated safety schedules, benefit/cost evidence, native platforms or release delivery.",

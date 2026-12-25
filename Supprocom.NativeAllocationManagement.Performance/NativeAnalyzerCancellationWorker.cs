@@ -51,7 +51,7 @@ internal static class NativeAnalyzerCancellationWorker
             [new NativeAllocationAnalyzer(), new NativeBuilderWriteAnalyzer(), probe];
         CompilationWithAnalyzers driver = compilation.WithAnalyzers(analyzers);
         Task<ImmutableArray<Diagnostic>> analysis = driver.GetAnalyzerDiagnosticsAsync(cancellation.Token);
-        try { _ = await Task.WhenAny(analysis, probe.Entered).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false); }
+        try { _ = await Task.WhenAny(analysis, probe.Entered).WaitAsync(WorkerDeadline.Hang).ConfigureAwait(false); }
         catch (TimeoutException)
         {
             await cancellation.CancelAsync().ConfigureAwait(false);

@@ -10,7 +10,6 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 [Collection(PerformanceRegressionGroup.Name)]
 public sealed class AllocatorPerformanceRegressionTests
 {
-    private const int ProcessTimeoutMilliseconds = 10_000;
     private const double MinimumSampleMilliseconds = 10d;
     private readonly ITestOutputHelper _output;
 
@@ -293,7 +292,7 @@ public sealed class AllocatorPerformanceRegressionTests
 
         WorkerResult result = await RunWorkerProcessAsync(start, worker, kind,
             PackageFixtureEvidence.IsEnabled(Environment.GetEnvironmentVariable("NAM_RETAIN_PACKAGE_EVIDENCE")),
-            ProcessTimeoutMilliseconds,
+            (int)TestDeadline.Hang.TotalMilliseconds,
             directory => _output.WriteLine($"allocatorWorkerEvidence={directory}")).ConfigureAwait(true);
         string evidence = result.StandardOutput + Environment.NewLine + result.StandardError;
         Assert.True(result.ExitCode == 0, evidence);

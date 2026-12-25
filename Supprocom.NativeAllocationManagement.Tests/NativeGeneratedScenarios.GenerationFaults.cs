@@ -37,7 +37,7 @@ internal static partial class NativeGeneratedScenarios
                         value.Access(view =>
                         {
                             entered.Signal();
-                            if (!exits[slot].Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Generated reader exit was not released.");
+                            if (!exits[slot].Wait(Hang)) throw new TimeoutException("Generated reader exit was not released.");
                             Require(view[0] == payload + slot, "retirement invalidated an entered reader");
                         });
                         return false;
@@ -47,7 +47,7 @@ internal static partial class NativeGeneratedScenarios
             }
             try
             {
-                if (!entered.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Generated readers did not both enter.");
+                if (!entered.Wait(Hang)) throw new TimeoutException("Generated readers did not both enter.");
                 Require(budget.CaptureStatistics().CommittedBytes == totalExtent && budget.CaptureStatistics().AllocationCount == 2,
                     "two independent slab extents differ from the declared model");
                 pool.ReleaseLeasesToGarbageCollector();
@@ -56,14 +56,14 @@ internal static partial class NativeGeneratedScenarios
                     && held.RetiredBytes == totalExtent && held.OutstandingNativeBytes == totalExtent,
                     "ended two-reader generation was not fully charged");
                 exits[firstExit].Set();
-                Require(!await readers[firstExit].WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false),
+                Require(!await readers[firstExit].WaitAsync(Hang).ConfigureAwait(false),
                     "first reader prematurely ran final drain");
                 held = pool.CaptureDiagnosticSnapshot();
                 Require(held.RetiredBytes == totalExtent && held.RetiredGenerationCount == 1 && budget.CaptureStatistics().FreeCount == 0,
                     "one remaining reader lost full retained backing");
                 if (quarantine) NativeMemoryTestHooks.FailAfterCommitBoundary(1);
                 exits[1 - firstExit].Set();
-                bool failedDrain = await readers[1 - firstExit].WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                bool failedDrain = await readers[1 - firstExit].WaitAsync(Hang).ConfigureAwait(false);
                 Require(failedDrain == quarantine, "last-reader drain did not match the generated fault");
                 NativeOwnerDiagnosticSnapshot ended = pool.CaptureDiagnosticSnapshot();
                 Require(ended.OutstandingNativeBytes == totalExtent && budget.CaptureStatistics().CommittedBytes == totalExtent
@@ -83,7 +83,7 @@ internal static partial class NativeGeneratedScenarios
             {
                 releaseFirst.Set();
                 releaseSecond.Set();
-                try { await Task.WhenAll(readers).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false); }
+                try { await Task.WhenAll(readers).WaitAsync(Hang).ConfigureAwait(false); }
                 finally { NativeMemoryTestHooks.Reset(); pool.Dispose(); }
             }
             Require(budget.CaptureStatistics().CommittedBytes == 0 && budget.CaptureStatistics().ReservedBytes == 0

@@ -204,7 +204,7 @@ public sealed class NativeRegionSimpleTests
         });
 
         worker.Start();
-        Assert.True(worker.Join(TimeSpan.FromSeconds(5)));
+        Assert.True(worker.Join(TestDeadline.Hang));
         Assert.IsType<NativeAllocationStateException>(failure);
         kernel.Dispose();
     }
@@ -571,7 +571,7 @@ public sealed class NativeRegionSimpleTests
             }
         });
         worker.Start();
-        Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(worker.Join(TestDeadline.Hang));
         if (failure is not null)
         {
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();

@@ -9,7 +9,7 @@
   "wholeSnapshotProof": "NativeProcessDiagnosticContractTests.PublicOperationsMatchEveryProcessField",
   "ordinaryFaultProof": "NativeProcessDiagnosticContractTests.FailedAcquisitionCannotInventAnyProcessField",
   "reallocationFaultProof": "NativeProcessDiagnosticContractTests.FailedReplacementCreditsOnlyActualOldBackingRelease",
-  "packageProof": "PackageSmokeTests.PackageProcessDiagnosticOracleMatchesEveryField",
+  "packageProof": "PackageSmokeTestsOracles.PackageProcessDiagnosticOracleMatchesEveryField",
   "oracleScope": "All fields are compared at each public workspace/builder/transfer stage. Initial baseline is observed once; subsequent extents, peaks, event and byte deltas are independently calculated from exact payload operations. Direct owners have no generation/reclaim events. Positive generation, reuse, fault, epoch and overflow cases are separately linked below; the packaged oracle does not pretend to exercise every runtime mechanism.",
   "unreviewedScope": "Other schemas, complete trace/API/lifecycle inventories, diagnostic-cost and feature benefit comparisons, final native matrix and the complete 0.3.0 release remain open.",
   "fields": [

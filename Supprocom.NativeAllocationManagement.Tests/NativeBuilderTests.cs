@@ -622,18 +622,18 @@ public sealed class NativeBuilderTests
         {
             borrow.Append(19);
             entered.Set();
-            Assert.True(release.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(release.Wait(TestDeadline.Hang));
         }
 
         Task active = Task.Run(
             () => builder.Borrow(HoldBorrow));
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(entered.Wait(TestDeadline.Hang));
         Assert.Throws<InvalidOperationException>(
             () => builder.Borrow(
                 static (scoped ref NativeBuilderBorrow<int> borrow) =>
                     borrow.Append(23)));
         release.Set();
-        await active.WaitAsync(TimeSpan.FromSeconds(5));
+        await active.WaitAsync(TestDeadline.Hang);
 
         NativeTransfer<int> transfer = builder.Complete();
         Assert.Equal(
@@ -701,18 +701,18 @@ public sealed class NativeBuilderTests
             scoped ref NativeBuilderBorrow<int> borrow)
         {
             entered.Set();
-            Assert.True(release.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(release.Wait(TestDeadline.Hang));
         }
 
         Task active = Task.Run(
             () => second.Borrow(HoldSecond));
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(entered.Wait(TestDeadline.Hang));
         Assert.Throws<InvalidOperationException>(
             () => first.Borrow(second, WriteNestedPair));
 
         first.Append(19);
         release.Set();
-        await active.WaitAsync(TimeSpan.FromSeconds(5));
+        await active.WaitAsync(TestDeadline.Hang);
         second.Append(23);
 
         NativeTransfer<int> firstTransfer = first.Complete();
@@ -1109,7 +1109,7 @@ public sealed class NativeBuilderTests
         {
             Task first = Task.Run(() => builder.Append(41));
             Assert.True(
-                appendEntered.Wait(TimeSpan.FromSeconds(5)));
+                appendEntered.Wait(TestDeadline.Hang));
 
             Assert.Throws<InvalidOperationException>(
                 () => builder.Append(43));

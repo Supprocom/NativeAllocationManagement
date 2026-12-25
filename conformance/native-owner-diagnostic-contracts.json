@@ -1,7 +1,7 @@
 {
   "completeReleaseInventory": false,
   "oracleSource": "conformance/native-owner-diagnostic-oracle.cs",
-  "packageProof": "PackageSmokeTests.PackageOwnerDiagnosticOracleMatchesEveryField",
+  "packageProof": "PackageSmokeTestsOracles.PackageOwnerDiagnosticOracleMatchesEveryField",
   "availability": "All fields are implemented numeric/enum observations, including genuine model-specific zero invariants. Capture is not authority. Fast thread confinement still applies after closure; fast pool/arena/region GetStatistics requires active authority while their structural captures remain available. Synchronized and direct terminal observations preserve their defined histories.",
   "oracleScope": "Public unsuppressed consumer paths compare both complete schemas for builder growth/completion, workspace publication/entered processing/reset, typed slab live/idle trim, prepared aligned ordinary/scoped arena reuse, lexical region cleanup and synchronized reference roots. Immutable owner IDs and the process measurement identity are observed; all expected gauges and histories derive from declared operations. Entered callbacks, injected failures, retirement/quarantine, provider ranges, saturation, finalization and internal synchronized region checks are separately linked local proofs, not invented packaged authority.",
   "unreviewedScope": "These 47 field definitions and representative complete snapshots do not close every API/lifecycle/exception combination, layouts, generated safety schedules, material-benefit and diagnostic-cost evidence, final native platforms or release delivery.",

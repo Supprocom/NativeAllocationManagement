@@ -93,7 +93,7 @@ public sealed class NativeTransferTests
             });
 
         receiver.Start();
-        Assert.True(receiver.Join(TimeSpan.FromSeconds(5)));
+        Assert.True(receiver.Join(TestDeadline.Hang));
 
         Assert.Null(failure);
         Assert.NotEqual(senderThread, receiverThread);
@@ -168,7 +168,7 @@ public sealed class NativeTransferTests
                 },
                 (Entered: entered, Release: release)));
 
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(entered.Wait(TestDeadline.Hang));
         Assert.Throws<InvalidOperationException>(
             () => NativeTransfer<int>.Move(ref source));
         Assert.Null(source);
@@ -281,7 +281,7 @@ public sealed class NativeTransferTests
                 },
                 (Entered: entered, Release: release)));
 
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(entered.Wait(TestDeadline.Hang));
         Assert.Throws<NativeAllocationInUseException>(
             () => pool.Dispose());
         release.Set();
@@ -371,7 +371,7 @@ public sealed class NativeTransferTests
                     }
                 });
 
-            Assert.True(moveReachedOwner.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(moveReachedOwner.Wait(TestDeadline.Hang));
             pool.Dispose();
             releaseMove.Set();
             await move.ConfigureAwait(true);

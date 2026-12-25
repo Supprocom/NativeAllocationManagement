@@ -19,8 +19,6 @@ public sealed class ThreadStateByBlockGroup
 [Collection(ThreadStateByBlockGroup.Name)]
 public sealed class NativeThreadStateBlockTests
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
-
     // On CoreCLR 10, which this suite runs on, the lookup is on; a run that
     // forces another runtime version turns it off.
     [Fact]
@@ -45,7 +43,7 @@ public sealed class NativeThreadStateBlockTests
     {
         Thread thread = new(static () => { });
         thread.Start();
-        Assert.True(thread.Join(Timeout));
+        Assert.True(thread.Join(TestDeadline.Hang));
         Assert.True(NativeThreadEnded.Read(thread));
         Assert.False(NativeThreadEnded.Read(Thread.CurrentThread));
     }
@@ -95,7 +93,7 @@ public sealed class NativeThreadStateBlockTests
         {
             own = NativeThreadState.FromThreadStaticForTest;
             nextReady.Set();
-            Assert.True(firstEnded.Wait(Timeout));
+            Assert.True(firstEnded.Wait(TestDeadline.Hang));
             using (new OverrideBlock(block))
             {
                 int before = own.BlockMisses;
@@ -106,7 +104,7 @@ public sealed class NativeThreadStateBlockTests
         next.Start();
         try
         {
-            Assert.True(nextReady.Wait(Timeout));
+            Assert.True(nextReady.Wait(TestDeadline.Hang));
             Thread first = new(() =>
             {
                 using (new OverrideBlock(block))
@@ -115,7 +113,7 @@ public sealed class NativeThreadStateBlockTests
                 }
             });
             first.Start();
-            Assert.True(first.Join(Timeout));
+            Assert.True(first.Join(TestDeadline.Hang));
             Assert.True(NativeThreadEnded.Read(first));
             if (NativeThreadEnded.CanRead)
             {
@@ -127,7 +125,7 @@ public sealed class NativeThreadStateBlockTests
             firstEnded.Set();
         }
 
-        Assert.True(next.Join(Timeout));
+        Assert.True(next.Join(TestDeadline.Hang));
         Assert.Null(failure);
         Assert.NotNull(ended);
         Assert.NotSame(ended, found);
@@ -155,8 +153,8 @@ public sealed class NativeThreadStateBlockTests
         Thread second = new(() => secondFailure = Capture(() => TakeTurns(other, secondTurn, firstTurn)));
         first.Start();
         second.Start();
-        Assert.True(first.Join(Timeout));
-        Assert.True(second.Join(Timeout));
+        Assert.True(first.Join(TestDeadline.Hang));
+        Assert.True(second.Join(TestDeadline.Hang));
         Assert.Null(firstFailure);
         Assert.Null(secondFailure);
     }
@@ -213,7 +211,7 @@ public sealed class NativeThreadStateBlockTests
             nuint exitedBlock = 0;
             Thread exited = new(() => exitedBlock = NativeOwnerThread.CurrentBlock());
             exited.Start();
-            Assert.True(exited.Join(Timeout));
+            Assert.True(exited.Join(TestDeadline.Hang));
             NativeThreadState naming;
             nuint previous = NativeStackBlockForTest.Override;
             NativeStackBlockForTest.Override = exitedBlock;
@@ -234,7 +232,7 @@ public sealed class NativeThreadStateBlockTests
                 own = NativeThreadState.FromThreadStaticForTest;
             });
             next.Start();
-            Assert.True(next.Join(Timeout));
+            Assert.True(next.Join(TestDeadline.Hang));
             Assert.Same(own, found);
             if (ReferenceEquals(found, naming))
             {
@@ -259,7 +257,7 @@ public sealed class NativeThreadStateBlockTests
         NativeThreadState own = NativeThreadState.FromThreadStaticForTest;
         for (int round = 0; round < 3; round++)
         {
-            Assert.True(mine.Wait(Timeout));
+            Assert.True(mine.Wait(TestDeadline.Hang));
             using (new OverrideBlock(block))
             {
                 Assert.Same(own, NativeThreadState.Current);
@@ -280,7 +278,7 @@ public sealed class NativeThreadStateBlockTests
             }
         });
         thread.Start();
-        Assert.True(thread.Join(Timeout));
+        Assert.True(thread.Join(TestDeadline.Hang));
         Assert.NotNull(state);
         return state;
     }
@@ -290,7 +288,7 @@ public sealed class NativeThreadStateBlockTests
         Exception? failure = null;
         Thread thread = new(() => failure = Capture(action));
         thread.Start();
-        Assert.True(thread.Join(Timeout));
+        Assert.True(thread.Join(TestDeadline.Hang));
         Assert.Null(failure);
     }
 

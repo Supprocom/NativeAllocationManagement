@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[ParallelTests]
 public sealed class NativeSpanLifetimeAnalyzerTests
 {
     [Theory]

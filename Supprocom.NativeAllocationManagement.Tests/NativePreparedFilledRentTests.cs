@@ -180,7 +180,7 @@ public sealed class NativePreparedFilledRentTests
             using PreparedPooled<int> invalid = pool.Rent(2, 42);
         }));
         worker.Start();
-        Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(worker.Join(TestDeadline.Hang));
         Assert.Equal(nameof(NativePreparedPool<int>.Rent), Assert.IsType<NativeAllocationStateException>(failure).Operation);
         Assert.Equal(before, pool.CapturePreparedSnapshot());
         Assert.Equal((nuint)8, pool.TrimRetainedMemory());

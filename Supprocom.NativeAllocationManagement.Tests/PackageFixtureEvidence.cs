@@ -75,6 +75,10 @@ internal static class PackageFixtureEvidence
         </Project>
         """;
 
+    // Where BuildProperties' artifacts layout puts a consumer's built program.
+    internal static string ConsumerAssembly(string consumerRoot)
+        => Path.Combine(consumerRoot, ".build", "bin", "Consumer", "debug", "Consumer.dll");
+
     internal static bool IsEnabled(string? selection) => string.Equals(selection, "1", StringComparison.Ordinal);
 
     internal static string RestoreConfiguration(string candidateSource)
@@ -140,7 +144,8 @@ internal static class PackageFixtureEvidence
         // Retain it at the successful run boundary, not at fixture teardown.
         // The observed command clock/deadline excludes this verification work.
         if (exitCode == 0 && !timedOut && !string.IsNullOrEmpty(durableArchiveRoot)
-            && arguments.StartsWith("run ", StringComparison.Ordinal)
+            && (arguments.StartsWith("run ", StringComparison.Ordinal)
+                || arguments.StartsWith("\"" + ConsumerAssembly(workingDirectory) + "\"", StringComparison.Ordinal))
             && Path.GetFileName(workingDirectory).StartsWith("nam-package-smoke-", StringComparison.Ordinal))
         {
             string archive = ArchiveTree(workingDirectory, durableArchiveRoot, "successful-package-run");

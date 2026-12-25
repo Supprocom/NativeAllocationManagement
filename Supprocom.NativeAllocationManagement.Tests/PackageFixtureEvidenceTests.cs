@@ -6,6 +6,7 @@ using System.Xml.Linq;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[ParallelTests]
 public sealed class PackageFixtureEvidenceTests
 {
     [Fact]
@@ -199,7 +200,7 @@ public sealed class PackageFixtureEvidenceTests
         string seed = CreateRestoreProject(root, "seed", version);
         string seedConfiguration = Path.Combine(seed, "NuGet.config");
         await File.WriteAllTextAsync(seedConfiguration, PackageFixtureEvidence.RestoreConfiguration(feed));
-        PackageSmokeTests.CommandResult seeded = await PackageSmokeTests.RunDotnetAsync(
+        PackageSmokeTestsBase.CommandResult seeded = await PackageSmokeTestsBase.RunDotnetAsync(
             $"restore --nologo --force --no-cache --packages \"{fallback}\" --configfile \"{seedConfiguration}\"", seed);
         Assert.True(seeded.ExitCode == 0, seeded.Output);
 
@@ -212,8 +213,16 @@ public sealed class PackageFixtureEvidenceTests
         string control = CreateRestoreProject(root, "control", version);
         await File.WriteAllTextAsync(Path.Combine(control, "Inherited.config"), inherited.ToString());
         string controlCache = Path.Combine(control, ".packages");
-        PackageSmokeTests.CommandResult accepted = await PackageSmokeTests.RunDotnetAsync(
+        Task<PackageSmokeTestsBase.CommandResult> accepting = PackageSmokeTestsBase.RunDotnetAsync(
             $"restore --nologo --force --no-cache --packages \"{controlCache}\"", control);
+        // The two restores under the inherited configuration share nothing they write.
+        string isolated = CreateRestoreProject(root, "isolated", version);
+        await File.WriteAllTextAsync(Path.Combine(isolated, "NuGet.config"),
+            PackageFixtureEvidence.RestoreConfiguration(missingFeed));
+        Task<PackageSmokeTestsBase.CommandResult> rejecting = PackageSmokeTestsBase.RunDotnetAsync(
+            $"restore --nologo --force --no-cache --packages \"{Path.Combine(isolated, ".packages")}\"", isolated);
+        PackageSmokeTestsBase.CommandResult accepted = await accepting.ConfigureAwait(true);
+        PackageSmokeTestsBase.CommandResult rejected = await rejecting.ConfigureAwait(true);
         Assert.True(accepted.ExitCode == 0, accepted.Output);
         using JsonDocument controlAssets = JsonDocument.Parse(await File.ReadAllTextAsync(AssetsPath(control)));
         bool fallbackAdvertised = false;
@@ -224,11 +233,6 @@ public sealed class PackageFixtureEvidenceTests
         Assert.True(fallbackAdvertised);
         Assert.False(Directory.Exists(Path.Combine(controlCache, "supprocom.nativeallocationmanagement")));
 
-        string isolated = CreateRestoreProject(root, "isolated", version);
-        await File.WriteAllTextAsync(Path.Combine(isolated, "NuGet.config"),
-            PackageFixtureEvidence.RestoreConfiguration(missingFeed));
-        PackageSmokeTests.CommandResult rejected = await PackageSmokeTests.RunDotnetAsync(
-            $"restore --nologo --force --no-cache --packages \"{Path.Combine(isolated, ".packages")}\"", isolated);
         Assert.NotEqual(0, rejected.ExitCode);
         Assert.Contains("NU1101", rejected.Output, StringComparison.Ordinal);
         using JsonDocument isolatedAssets = JsonDocument.Parse(await File.ReadAllTextAsync(AssetsPath(isolated)));

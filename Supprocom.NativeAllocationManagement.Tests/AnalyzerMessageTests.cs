@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis;
 
 namespace Supprocom.NativeAllocationManagement.Tests;
 
+[ParallelTests]
 public sealed class AnalyzerMessageTests
 {
     private static async Task<string[]> MessagesAsync(string id, string body, string members = "", string types = "")

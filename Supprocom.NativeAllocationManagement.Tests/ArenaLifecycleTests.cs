@@ -639,7 +639,7 @@ public sealed class ArenaLifecycleTests
             if (string.Equals(operation, nameof(ConcurrentArenaLease<int>.Access), StringComparison.Ordinal))
             {
                 entered.Set();
-                release.Wait(TimeSpan.FromSeconds(10));
+                release.Wait(TestDeadline.Hang);
             }
         });
 
@@ -652,11 +652,11 @@ public sealed class ArenaLifecycleTests
         try
         {
             worker.Start();
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             arena.ReleaseLeasesToGarbageCollector();
             Assert.True(NativeMemoryTestHooks.Snapshot().RetiredNativeBytes > 0);
             release.Set();
-            Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+            Assert.True(worker.Join(TestDeadline.Hang));
             Assert.Equal(0, NativeMemoryTestHooks.Snapshot().RetiredNativeBytes);
         }
         finally
@@ -664,7 +664,7 @@ public sealed class ArenaLifecycleTests
             release.Set();
             if (worker.IsAlive)
             {
-                worker.Join(TimeSpan.FromSeconds(10));
+                worker.Join(TestDeadline.Hang);
             }
 
             NativeMemoryTestHooks.Reset();

@@ -128,7 +128,7 @@ public sealed class NativeArenaTransferBatchTests
             view =>
             {
                 entered.Set();
-                if (!release.Wait(TimeSpan.FromSeconds(5)))
+                if (!release.Wait(TestDeadline.Hang))
                 {
                     throw new TimeoutException(
                         "The batch callback did not receive its release signal.");
@@ -137,7 +137,7 @@ public sealed class NativeArenaTransferBatchTests
                 return view[0];
             }));
 
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(entered.Wait(TestDeadline.Hang));
         Assert.Throws<InvalidOperationException>(alias.Dispose);
         release.Set();
         Assert.Equal(31, await access.ConfigureAwait(true));
@@ -165,7 +165,7 @@ public sealed class NativeArenaTransferBatchTests
             view =>
             {
                 entered.Set();
-                if (!release.Wait(TimeSpan.FromSeconds(5)))
+                if (!release.Wait(TestDeadline.Hang))
                 {
                     throw new TimeoutException(
                         "The batch callback did not receive its release signal.");
@@ -176,7 +176,7 @@ public sealed class NativeArenaTransferBatchTests
 
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(entered.Wait(TestDeadline.Hang));
             Assert.Throws<NativeAllocationInUseException>(arena.Dispose);
             Assert.Equal(NativeOwnerLifecycle.Active, arena.CurrentLifecycle);
             release.Set();
@@ -236,7 +236,7 @@ public sealed class NativeArenaTransferBatchTests
             try
             {
                 entered.Set();
-                if (!release.Wait(TimeSpan.FromSeconds(5)))
+                if (!release.Wait(TestDeadline.Hang))
                 {
                     throw new TimeoutException(
                         "The batch initializer did not receive its release signal.");
@@ -253,7 +253,7 @@ public sealed class NativeArenaTransferBatchTests
             }
         });
 
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(entered.Wait(TestDeadline.Hang));
         ConcurrentArenaLease<int> local = arena.Scratch<int>(
             8,
             static writer => writer.Fill(71));
@@ -284,7 +284,7 @@ public sealed class NativeArenaTransferBatchTests
             view =>
             {
                 entered.Set();
-                if (!release.Wait(TimeSpan.FromSeconds(5)))
+                if (!release.Wait(TestDeadline.Hang))
                 {
                     throw new TimeoutException(
                         "The batch callback did not receive its release signal.");
@@ -293,7 +293,7 @@ public sealed class NativeArenaTransferBatchTests
                 return view[7];
             }));
 
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(entered.Wait(TestDeadline.Hang));
         arena.ReleaseLeasesToGarbageCollector();
         release.Set();
         Assert.Equal(53, await access.ConfigureAwait(true));

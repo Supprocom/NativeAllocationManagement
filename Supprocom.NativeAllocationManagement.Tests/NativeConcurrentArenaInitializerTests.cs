@@ -10,8 +10,6 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 [Collection(ProcessCounterGroup.Name)]
 public sealed class NativeConcurrentArenaInitializerTests
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
-
     [Fact]
     public void ThreadsInitializingReferenceRangesAtOnceAreBothAdmitted()
     {
@@ -26,14 +24,14 @@ public sealed class NativeConcurrentArenaInitializerTests
             ConcurrentArenaLease<string> lease = arena.Scratch<string>(2, writer =>
             {
                 firstEntered.Set();
-                Assert.True(secondDone.Wait(Timeout));
+                Assert.True(secondDone.Wait(TestDeadline.Hang));
                 writer.Fill("a");
             });
             first = lease.Read(static view => view[1]);
         }));
         Thread b = new(() => Capture(ref failure, () =>
         {
-            Assert.True(firstEntered.Wait(Timeout));
+            Assert.True(firstEntered.Wait(TestDeadline.Hang));
             try
             {
                 ConcurrentArenaLease<string> lease = arena.Scratch<string>(2, static writer => writer.Fill("b"));
@@ -72,7 +70,7 @@ public sealed class NativeConcurrentArenaInitializerTests
                 ConcurrentArenaLease<int> lease = arena.Scratch<int>(2, writer =>
                 {
                     firstEntered.Set();
-                    Assert.True(secondDone.Wait(Timeout));
+                    Assert.True(secondDone.Wait(TestDeadline.Hang));
                     writer.Fill(1);
                 });
                 anyLane |= lease.HasLaneCacheForTest;
@@ -80,7 +78,7 @@ public sealed class NativeConcurrentArenaInitializerTests
             }));
             Thread b = new(() => Capture(ref failure, () =>
             {
-                Assert.True(firstEntered.Wait(Timeout));
+                Assert.True(firstEntered.Wait(TestDeadline.Hang));
                 try
                 {
                     ConcurrentArenaLease<int> lease = arena.Scratch<int>(2, static writer => writer.Fill(2));
@@ -116,7 +114,7 @@ public sealed class NativeConcurrentArenaInitializerTests
         Exception? failure = null;
         Thread thread = new(() => Capture(ref failure, () =>
         {
-            Assert.True(ownerEntered.Wait(Timeout));
+            Assert.True(ownerEntered.Wait(TestDeadline.Hang));
             try
             {
                 ConcurrentArenaLease<string> lease = arena.Scratch<string>(2, static writer => writer.Fill("w"));
@@ -133,10 +131,10 @@ public sealed class NativeConcurrentArenaInitializerTests
         ConcurrentArenaLease<int> owned = arena.Scratch<int>(2, writer =>
         {
             ownerEntered.Set();
-            Assert.True(workerDone.Wait(Timeout));
+            Assert.True(workerDone.Wait(TestDeadline.Hang));
             writer.Fill(5);
         });
-        Assert.True(thread.Join(Timeout));
+        Assert.True(thread.Join(TestDeadline.Hang));
 
         Assert.Null(failure);
         Assert.Equal("w", worker);
@@ -156,13 +154,13 @@ public sealed class NativeConcurrentArenaInitializerTests
             ConcurrentArenaLease<string> lease = arena.Scratch<string>(2, writer =>
             {
                 workerEntered.Set();
-                Assert.True(ownerDone.Wait(Timeout));
+                Assert.True(ownerDone.Wait(TestDeadline.Hang));
                 writer.Fill("w");
             });
             worker = lease.Read(static view => view[0]);
         }));
         thread.Start();
-        Assert.True(workerEntered.Wait(Timeout));
+        Assert.True(workerEntered.Wait(TestDeadline.Hang));
 
         int sum;
         try
@@ -176,7 +174,7 @@ public sealed class NativeConcurrentArenaInitializerTests
             ownerDone.Set();
         }
 
-        Assert.True(thread.Join(Timeout));
+        Assert.True(thread.Join(TestDeadline.Hang));
         Assert.Null(failure);
         Assert.Equal(7, sum);
         Assert.Equal("w", worker);
@@ -207,7 +205,7 @@ public sealed class NativeConcurrentArenaInitializerTests
             });
         }));
         worker.Start();
-        Assert.True(worker.Join(Timeout));
+        Assert.True(worker.Join(TestDeadline.Hang));
 
         // The owner's lane initializer nests a locked one, and the owner's
         // locked initializer (a range with references) nests a lane one.
@@ -318,7 +316,7 @@ public sealed class NativeConcurrentArenaInitializerTests
                 _ = arena.Scratch<string>(fillFirstSegment ? 64 : 2, writer =>
                 {
                     aEntered.Set();
-                    Assert.True(aProceeds.Wait(Timeout));
+                    Assert.True(aProceeds.Wait(TestDeadline.Hang));
                     throw new InvalidOperationException("A's initializer fails.");
                 });
             }
@@ -333,7 +331,7 @@ public sealed class NativeConcurrentArenaInitializerTests
         }));
         Thread b = new(() => Capture(ref failure, () =>
         {
-            Assert.True(aEntered.Wait(Timeout));
+            Assert.True(aEntered.Wait(TestDeadline.Hang));
             ConcurrentArenaLease<int> mine;
             try
             {
@@ -345,7 +343,7 @@ public sealed class NativeConcurrentArenaInitializerTests
             }
 
             Assert.True(mine.HasLaneCacheForTest);
-            Assert.True(bReads.Wait(Timeout));
+            Assert.True(bReads.Wait(TestDeadline.Hang));
             sevens = mine.Read(static view =>
             {
                 int count = 0;
@@ -362,7 +360,7 @@ public sealed class NativeConcurrentArenaInitializerTests
         }));
         Thread c = new(() => Capture(ref failure, () =>
         {
-            Assert.True(cStarts.Wait(Timeout));
+            Assert.True(cStarts.Wait(TestDeadline.Hang));
             _ = arena.Scratch<int>(4096, static writer => writer.Fill(9));
             _ = arena.Scratch<long>(512, static writer => writer.Fill(9));
             cDone.Set();
@@ -370,13 +368,13 @@ public sealed class NativeConcurrentArenaInitializerTests
         a.Start();
         b.Start();
         c.Start();
-        Assert.True(bScratched.Wait(Timeout));
+        Assert.True(bScratched.Wait(TestDeadline.Hang));
         NativeOwnerStatistics beforeFailure = arena.GetStatistics();
         aProceeds.Set();
-        Assert.True(aFailed.Wait(Timeout));
+        Assert.True(aFailed.Wait(TestDeadline.Hang));
         NativeOwnerStatistics afterFailure = arena.GetStatistics();
         cStarts.Set();
-        Assert.True(cDone.Wait(Timeout));
+        Assert.True(cDone.Wait(TestDeadline.Hang));
         NativeOwnerStatistics afterC = arena.GetStatistics();
 
         // Blocks of freed native memory of a segment's size, written over: a
@@ -392,9 +390,9 @@ public sealed class NativeConcurrentArenaInitializerTests
         }
 
         bReads.Set();
-        Assert.True(a.Join(Timeout));
-        Assert.True(b.Join(Timeout));
-        Assert.True(c.Join(Timeout));
+        Assert.True(a.Join(TestDeadline.Hang));
+        Assert.True(b.Join(TestDeadline.Hang));
+        Assert.True(c.Join(TestDeadline.Hang));
         Assert.Null(failure);
         Assert.True(aRefused);
         return new RaceResult(sevens, beforeFailure, afterFailure, afterC);
@@ -414,7 +412,7 @@ public sealed class NativeConcurrentArenaInitializerTests
             _ = arena.Scratch<string>(512, static writer => writer.Fill("y"));
         }));
         next.Start();
-        Assert.True(next.Join(Timeout));
+        Assert.True(next.Join(TestDeadline.Hang));
         Assert.Null(failure);
         Assert.Equal(released.FreshSegmentAllocationCount, arena.GetStatistics().FreshSegmentAllocationCount);
         arena.Dispose();
@@ -425,7 +423,7 @@ public sealed class NativeConcurrentArenaInitializerTests
         NativeConcurrentArena arena = null!;
         Thread maker = new(() => arena = new NativeConcurrentArena(preAllocateBytes: (nuint)preAllocateBytes));
         maker.Start();
-        Assert.True(maker.Join(Timeout));
+        Assert.True(maker.Join(TestDeadline.Hang));
         return arena;
     }
 
@@ -433,8 +431,8 @@ public sealed class NativeConcurrentArenaInitializerTests
     {
         a.Start();
         b.Start();
-        Assert.True(a.Join(Timeout));
-        Assert.True(b.Join(Timeout));
+        Assert.True(a.Join(TestDeadline.Hang));
+        Assert.True(b.Join(TestDeadline.Hang));
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "A worker's failure is asserted on the test thread.")]

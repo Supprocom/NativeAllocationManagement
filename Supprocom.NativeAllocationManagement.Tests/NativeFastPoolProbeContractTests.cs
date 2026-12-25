@@ -203,7 +203,7 @@ public sealed class NativeFastPoolProbeContractTests
             catch (InvalidOperationException error) { failure = error; }
         });
         other.Start();
-        Assert.True(other.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(other.Join(TestDeadline.Hang));
         Assert.IsType<NativeAllocationStateException>(failure);
         Verify(pool, new() { Lifecycle = disposed ? NativeOwnerLifecycle.Disposed : NativeOwnerLifecycle.Active });
     }

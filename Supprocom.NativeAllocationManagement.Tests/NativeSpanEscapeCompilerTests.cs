@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis;
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 /// <summary>A lease's span and a region's lease are bound to the variable that owns them, so the C# compiler rejects every escape.</summary>
+[ParallelTests]
 public sealed class NativeSpanEscapeCompilerTests
 {
     [Theory]

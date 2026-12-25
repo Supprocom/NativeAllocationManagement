@@ -439,7 +439,7 @@ public sealed class NativeWorkspaceTests
             {
                 _ = workers.Value!.Build(1);
                 created.Set();
-                release.Wait(TimeSpan.FromSeconds(5));
+                release.Wait(TestDeadline.Hang);
                 workers.Value.Dispose();
             }
             catch (Exception failure)
@@ -448,7 +448,7 @@ public sealed class NativeWorkspaceTests
             }
         });
         thread.Start();
-        Assert.True(created.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(created.Wait(TestDeadline.Hang));
 
         WorkspaceWorker value = SingleExpected(workers.Values);
         InvalidOperationException wrongThread = Assert.Throws<
@@ -456,7 +456,7 @@ public sealed class NativeWorkspaceTests
         Assert.Contains("owning thread", wrongThread.Message, StringComparison.Ordinal);
 
         release.Set();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(5)));
+        Assert.True(thread.Join(TestDeadline.Hang));
         Assert.Null(workerFailure);
     }
 
@@ -770,7 +770,7 @@ public sealed class NativeWorkspaceTests
             }
         });
         thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(5)));
+        Assert.True(thread.Join(TestDeadline.Hang));
         return exception;
     }
 

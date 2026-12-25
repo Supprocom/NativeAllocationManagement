@@ -7,8 +7,6 @@ namespace Supprocom.NativeAllocationManagement.Tests;
 [Collection(ProcessCounterGroup.Name)]
 public sealed class NativeConcurrentFilledRentReleaseTests
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
-
     [Theory]
     [InlineData(NativeMemoryReturn.Free)]
     [InlineData(NativeMemoryReturn.Reuse)]
@@ -24,7 +22,7 @@ public sealed class NativeConcurrentFilledRentReleaseTests
             // The only slab, released to the next generation, serves this rent.
             using ConcurrentPooled<int> second = pool.Rent(16, 2);
             rented.Set();
-            Assert.True(firstReturned.Wait(Timeout));
+            Assert.True(firstReturned.Wait(TestDeadline.Hang));
             wrong = second.Read(static view => CountOther(view.AsSpan(), 2));
         }));
         NativeMemoryTestHooks.SetAfterSlowFilledRent(() =>
@@ -40,13 +38,13 @@ public sealed class NativeConcurrentFilledRentReleaseTests
             }
 
             other.Start();
-            Assert.True(rented.Wait(Timeout));
+            Assert.True(rented.Wait(TestDeadline.Hang));
         });
         try
         {
             ConcurrentPooled<int> first = pool.Rent(16, 1);
             firstReturned.Set();
-            Assert.True(other.Join(Timeout));
+            Assert.True(other.Join(TestDeadline.Hang));
             Assert.Null(failure);
             Assert.Equal(0, wrong);
             Assert.IsType<NativeAllocationReturnedException>(ReadFailure(first));

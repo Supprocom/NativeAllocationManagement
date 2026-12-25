@@ -42,18 +42,18 @@ internal static partial class NativeGeneratedScenarios
                     using Barrier start = new(2);
                     Task release = Task.Run(() =>
                     {
-                        if (!start.SignalAndWait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Scheduled release did not reach barrier.");
+                        if (!start.SignalAndWait(Hang)) throw new TimeoutException("Scheduled release did not reach barrier.");
                         owner.Dispose();
                         initialReleased = true;
                     });
                     Task<NativeShared<int>?> upgrade = Task.Run(() =>
                     {
-                        if (!start.SignalAndWait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Scheduled upgrade did not reach barrier.");
+                        if (!start.SignalAndWait(Hang)) throw new TimeoutException("Scheduled upgrade did not reach barrier.");
                         bool accepted = weak.TryUpgrade(out NativeShared<int> acquired, out NativeSharingExhaustionReason reason);
                         Require(accepted || reason == NativeSharingExhaustionReason.ExpiredPayload, "racing upgrade had an impossible refusal");
                         return accepted ? acquired : (NativeShared<int>?)null;
                     });
-                    await Task.WhenAll(release, upgrade).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                    await Task.WhenAll(release, upgrade).WaitAsync(Hang).ConfigureAwait(false);
                     upgraded = await upgrade.ConfigureAwait(false);
                 }
                 NativeSharingStatistics actual = weak.CaptureSnapshot();
@@ -88,7 +88,7 @@ internal static partial class NativeGeneratedScenarios
             Task reader = Task.Run(() => owner.Access(view =>
             {
                 entered.Set();
-                if (!leave.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Scheduled borrow did not receive exit permission.");
+                if (!leave.Wait(Hang)) throw new TimeoutException("Scheduled borrow did not receive exit permission.");
                 Require(view[0] == 41 && view[3] == 41, "return invalidated an entered borrow");
             }));
             bool consume = iteration == 0 || iteration > 1 && random.Next(2) == 0;
@@ -96,7 +96,7 @@ internal static partial class NativeGeneratedScenarios
             Exception? verificationFailure = null;
             try
             {
-                if (!entered.Wait(TimeSpan.FromSeconds(20))) throw new TimeoutException("Scheduled borrow did not enter.");
+                if (!entered.Wait(Hang)) throw new TimeoutException("Scheduled borrow did not enter.");
                 Require(owner.CaptureSnapshot().ActiveBorrowCount == 1, "entered borrow count differs");
                 if (consume)
                 {
@@ -113,7 +113,7 @@ internal static partial class NativeGeneratedScenarios
             catch (InvalidOperationException failure) { verificationFailure = failure; }
             catch (TimeoutException failure) { verificationFailure = failure; }
             finally { leave.Set(); }
-            try { await reader.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false); }
+            try { await reader.WaitAsync(Hang).ConfigureAwait(false); }
             finally
             {
                 if (owner.CaptureSnapshot().BindingIsActive) owner.Dispose();
