@@ -177,7 +177,7 @@ public sealed class NativeAdmissionFullCostMeasurementTests
         // Explicit serializer fixture, not claimed to be an observed allocation.
         AdmissionFullCostReport observed = NativeAdmissionFullCostMeasurement.Run(AdmissionFullCostImplementation.Native, 1);
         nuint maximum = nuint.MaxValue;
-        NativeMemoryTraceEvent fixture = new(1, 1, 1, null, NativeMemoryTraceKind.Rejected, maximum, maximum, 0, 0);
+        NativeMemoryTraceEvent fixture = new(1, 1, 1, null, NativeMemoryTraceKind.Rejected, maximum, maximum, 0, 0, 0);
         using JsonDocument json = JsonDocument.Parse(NativeAdmissionFullCostMeasurement.Serialize(observed with { Trace = [fixture] }));
         JsonElement trace = json.RootElement.GetProperty("Trace")[0];
         Assert.Equal((ulong)maximum, trace.GetProperty("RequestedBytes").GetUInt64());

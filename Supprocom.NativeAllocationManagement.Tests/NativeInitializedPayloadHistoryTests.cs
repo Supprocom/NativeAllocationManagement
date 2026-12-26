@@ -342,7 +342,7 @@ public sealed class NativeInitializedPayloadHistoryTests
     [Fact]
     public void CapacityOverflowRejectsSegmentPublicationBeforeAnyConsumer()
     {
-        NativeOwnerBackingHistory history = new();
+        NativeOwnerBackingHistory history = new(0);
         NativeGenerationOwner owner = new(1, null, 1);
         FieldInfo capacity = typeof(NativeGenerationOwner).GetField("_payloadCapacityBytes", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("Missing capacity bound.");

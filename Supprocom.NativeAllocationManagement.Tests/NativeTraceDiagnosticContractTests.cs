@@ -87,7 +87,7 @@ public sealed class NativeTraceDiagnosticContractTests
     {
         // Comparator rejection proof only: these deliberately synthetic values
         // are not presented as measurements from an allocator.
-        NativeMemoryTraceEvent value = new(1, 100, 3, null, NativeMemoryTraceKind.GenerationReleased, 0, 0, 0, 0)
+        NativeMemoryTraceEvent value = new(1, 100, 3, null, NativeMemoryTraceKind.GenerationReleased, 0, 0, 0, 0, 0)
         { CorrelationId = 0 };
         NativeTraceDiagnosticOracle.Expected expected = NativeTraceDiagnosticOracle.Event(1, 99, 3, null,
             NativeMemoryTraceKind.GenerationReleased, 0, 0, 0, correlation: 0, generation: 0);

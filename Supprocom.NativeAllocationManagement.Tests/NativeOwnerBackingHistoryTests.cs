@@ -338,7 +338,7 @@ public sealed class NativeOwnerBackingHistoryTests
     {
         Assert.All(typeof(NativeOwnerBackingHistory).GetFields(BindingFlags.NonPublic | BindingFlags.Instance),
             field => Assert.Equal(typeof(long), field.FieldType));
-        NativeOwnerBackingHistory history = new();
+        NativeOwnerBackingHistory history = new(0);
         FieldInfo field = typeof(NativeOwnerBackingHistory).GetField("_outstandingBytes", BindingFlags.NonPublic | BindingFlags.Instance)!;
         field.SetValue(history, long.MaxValue - 32);
         NativeMemoryBudget budget = new(64);
