@@ -12,7 +12,8 @@ public sealed partial class NativePool<T> : IDisposable
     where T : unmanaged
 {
     // Its own thread-static: one load chain shorter than a thread-state slot,
-    // which this hot getter would otherwise pay on every rent.
+    // which this hot getter would otherwise pay on every rent. Non-null means active:
+    // Dispose and Retire clear it (ForgetShared), so the getter compares no lifecycle.
     [ThreadStatic]
     private static NativePool<T>? t_shared;
 
@@ -25,16 +26,7 @@ public sealed partial class NativePool<T> : IDisposable
     /// native memory when the thread ends.
     /// </remarks>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "Like ArrayPool<T>.Shared, the per-thread instance is selected by the element type.")]
-    public static NativePool<T> Shared
-    {
-        get
-        {
-            NativePool<T>? pool = t_shared;
-            return pool is not null && pool._lifecycle == NativeOwnerLifecycle.Active
-                ? pool
-                : CreateShared();
-        }
-    }
+    public static NativePool<T> Shared => t_shared ?? CreateShared();
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static NativePool<T> CreateShared()

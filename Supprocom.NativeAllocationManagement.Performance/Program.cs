@@ -166,6 +166,11 @@ internal static class Program
             return await PooledPerformanceRegression.RunCommandAsync(args).ConfigureAwait(false);
         }
 
+        if (args.Length != 0 && string.Equals(args[0], "--shared-pool-rent", StringComparison.Ordinal))
+        {
+            return SharedPoolRentProbe.RunCommand(args);
+        }
+
         if (args is ["--pool-size-class-probe"])
         {
             Console.WriteLine(JsonSerializer.Serialize(
