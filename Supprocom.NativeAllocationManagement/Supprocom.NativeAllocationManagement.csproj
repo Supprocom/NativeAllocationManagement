@@ -9,7 +9,7 @@
     <PackageId>Supprocom.NativeAllocationManagement</PackageId>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-    <Version>0.3.9</Version>
+    <Version>0.3.10</Version>
     <Authors>Supprocom</Authors>
     <Company>Supprocom</Company>
     <PackageLicenseFile>PACKAGE-LICENSE.txt</PackageLicenseFile>
@@ -17,8 +17,13 @@
     <PackageDescription>Commercial or AGPL-3.0. Explicit C# owners for growable native builders, typed pools, transferable leases, lexical regions, and reusable arenas with bundled ownership analysis.</PackageDescription>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>native-memory;native-builder;memory-pool;native-transfer;cross-thread;native-region;native-arena;roslyn-analyzer;scoped-recycling</PackageTags>
-    <PackageReleaseNotes>Analyzer fix: NAM1051 no longer reports some correct code. After a lease has ended, reading the Length or IsEmpty of its span, or the position and token type of a Utf8JsonReader over it, uses no returned memory and builds again. A helper in your own project that takes several spans is now judged by what its body passes on: one that returns only its first span no longer causes an error about the second. Code that uses returned memory is still reported.
-If you come from 0.3.7 or older, rebuild your projects: since 0.3.8, NAM1051 finds many uses of returned memory that earlier versions missed. The library's runtime code is unchanged.
+    <PackageReleaseNotes>Fixes correct code that the analyzer refused, finds two more kinds of use after return, and makes pools and concurrent arenas faster. No API changes.
+- A switch expression that covers every value no longer causes NAM1003 for a lease, and a transfer moved into ConcurrentQueue.Enqueue, ConcurrentStack.Push or ConcurrentBag.Add no longer causes NAM1025.
+- A lease or transfer is now followed through a pattern's name, as in "if (lease is { } other)", and a lease through "using (lease)". Correct code of this kind builds. Using the memory after either name was disposed is an error (NAM1004, NAM1022 or NAM1051), and so is overwriting a transfer that may still be held: one that a HasValue test found, one disposed on only some paths, or one refilled in a loop (NAM1025). So your build can newly fail: the error points at code that may use returned memory or lose memory.
+- The analyzer also runs in the builds that Visual Studio starts for Run Tests and Start Debugging. A project that sets OptimizeImplicitlyTriggeredBuild itself keeps its setting.
+- Reading Length or Capacity on a transfer concurrently with Dispose no longer throws NullReferenceException or reports a reused transfer's size, a stale copy's Dispose or Move no longer disturbs a newer transfer reusing its storage, and NAM1046 now names missing source code for referenced writer callbacks.
+- A transfer over 1 MiB reuses its control object, which saves about 200 managed bytes each.
+- With blocks of 16 integers, a filled rent and return takes 5% less time, a one-shot Process 13%, Clear on a concurrent pool's lease 12%, and reads, Process and Clear on a concurrent arena's lease 9% to 14%.
 This version comes with version 4.1 of the Supprocom Commercial License.
 Security support until December 2031</PackageReleaseNotes>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\artifacts\packages\</PackageOutputPath>
