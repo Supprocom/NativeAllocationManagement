@@ -37,7 +37,7 @@ public sealed partial class NativeMemoryBudget
     /// <param name="reason">The actual expected-capacity outcome.</param>
     public bool TryReserve<T>(int length, [NotNullWhen(true)] out NativeMemoryReservation<T>? reservation,
         out NativeMemoryAdmissionExhaustionReason reason) where T : unmanaged
-        => TryReserveCore(length, layout: null, out reservation, out reason);
+        => TryReserveCore(length, layout: null, out reservation, out reason, countRejection: true);
 
     /// <summary>Admits a reservation as <c>TryReserve</c> does, waiting up to the timeout for released capacity.</summary>
     /// <remarks>Cancellation throws <see cref="OperationCanceledException"/>; a timeout returns false with the capacity reason.</remarks>
@@ -58,13 +58,17 @@ public sealed partial class NativeMemoryBudget
         Interlocked.Increment(ref _waiters);
         try
         {
+            // UGG override: UGG4002, UGG4003
+            // Why: Registration passes this budget instance as state, so the callback receives a non-null NativeMemoryBudget.
             using CancellationTokenRegistration registration = cancellationToken.Register(
                 static budget => ((NativeMemoryBudget)budget!).SignalWaiters(), this);
             while (true)
             {
                 long seen = Volatile.Read(ref _releaseVersion);
                 cancellationToken.ThrowIfCancellationRequested();
-                int remaining = timeoutMilliseconds < 0 ? -1
+                // UGG override: UGG3104
+                // Why: Remaining wait time cannot be negative; zero ends the wait immediately.
+                int remaining = timeoutMilliseconds < 0 ? Timeout.Infinite
                     : (int)Math.Max(0, timeoutMilliseconds - (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                 if (NativeKeptStorage.MayHoldAny)
                 {
@@ -97,10 +101,10 @@ public sealed partial class NativeMemoryBudget
     }
 
     internal bool TryReserveLayout(NativeLayout layout, [NotNullWhen(true)] out NativeMemoryReservation<byte>? reservation,
-        out NativeMemoryAdmissionExhaustionReason reason) => TryReserveCore(layout.BackingBytes, layout, out reservation, out reason);
+        out NativeMemoryAdmissionExhaustionReason reason) => TryReserveCore(layout.BackingBytes, layout, out reservation, out reason, countRejection: true);
 
     private bool TryReserveCore<T>(int length, NativeLayout? layout, [NotNullWhen(true)] out NativeMemoryReservation<T>? reservation,
-        out NativeMemoryAdmissionExhaustionReason reason, bool countRejection = true) where T : unmanaged
+        out NativeMemoryAdmissionExhaustionReason reason, bool countRejection) where T : unmanaged
     {
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         nuint byteLength = checked((nuint)length * (nuint)Unsafe.SizeOf<T>());

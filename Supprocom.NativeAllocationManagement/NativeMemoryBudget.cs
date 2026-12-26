@@ -290,15 +290,13 @@ public sealed partial class NativeMemoryBudget
     // it waits. The full-fence read orders the capacity change before it.
     private void SignalWaiters()
     {
-        if (Interlocked.CompareExchange(ref _waiters, 0, 0) == 0)
+        if (Interlocked.CompareExchange(ref _waiters, 0, 0) != 0)
         {
-            return;
-        }
-
-        Interlocked.Increment(ref _releaseVersion);
-        lock (_waitGate)
-        {
-            Monitor.PulseAll(_waitGate);
+            Interlocked.Increment(ref _releaseVersion);
+            lock (_waitGate)
+            {
+                Monitor.PulseAll(_waitGate);
+            }
         }
     }
 

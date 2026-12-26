@@ -163,7 +163,7 @@ public sealed unsafe class NativeBudgetedLargeBlockTests
 
     private static nint Address(Span<byte> span) => (nint)Unsafe.AsPointer(ref span[0]);
 
-    private struct AddressOf : INativeSpanProcessor<byte, int, nint>
+    private readonly struct AddressOf : INativeSpanProcessor<byte, int, nint>
     {
         public static nint Invoke(scoped Span<byte> values, scoped in int state) => Address(values);
     }
