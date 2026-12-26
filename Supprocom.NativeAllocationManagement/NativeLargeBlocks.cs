@@ -159,6 +159,11 @@ internal static unsafe class NativeLargeBlocks
             return false;
         }
 
+        if (NativeMemoryAccounting.FillReturnedMemory)
+        {
+            NativeMemoryAccounting.FillReturnedRange(block, blockBytes);
+        }
+
         if (Volatile.Read(ref s_trimmerStarted) == 0)
         {
             StartTrimmer();

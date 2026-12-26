@@ -633,6 +633,12 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             return;
         }
 
+        if (NativeMemoryAccounting.FillReturnedMemory && _externalBuffer is null)
+        {
+            FillUsedSegments(_ordinary);
+            FillUsedSegments(_scoped);
+        }
+
         if (TryRetainForReuse(thread))
         {
             return;
@@ -1264,6 +1270,11 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
 
     private static void ResetLane(ref ArenaLane lane)
     {
+        if (NativeMemoryAccounting.FillReturnedMemory)
+        {
+            FillUsedSegments(lane);
+        }
+
         lane.Current = lane.First;
         lane.Cursor = lane.First == null
             ? null
@@ -1272,6 +1283,30 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             ? null
             : lane.Cursor + lane.First->Capacity;
         lane.UsedBytes = 0;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void FillUsedSegments(ArenaLane lane)
+    {
+        if (lane.Current == null)
+        {
+            return;
+        }
+
+        for (ArenaSegmentHeader* segment = lane.First; segment != null; segment = segment->Next)
+        {
+            byte* start = GetDataStart(segment);
+            byte* end = segment == lane.Current ? lane.Cursor : start + segment->Capacity;
+            if (end > start)
+            {
+                NativeMemoryAccounting.FillReturnedRange(start, (nuint)(end - start));
+            }
+
+            if (segment == lane.Current)
+            {
+                break;
+            }
+        }
     }
 
     private static long CountUsedBytes(ArenaLane lane) =>

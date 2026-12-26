@@ -278,6 +278,13 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         {
             ThrowActiveBorrow();
         }
+        if (NativeMemoryAccounting.FillReturnedMemory)
+        {
+            NativeMemoryAccounting.FillReturnedRange(
+                (void*)slot.Pointer,
+                CalculateByteLength(_preparation.SlotCapacity));
+        }
+
         _liveLeaseCount--;
         _requestedBytes -= checked((long)CalculateByteLength(length));
         slot.Next = _freeHead;

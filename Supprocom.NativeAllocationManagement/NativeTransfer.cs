@@ -208,6 +208,9 @@ internal partial class NativeTransferControl<T>
     private NativeOwnerKernel? _kernel;
     private NativeSharedControl<T>? _sharingControl;
     private NativeAllocation? _allocationState;
+
+    internal NativeAllocation? AllocationForTest => _allocationState;
+
     private long _ownerId;
     private bool _borrowedBacking;
     // Direct custody uses the descriptor's epoch/owner as allocation metadata.

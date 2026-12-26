@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Supprocom.NativeAllocationManagement;
 
@@ -31,6 +32,46 @@ internal static class NativeMemoryAccounting
             }
 
             return AppContext.TryGetSwitch(DetailedCountersSwitch, out bool enabled) && enabled;
+        }
+    }
+
+    internal const string FillReturnedMemorySwitch = "Supprocom.NativeAllocationManagement.FillReturnedMemory";
+
+    // UGG override: UGG7001
+    // Why: Debug builds fill returned unmanaged ranges with 0xDD so reads after release stand out.
+    internal const byte FillReturnedByte = 0xDD;
+
+    internal static bool FillReturnedMemory
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => FillReturnedSwitch.Enabled;
+    }
+
+    // A separate holder keeps this class free of a type initializer.
+    private static class FillReturnedSwitch
+    {
+        internal static readonly bool Enabled =
+            AppContext.TryGetSwitch(FillReturnedMemorySwitch, out bool enabled) && enabled;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static unsafe void FillReturnedRange(void* pointer, nuint byteLength)
+    {
+        if (byteLength != 0)
+        {
+            NativeMemory.Fill(pointer, byteLength, FillReturnedByte);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static unsafe void FillReturnedAllocation(NativeAllocation allocation)
+    {
+        if (allocation.ReferenceRoots is null && allocation.Segment is not null && allocation.StorageBytes != 0)
+        {
+            NativeMemory.Fill(
+                (byte*)allocation.Segment.Pointer + checked((nint)allocation.OffsetBytes),
+                allocation.StorageBytes,
+                FillReturnedByte);
         }
     }
 

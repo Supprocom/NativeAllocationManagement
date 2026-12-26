@@ -288,6 +288,14 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         // A block over ParkLimitBytes goes to NativeLargeBlocks and the control parks without it.
         bool keepsBlock = block.ByteLength <= ParkLimitBytes;
         NativeBlock parked = keepsBlock ? block : default;
+        if (NativeMemoryAccounting.FillReturnedMemory && keepsBlock)
+        {
+            unsafe
+            {
+                NativeMemoryAccounting.FillReturnedRange((void*)block.Pointer, block.ByteLength);
+            }
+        }
+
         if (stack.HasRoom(thread, parked.ByteLength)
             || (!DepotDisabledForTest && Depot.TrySpill(stack) && stack.HasRoom(thread, parked.ByteLength)))
         {

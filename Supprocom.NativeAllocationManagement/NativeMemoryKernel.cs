@@ -1459,6 +1459,8 @@ internal sealed class NativeBumpSegment
 
     internal bool IsArenaTransferSegment { get; set; }
 
+    internal bool ContainsReferenceRoots { get; set; }
+
     internal nuint ReclaimedRangeStart { get; set; }
 
     internal nuint ReclaimedRangeEnd { get; set; }
@@ -9061,6 +9063,10 @@ internal sealed partial class NativeOwnerKernel
                         afterStateChange: true);
                     ClearReferenceStorage(allocation);
                 }
+                else if (NativeMemoryAccounting.FillReturnedMemory)
+                {
+                    NativeMemoryAccounting.FillReturnedAllocation(allocation);
+                }
 
                 if (allocation.Slab is not null && allocation.Length > 0)
                 {
@@ -9235,6 +9241,10 @@ internal sealed partial class NativeOwnerKernel
                     }
 
                     ClearReferenceStorage(allocation);
+                    if (NativeMemoryAccounting.FillReturnedMemory)
+                    {
+                        NativeMemoryAccounting.FillReturnedAllocation(allocation);
+                    }
                     if (allocation.Slab is not null
                         && allocation.Length > 0)
                     {
@@ -9255,6 +9265,18 @@ internal sealed partial class NativeOwnerKernel
                             nextScopeEpoch,
                             segment.HighCursor,
                             segment.PendingScopeRangeEnd);
+                        if (NativeMemoryAccounting.FillReturnedMemory
+                            && !segment.ContainsReferenceRoots
+                            && segment.PendingScopeRangeEnd > segment.HighCursor)
+                        {
+                            unsafe
+                            {
+                                NativeMemoryAccounting.FillReturnedRange(
+                                    (byte*)segment.Segment.Pointer + checked((nint)segment.HighCursor),
+                                    segment.PendingScopeRangeEnd - segment.HighCursor);
+                            }
+                        }
+
                         segment.HighCursor =
                             segment.PendingScopeRangeEnd;
                     }
@@ -11432,6 +11454,11 @@ internal sealed partial class NativeOwnerKernel
         long scopeEpoch,
         bool preserveScopedRegistration = false)
     {
+        if (bumpSegment is not null && referenceRoots is not null)
+        {
+            bumpSegment.ContainsReferenceRoots = true;
+        }
+
         if (scoped
             && generation.ScopedRecordCount
                 < generation.ScopedAllocationBank.Count)

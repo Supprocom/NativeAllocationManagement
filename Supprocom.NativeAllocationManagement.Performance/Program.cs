@@ -112,6 +112,11 @@ internal static class Program
             return DetailedCountersProbe.Run();
         }
 
+        if (args is ["--fill-returned-probe", { } fillReturnedKind])
+        {
+            return FillReturnedMemoryProbe.Run(fillReturnedKind);
+        }
+
         if (args.Length != 0 && string.Equals(args[0], "--ownership-allocation-probe", StringComparison.Ordinal))
         {
             return NativeOwnershipAllocationProbe.RunCommand(args);

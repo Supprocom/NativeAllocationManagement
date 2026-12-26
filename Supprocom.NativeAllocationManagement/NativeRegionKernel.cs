@@ -653,6 +653,11 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         if (Unsafe.As<RegionState, long>(ref _state) == 0
             && ReferenceEquals(thread.ReusableRegion, this))
         {
+            if (NativeMemoryAccounting.FillReturnedMemory)
+            {
+                FillUsedSegments();
+            }
+
             _state.Lifecycle = NativeOwnerLifecycle.Disposed;
             _retainEpoch = thread.ReuseEpoch;
             return;
@@ -683,6 +688,11 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
             return;
         }
 
+        if (NativeMemoryAccounting.FillReturnedMemory)
+        {
+            FillUsedSegments();
+        }
+
         if (TryRetainForReuse())
         {
             return;
@@ -701,6 +711,30 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
 
         FreeSegments();
         ReleaseGuard();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void FillUsedSegments()
+    {
+        if (_currentSegment == null)
+        {
+            return;
+        }
+
+        for (RegionSegmentHeader* segment = _firstSegment; segment != null; segment = segment->Next)
+        {
+            byte* start = (byte*)segment + HeaderBytes;
+            byte* end = segment == _currentSegment ? _currentCursor : start + segment->Capacity;
+            if (end > start)
+            {
+                NativeMemoryAccounting.FillReturnedRange(start, (nuint)(end - start));
+            }
+
+            if (segment == _currentSegment)
+            {
+                break;
+            }
+        }
     }
 
     // Disposal already proved no borrow is entered, so large segments go to

@@ -560,6 +560,11 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             ThrowReturnFailure(slab, token);
         }
 
+        if (NativeMemoryAccounting.FillReturnedMemory)
+        {
+            NativeMemoryAccounting.FillReturnedRange((void*)slab.Pointer, slab.AllocationBytes);
+        }
+
         slab.State = SlabState.Free;
         DeferReturn(length);
         CacheReturnedSlab(slab);

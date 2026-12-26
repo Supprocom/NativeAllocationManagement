@@ -896,6 +896,11 @@ internal sealed partial class NativeOwnerKernel
                 && allocation.Lifecycle == NativeAllocationLifecycle.Active
                 && allocation.HasNoOwnerOperations)
             {
+                if (NativeMemoryAccounting.FillReturnedMemory)
+                {
+                    NativeMemoryAccounting.FillReturnedAllocation(allocation);
+                }
+
                 cache.DeferReturnedPayload((long)allocation.StorageBytes);
                 allocation.Lifecycle = NativeAllocationLifecycle.Returned;
                 cache.AddFree(allocation);
@@ -976,6 +981,11 @@ internal sealed partial class NativeOwnerKernel
                 // count are therefore known, and a return needs only room.
                 if (cache.FreeCount < NativePoolThreadCache.FreeCapacity)
                 {
+                    if (NativeMemoryAccounting.FillReturnedMemory)
+                    {
+                        NativeMemoryAccounting.FillReturnedAllocation(allocation);
+                    }
+
                     cache.DeferReturnedPayload((long)allocation.StorageBytes);
                     allocation.Lifecycle = NativeAllocationLifecycle.Returned;
                     cache.AddFree(allocation);
@@ -1417,6 +1427,11 @@ internal sealed partial class NativeOwnerKernel
                 {
                     if (IsCurrentTransfer(allocation, generationNumber, allocationId))
                     {
+                        if (NativeMemoryAccounting.FillReturnedMemory)
+                        {
+                            NativeMemoryAccounting.FillReturnedAllocation(allocation);
+                        }
+
                         allocation.TransferOwner = null;
                         allocation.Lifecycle = NativeAllocationLifecycle.Returned;
                         owner.PayloadDelta -= (long)allocation.StorageBytes;
@@ -1437,6 +1452,11 @@ internal sealed partial class NativeOwnerKernel
                 {
                     if (IsCurrentTransfer(allocation, generationNumber, allocationId))
                     {
+                        if (NativeMemoryAccounting.FillReturnedMemory)
+                        {
+                            NativeMemoryAccounting.FillReturnedAllocation(allocation);
+                        }
+
                         // Its payload leaves the renting thread's count when
                         // that thread takes the record back.
                         allocation.TransferOwner = null;
