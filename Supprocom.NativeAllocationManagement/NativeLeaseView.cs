@@ -32,13 +32,27 @@ public readonly ref struct NativeLeaseView<T>
     // conditional expression: a branch inside a field assignment leaves the
     // view's address on the evaluation stack, which keeps the JIT from
     // holding the view in registers wherever the constructor is inlined.
-    internal NativeLeaseView(
+    internal unsafe NativeLeaseView(
         NativeAllocation allocation,
         int length)
     {
         if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
         {
-            Span<T> values = allocation.AsSpan<T>();
+            // A slab record keeps its storage address (NativeAllocation.CachedAddress),
+            // valid while an admitted operation holds the slab, and a view exists
+            // only inside one: two loads from the record, where AsSpan walks
+            // record, slab, segment and pointer. A bump record keeps none.
+            Span<T> values;
+            nint address = allocation.CachedAddress;
+            if (address != 0)
+            {
+                values = new Span<T>((void*)address, allocation.Length);
+            }
+            else
+            {
+                values = allocation.AsSpan<T>();
+            }
+
             int capacity = allocation.Capacity;
             if (length >= 0)
             {
