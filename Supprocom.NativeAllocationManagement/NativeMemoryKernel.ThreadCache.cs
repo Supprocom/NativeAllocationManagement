@@ -54,13 +54,20 @@ internal sealed partial class NativeOwnerKernel
         FindOwnCache(NativeStackBlockForTest.Current());
 
     // Only a kernel with a table calls this (see _cacheByBlock).
+
+    // UGG override: UGG4003
+    // Why: Only owners with a cache table call this; thread-cache pools and arenas create theirs when they are constructed.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private NativePoolThreadCache? FindOwnCache(nuint block)
+    private NativePoolThreadCache? FindOwnCache(nuint block) =>
+        FindOwnCache(_cacheByBlock!, block);
+
+    // The pool passes its own copy of the table (NativeConcurrentPool), so a
+    // rent reads the table from the pool object instead of through the kernel.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private NativePoolThreadCache? FindOwnCache(NativePoolThreadCache?[] table, nuint block)
     {
-        // UGG override: UGG4003
-        // Why: Only owners with a cache table call this; thread-cache pools and arenas create theirs when they are constructed.
         NativePoolThreadCache? cache = Unsafe.Add(
-            ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_cacheByBlock!),
+            ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(table),
             (nint)(block & (CacheBlockTableSize - 1)));
         return cache is not null && cache.OwnerBlock == block
             ? cache
@@ -523,20 +530,23 @@ internal sealed partial class NativeOwnerKernel
     // Elements that are or contain references are always written.
     // The common case, a small cached lease that stays on this thread, is kept
     // short so callers' loops can still inline their lease operations.
-    internal NativePoolLease RentFilled<T>(int length, T value, bool fill, bool transferable = false)
-    {
-        if (transferable)
-        {
-            return RentTransferableFilled(length, value, fill);
-        }
+    internal NativePoolLease RentFilled<T>(int length, T value, bool fill, bool transferable = false) =>
+        transferable
+            ? RentTransferableFilled(length, value, fill)
+            : RentFilled(length, value, fill, _cacheByBlock);
 
+    internal NativePoolLease RentFilled<T>(int length, T value, bool fill, NativePoolThreadCache?[]? blocks)
+    {
         // One unsigned compare for "0 < length, and a fill fits the window": a
         // negative length, zero and an oversized fill all fail it and reach
         // RentFilledSlow, which throws for a negative length.
+
+        // UGG override: UGG4003
+        // Why: A pool whose element type holds no references creates its cache table when it is constructed.
         if (unchecked((uint)(length - 1)) < FastLengthLimit<T>(fill)
             && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
-            && FindOwnCache() is NativePoolThreadCache cache
+            && FindOwnCache(blocks!, NativeStackBlockForTest.Current()) is NativePoolThreadCache cache
             && cache.Enter())
         {
             if (cache.NextId <= cache.LastId
@@ -949,16 +959,19 @@ internal sealed partial class NativeOwnerKernel
     internal bool TryRentCachedOperation<T>(
         int length,
         T value,
+        NativePoolThreadCache?[]? blocks,
         [NotNullWhen(true)] out NativePoolThreadCache? cache,
         [NotNullWhen(true)] out NativeAllocation? allocation,
         out long allocationId,
         out int epoch)
     {
+        // UGG override: UGG4003
+        // Why: A pool whose element type holds no references creates its cache table when it is constructed.
         if (unchecked((uint)(length - 1)) < FastLengthLimit<T>(fill: true)
             && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && !NativeMemoryTestHooks.OperationHooksEnabled
-            && FindOwnCache() is NativePoolThreadCache found
+            && FindOwnCache(blocks!, NativeStackBlockForTest.Current()) is NativePoolThreadCache found
             && found.Enter())
         {
             if (found.NextId <= found.LastId

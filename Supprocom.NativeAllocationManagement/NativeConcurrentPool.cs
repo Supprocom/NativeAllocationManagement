@@ -6,6 +6,11 @@ public sealed class NativeConcurrentPool<T> : IDisposable
 {
     private readonly NativeOwnerKernel _kernel;
 
+    // The kernel's block table (null for element types with references, whose
+    // rents never reach it): a rent finds its cache through the pool object
+    // alone, one dependent load less than through the kernel.
+    private readonly NativePoolThreadCache?[]? _cacheByBlock;
+
     /// <summary>Gets the stable process-local allocator identity, independent of generation.</summary>
     public long Id => _kernel.Id;
 
@@ -100,6 +105,7 @@ public sealed class NativeConcurrentPool<T> : IDisposable
             returnMemoryOnDispose,
             NativeTypeLayout.ContainsReferences<T>(),
             doNotLeaseOnDeclaration);
+        _cacheByBlock = _kernel.CacheByBlock;
     }
 
     /// <summary>Creates a synchronized pool with backing admitted by a shared ceiling.</summary>
@@ -119,6 +125,7 @@ public sealed class NativeConcurrentPool<T> : IDisposable
             $"NativeConcurrentPool<{typeof(T).FullName ?? typeof(T).Name}>",
             returnMemoryOnDispose, NativeTypeLayout.ContainsReferences<T>(),
             doNotLeaseOnDeclaration, budget);
+        _cacheByBlock = _kernel.CacheByBlock;
     }
 
     /// <summary>Reads the synchronized owner state.</summary>
@@ -146,7 +153,7 @@ public sealed class NativeConcurrentPool<T> : IDisposable
     /// <param name="length">The complete initialized element count.</param>
     /// <param name="value">The value written to every element before publication.</param>
     public ConcurrentPooled<T> Rent(int length, T value) =>
-        new(_kernel, _kernel.RentFilled(length, value, fill: true));
+        new(_kernel, _kernel.RentFilled(length, value, fill: true, _cacheByBlock));
 
     /// <summary>Fills a temporary rental, runs a compile-time processor, and returns it before this call completes.</summary>
     /// <param name="length">The complete initialized element count exposed to the processor.</param>
@@ -164,7 +171,7 @@ public sealed class NativeConcurrentPool<T> : IDisposable
         where TState : allows ref struct
         where TProcessor : struct, INativeSpanProcessor<T, TState, TResult>
     {
-        if (_kernel.TryRentCachedOperation(length, value, out NativePoolThreadCache? cache, out NativeAllocation? allocation, out long allocationId, out int epoch))
+        if (_kernel.TryRentCachedOperation(length, value, _cacheByBlock, out NativePoolThreadCache? cache, out NativeAllocation? allocation, out long allocationId, out int epoch))
         {
             // The rental is left inline after a normal return; only a failed
             // processor takes the out-of-line exit.
@@ -202,7 +209,7 @@ public sealed class NativeConcurrentPool<T> : IDisposable
         NativeSpanStateProcessor<T, TState, TResult> processor)
     {
         ArgumentNullException.ThrowIfNull(processor);
-        if (_kernel.TryRentCachedOperation(length, value, out NativePoolThreadCache? cache, out NativeAllocation? allocation, out long allocationId, out int epoch))
+        if (_kernel.TryRentCachedOperation(length, value, _cacheByBlock, out NativePoolThreadCache? cache, out NativeAllocation? allocation, out long allocationId, out int epoch))
         {
             TResult result;
             try
@@ -267,7 +274,7 @@ public sealed class NativeConcurrentPool<T> : IDisposable
     // UGG override: UGG4003
     // Why: The value is written only for elements holding references, which must start as their default; otherwise nothing is filled.
     public ConcurrentPooled<T> RentUninitialized(int length) =>
-        new(_kernel, _kernel.RentFilled(length, default(T)!, fill: System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<T>()));
+        new(_kernel, _kernel.RentFilled(length, default(T)!, fill: System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<T>(), _cacheByBlock));
 
     /// <summary>Initializes one synchronized scoped lease.</summary>
     public ConcurrentPooled<T> LeaseScoped(
