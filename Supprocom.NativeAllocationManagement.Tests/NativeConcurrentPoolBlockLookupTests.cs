@@ -19,7 +19,7 @@ public sealed class NativeConcurrentPoolBlockLookupTests
         (NativePoolThreadCache exited, nuint block) = RunExitedOwner(pool);
 
         NativeAllocation record;
-        ConcurrentPooled<int> lease = new(kernel, kernel.RentFilledAtBlockForTest(block, 4, 5));
+        ConcurrentPooled<int> lease = new(kernel.RentFilledAtBlockForTest(block, 4, 5), 4);
         record = lease.AllocationStateForComposite;
         Assert.Same(exited, record.CacheOwner);
         Assert.Equal(20, lease.Read(static view => view[0] + view[1] + view[2] + view[3]));
@@ -36,7 +36,7 @@ public sealed class NativeConcurrentPoolBlockLookupTests
         Assert.Equal(1, Volatile.Read(ref exited.Revoked));
 
         // The same block now leads to this thread's own cache.
-        using (ConcurrentPooled<int> own = new(kernel, kernel.RentFilledAtBlockForTest(block, 4, 6)))
+        using (ConcurrentPooled<int> own = new(kernel.RentFilledAtBlockForTest(block, 4, 6), 4))
         {
             NativePoolThreadCache? cache = own.AllocationStateForComposite.CacheOwner;
             Assert.NotNull(cache);
@@ -57,7 +57,7 @@ public sealed class NativeConcurrentPoolBlockLookupTests
         NativeOwnerKernel kernel = pool.KernelForTransfer;
         (NativePoolThreadCache exited, nuint block) = RunExitedOwner(pool);
 
-        ConcurrentPooled<int> lease = new(kernel, kernel.RentFilledAtBlockForTest(block, 4, 5));
+        ConcurrentPooled<int> lease = new(kernel.RentFilledAtBlockForTest(block, 4, 5), 4);
         NativeAllocation record = lease.AllocationStateForComposite;
         Assert.Same(exited, record.CacheOwner);
 
@@ -98,7 +98,7 @@ public sealed class NativeConcurrentPoolBlockLookupTests
 
                 try
                 {
-                    using ConcurrentPooled<int> lease = new(kernel, kernel.RentFilledAtBlockForTest(block, 4, value + round));
+                    using ConcurrentPooled<int> lease = new(kernel.RentFilledAtBlockForTest(block, 4, value + round), 4);
                     if (!ReferenceEquals(lease.AllocationStateForComposite.CacheOwner, kernel.ThreadCacheForTest())
                         || lease.Read(static view => view[3]) != value + round)
                     {
@@ -130,7 +130,7 @@ public sealed class NativeConcurrentPoolBlockLookupTests
         nuint block = 0x7100_0000;
         for (int index = 0; index < 3; index++)
         {
-            new ConcurrentPooled<int>(kernel, kernel.RentFilledAtBlockForTest(block, 4, index)).Dispose();
+            new ConcurrentPooled<int>(kernel.RentFilledAtBlockForTest(block, 4, index), 4).Dispose();
         }
 
         NativePoolThreadCache? cache = kernel.ThreadCacheForTest();
@@ -139,7 +139,7 @@ public sealed class NativeConcurrentPoolBlockLookupTests
         Assert.Equal(0, pool.GetStatistics().InitializedPayloadBytes);
         Assert.Equal(1, Volatile.Read(ref cache.Revoked));
 
-        using ConcurrentPooled<int> lease = new(kernel, kernel.RentFilledAtBlockForTest(block, 4, 9));
+        using ConcurrentPooled<int> lease = new(kernel.RentFilledAtBlockForTest(block, 4, 9), 4);
         Assert.Same(cache, lease.AllocationStateForComposite.CacheOwner);
         Assert.Equal(0, Volatile.Read(ref cache.Revoked));
     }

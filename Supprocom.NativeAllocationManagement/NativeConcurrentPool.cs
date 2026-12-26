@@ -146,14 +146,14 @@ public sealed class NativeConcurrentPool<T> : IDisposable
             length,
             scoped: false,
             initializer);
-        return new ConcurrentPooled<T>(_kernel, lease);
+        return new ConcurrentPooled<T>(lease, length);
     }
 
     /// <summary>Fills and publishes one synchronized lease without an initializer callback.</summary>
     /// <param name="length">The complete initialized element count.</param>
     /// <param name="value">The value written to every element before publication.</param>
     public ConcurrentPooled<T> Rent(int length, T value) =>
-        new(_kernel, _kernel.RentFilled(length, value, fill: true, _cacheByBlock));
+        new(_kernel.RentFilled(length, value, fill: true, _cacheByBlock), length);
 
     /// <summary>Fills a temporary rental, runs a compile-time processor, and returns it before this call completes.</summary>
     /// <param name="length">The complete initialized element count exposed to the processor.</param>
@@ -257,7 +257,7 @@ public sealed class NativeConcurrentPool<T> : IDisposable
     // UGG override: UGG4003
     // Why: The value is written only for elements holding references, which must start as their default; otherwise nothing is filled.
     public ConcurrentPooled<T> RentUninitialized(int length) =>
-        new(_kernel, _kernel.RentFilled(length, default(T)!, fill: System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<T>(), _cacheByBlock));
+        new(_kernel.RentFilled(length, default(T)!, fill: System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<T>(), _cacheByBlock), length);
 
     /// <summary>Initializes one synchronized scoped lease.</summary>
     public ConcurrentPooled<T> LeaseScoped(
@@ -268,7 +268,7 @@ public sealed class NativeConcurrentPool<T> : IDisposable
             length,
             scoped: true,
             initializer);
-        return new ConcurrentPooled<T>(_kernel, lease);
+        return new ConcurrentPooled<T>(lease, length);
     }
 
     /// <summary>Ends the active generation and releases its storage.</summary>

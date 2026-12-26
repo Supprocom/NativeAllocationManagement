@@ -1145,7 +1145,7 @@ internal sealed partial class NativeOwnerKernel
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void ExitCachedLeaseOperation(
+    internal static void ExitCachedLeaseOperation(
         NativeAllocation allocation,
         NativePoolThreadCache cache,
         int epoch)
@@ -1163,7 +1163,8 @@ internal sealed partial class NativeOwnerKernel
             cache.Exit();
         }
 
-        ExitFoldedOperation(allocation.GenerationState, allocation, cache, epoch);
+        NativeGeneration generation = allocation.GenerationState;
+        generation.Kernel.ExitFoldedOperation(generation, allocation, cache, epoch);
     }
 
     // A fold moved this operation's count into the generation.

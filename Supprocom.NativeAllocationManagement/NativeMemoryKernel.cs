@@ -2831,11 +2831,16 @@ internal sealed class NativeGeneration
     private NativeArenaTransferBatchState[]
         _arenaTransferBatchSnapshot = [];
 
-    internal NativeGeneration(long number, NativeMemoryBudget? budget, long ownerId)
+    internal NativeGeneration(long number, NativeMemoryBudget? budget, NativeOwnerKernel kernel)
     {
         Number = number;
-        Owner = new NativeGenerationOwner(number, budget, ownerId);
+        Kernel = kernel;
+        Owner = new NativeGenerationOwner(number, budget, kernel.Id);
     }
+
+    // The kernel whose generation this is: a lease handle reaches it from its
+    // record on the paths that are not the cached fast path.
+    internal NativeOwnerKernel Kernel { get; }
 
     internal long Number { get; }
 
@@ -4290,7 +4295,7 @@ internal sealed partial class NativeOwnerKernel
             return;
         }
 
-        NativeGeneration generation = new(0, _budget, Id);
+        NativeGeneration generation = new(0, _budget, this);
         _current = generation;
         try
         {
@@ -9191,7 +9196,7 @@ internal sealed partial class NativeOwnerKernel
             }
 
             NativeOwnerLifecycle observed = _lifecycle;
-            NativeGeneration candidate = new(_generation, _budget, Id);
+            NativeGeneration candidate = new(_generation, _budget, this);
             try
             {
                 ReserveInitialStorageLocked(candidate, "activation reservation", observed);
@@ -10241,7 +10246,7 @@ internal sealed partial class NativeOwnerKernel
                 long nextGenerationNumber = checked(current.Number + 1);
                 NativeSlab[] slabs = SnapshotRetiredSlabsLocked(current, operation);
                 NativeBumpSegment[] bumps = SnapshotRetiredBumpsLocked(current, operation);
-                NativeGeneration next = new(nextGenerationNumber, _budget, Id);
+                NativeGeneration next = new(nextGenerationNumber, _budget, this);
                 try
                 {
                     int slabTransferCount = 0;
