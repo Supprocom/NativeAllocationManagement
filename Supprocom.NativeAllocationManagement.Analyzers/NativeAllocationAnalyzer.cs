@@ -62,33 +62,67 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 analyzer.Complete();
             });
-            startContext.RegisterOperationAction(operationContext =>
-            {
-                if (operationContext.Operation is not IAnonymousFunctionOperation anonymous)
-                {
-                    return;
-                }
-
-                if (!symbols.HasTrackedParameters(anonymous.Symbol)
-                    && !symbols.ContainsNativeOwnership(anonymous.Body))
-                {
-                    return;
-                }
-
-                MethodFlowAnalyzer analyzer = new(operationContext, symbols);
-                analyzer.AnalyzeOperationBlock(anonymous.Body);
-                analyzer.Complete();
-            }, OperationKind.AnonymousFunction);
-            startContext.RegisterOperationAction(operationContext =>
-            {
-                if (operationContext.Operation is ILocalFunctionOperation localFunction
-                    && symbols.HasTrackedParameters(localFunction.Symbol))
-                {
-                    new MethodFlowAnalyzer(operationContext, symbols)
-                        .ReportLocalFunctionParameters(localFunction.Symbol);
-                }
-            }, OperationKind.LocalFunction);
+            startContext.RegisterOperationAction(
+                operationContext => AnalyzeFunction(operationContext, symbols),
+                OperationKind.AnonymousFunction,
+                OperationKind.LocalFunction);
         });
+    }
+
+    // A lambda or local function body is analyzed by itself, over its own graph inside the enclosing member's graph.
+    private static void AnalyzeFunction(OperationAnalysisContext context, NativeSymbols symbols)
+    {
+        IOperation function = context.Operation;
+        (IMethodSymbol method, IBlockOperation? body) = function is IAnonymousFunctionOperation lambda
+            ? (lambda.Symbol, lambda.Body)
+            : (((ILocalFunctionOperation)function).Symbol, ((ILocalFunctionOperation)function).Body);
+        if (!symbols.HasTrackedParameters(method) && (body is null || !symbols.ContainsNativeOwnership(body)))
+        {
+            return;
+        }
+
+        MethodFlowAnalyzer analyzer = new(context, symbols);
+        // A NativeRegion parameter is reported for lambdas and members, not for local functions.
+        analyzer.RegisterParameters(method, reportRegions: function is IAnonymousFunctionOperation);
+        if (body is null
+            || FindFunctionGraph(context.GetControlFlowGraph(), function.Syntax, context.CancellationToken) is not { } graph)
+        {
+            return;
+        }
+
+        analyzer.AnalyzeFunctionBody(method, body, graph);
+        analyzer.Complete();
+    }
+
+    private static ControlFlowGraph? FindFunctionGraph(
+        ControlFlowGraph graph,
+        SyntaxNode function,
+        CancellationToken cancellationToken)
+    {
+        foreach (IMethodSymbol localFunction in graph.LocalFunctions)
+        {
+            SyntaxNode? declaration = localFunction.DeclaringSyntaxReferences.Length == 1
+                ? localFunction.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken)
+                : null;
+            if (declaration is not null && declaration.Span.Contains(function.Span))
+            {
+                ControlFlowGraph inner = graph.GetLocalFunctionControlFlowGraph(localFunction, cancellationToken);
+                return declaration == function ? inner : FindFunctionGraph(inner, function, cancellationToken);
+            }
+        }
+
+        IFlowAnonymousFunctionOperation? enclosing = graph.Blocks
+            .SelectMany(static block => block.BranchValue is { } value ? block.Operations.Add(value) : block.Operations)
+            .SelectMany(static operation => operation.DescendantsAndSelf())
+            .OfType<IFlowAnonymousFunctionOperation>()
+            .FirstOrDefault(candidate => candidate.Syntax.Span.Contains(function.Span));
+        if (enclosing is null)
+        {
+            return null;
+        }
+
+        ControlFlowGraph lambda = graph.GetAnonymousFunctionControlFlowGraph(enclosing, cancellationToken);
+        return enclosing.Syntax == function ? lambda : FindFunctionGraph(lambda, function, cancellationToken);
     }
 
     internal sealed class NativeSymbols
@@ -405,6 +439,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private int _finallyProtectionDepth;
         private int _finallyDepth;
         private bool _cfgMode;
+        private List<FlowSnapshot>? _operationStarts;
         private bool _suppressDiagnostics;
         private IOperation? _analysisRootOperation;
         private SyntaxTree? _analysisRootTree;
@@ -435,16 +470,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             _analysisRootTree = operationBlock.Syntax.SyntaxTree;
             _analysisRootSpan = operationBlock.Syntax.Span;
             _hasAnalysisRoot = true;
-            IAnonymousFunctionOperation? closure =
-                operationBlock.Parent as IAnonymousFunctionOperation;
-            _isStandaloneClosureAnalysis = closure is not null;
-            IMethodSymbol? method = closure?.Symbol
-                ?? _context.OwningSymbol as IMethodSymbol;
-            ReportRegionParameters(method);
-            RegisterOwnerParameters(method);
-            RegisterTransferParameters(method);
-            RegisterBuilderParameters(method);
-            RegisterWorkspaceParameters(method);
+            _isStandaloneClosureAnalysis = false;
+            IMethodSymbol? method = _context.OwningSymbol as IMethodSymbol;
+            RegisterParameters(method, reportRegions: true);
             RegisterWorkspaceOwnerFields(method);
 
             if (operationBlock is IMethodBodyOperation methodBody)
@@ -468,6 +496,30 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             _cfgMode = false;
             Visit(operationBlock);
             _exitSnapshots.Add(CaptureSnapshot());
+        }
+
+        internal void AnalyzeFunctionBody(IMethodSymbol method, IBlockOperation body, ControlFlowGraph graph)
+        {
+            _analysisRootOperation = body;
+            _analysisRootTree = body.Syntax.SyntaxTree;
+            _analysisRootSpan = body.Syntax.Span;
+            _hasAnalysisRoot = true;
+            _isStandaloneClosureAnalysis = true;
+            RegisterWorkspaceOwnerFields(method);
+            AnalyzeControlFlowGraph(graph);
+        }
+
+        internal void RegisterParameters(IMethodSymbol? method, bool reportRegions)
+        {
+            if (reportRegions)
+            {
+                ReportRegionParameters(method);
+            }
+
+            RegisterOwnerParameters(method);
+            RegisterTransferParameters(method);
+            RegisterBuilderParameters(method);
+            RegisterWorkspaceParameters(method);
         }
 
         private void RegisterOwnerParameters(
@@ -776,6 +828,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             FlowSnapshot initial = CaptureSnapshot();
             Dictionary<BasicBlock, FlowSnapshot> entryStates = new();
             Dictionary<BasicBlock, FlowSnapshot> exitStates = new();
+            Dictionary<BasicBlock, FlowSnapshot> throwingStates = new();
+            (ControlFlowRegion Try, int Handler)[] handlers = HandlerEntries(graph).ToArray();
             Queue<BasicBlock> work = new([entry]);
 
             _cfgMode = true;
@@ -800,6 +854,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                             branch,
                             exitStates[branch.Source!],
                             emitDiagnostics: false))
+                        .Concat(ThrownStates(graph, block, handlers, throwingStates))
                         .ToArray();
                     if (predecessorStates.Length == 0)
                     {
@@ -825,16 +880,31 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 FlowSnapshot stableIncoming = CloneSnapshot(incoming);
                 entryStates[block] = stableIncoming;
                 FlowSnapshot outgoing;
+                // Only a block of a try region with handlers records the states an exception can leave it in.
+                List<FlowSnapshot>? operationStarts =
+                    handlers.Any(handler => ContainsBlock(handler.Try, block.Ordinal)) ? [] : null;
                 if (_ownershipRelevantBlocks.Contains(block.Ordinal))
                 {
                     RestoreSnapshot(stableIncoming);
+                    _operationStarts = operationStarts;
                     VisitBlock(block);
+                    _operationStarts = null;
                     outgoing = CaptureSnapshot();
                 }
                 else
                 {
                     outgoing = stableIncoming;
+                    if (!block.Operations.IsEmpty || block.BranchValue is not null)
+                    {
+                        operationStarts?.Add(stableIncoming);
+                    }
                 }
+
+                if (operationStarts is not null)
+                {
+                    NoteThrowingStates(graph, block, operationStarts, handlers, throwingStates, work);
+                }
+
                 bool changed = !exitStates.TryGetValue(block, out FlowSnapshot? oldExit)
                     || !SnapshotEquivalent(oldExit, outgoing);
                 exitStates[block] = outgoing;
@@ -871,6 +941,104 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             _cfgMode = false;
+        }
+
+        // Every catch and filter block, by the ordinal it starts at, with the try region that can throw into it.
+        private static IEnumerable<(ControlFlowRegion Try, int Handler)> HandlerEntries(ControlFlowGraph graph)
+        {
+            foreach (ControlFlowRegion region in FlattenRegions(graph.Root)
+                .Where(static region => region.Kind == ControlFlowRegionKind.TryAndCatch))
+            {
+                ControlFlowRegion tryRegion = region.NestedRegions.First(static nested => nested.Kind == ControlFlowRegionKind.Try);
+                foreach (ControlFlowRegion handler in region.NestedRegions.Where(static nested => nested.Kind != ControlFlowRegionKind.Try))
+                {
+                    if (handler.Kind != ControlFlowRegionKind.FilterAndHandler)
+                    {
+                        yield return (tryRegion, handler.FirstBlockOrdinal);
+                        continue;
+                    }
+
+                    foreach (ControlFlowRegion part in handler.NestedRegions)
+                    {
+                        yield return (tryRegion, part.FirstBlockOrdinal);
+                    }
+                }
+            }
+        }
+
+        // An exception can leave before any operation of a try block, never after the last one.
+        private static void NoteThrowingStates(
+            ControlFlowGraph graph,
+            BasicBlock block,
+            List<FlowSnapshot> operationStarts,
+            (ControlFlowRegion Try, int Handler)[] handlers,
+            Dictionary<BasicBlock, FlowSnapshot> throwingStates,
+            Queue<BasicBlock> work)
+        {
+            if (operationStarts.Count == 0)
+            {
+                return;
+            }
+
+            FlowSnapshot throwing = MergeSnapshotsForResult(operationStarts.ToArray());
+            if (throwingStates.TryGetValue(block, out FlowSnapshot? previous)
+                && SnapshotEquivalent(previous, throwing))
+            {
+                return;
+            }
+
+            throwingStates[block] = throwing;
+            foreach ((ControlFlowRegion _, int handler) in handlers.Where(handler => ContainsBlock(handler.Try, block.Ordinal)))
+            {
+                work.Enqueue(graph.Blocks[handler]);
+            }
+        }
+
+        // What a handler block can start from: the finally blocks inside the try have run, and the locals of the try are gone.
+        private IEnumerable<FlowSnapshot> ThrownStates(
+            ControlFlowGraph graph,
+            BasicBlock handler,
+            (ControlFlowRegion Try, int Handler)[] handlers,
+            Dictionary<BasicBlock, FlowSnapshot> throwingStates)
+        {
+            foreach ((ControlFlowRegion tryRegion, int _) in handlers.Where(candidate => candidate.Handler == handler.Ordinal))
+            {
+                foreach (KeyValuePair<BasicBlock, FlowSnapshot> pair in throwingStates
+                    .Where(pair => ContainsBlock(tryRegion, pair.Key.Ordinal))
+                    .OrderBy(static pair => pair.Key.Ordinal))
+                {
+                    FlowSnapshot state = CloneSnapshot(pair.Value);
+                    foreach (ControlFlowRegion inner in FlattenRegions(tryRegion)
+                        .Where(region => region.Kind == ControlFlowRegionKind.TryAndFinally
+                            && region.NestedRegions.Any(nested => nested.Kind == ControlFlowRegionKind.Try
+                                && ContainsBlock(nested, pair.Key.Ordinal)))
+                        .OrderBy(static region => region.LastBlockOrdinal - region.FirstBlockOrdinal))
+                    {
+                        state = AnalyzeFinallyRegion(graph, inner, state, emitDiagnostics: false);
+                    }
+
+                    yield return ApplyLexicalScopeExit(
+                        graph,
+                        pair.Key,
+                        handler,
+                        CloneSnapshot(state),
+                        emitDiagnostics: false,
+                        enteringFinally: false);
+                }
+            }
+        }
+
+        private static bool IsInRegion(BasicBlock block, ControlFlowRegionKind kind)
+        {
+            for (ControlFlowRegion? region = block.EnclosingRegion; region is not null; region = region.EnclosingRegion)
+            {
+                if (region.Kind == kind)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private void BuildLocalLifetimeRegions(ControlFlowGraph graph)
@@ -1040,10 +1208,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return true;
             }
 
+            // A region captured by a lambda or local function outlives the body that is analyzed.
             return handle.Owner.IsArena
                 || handle.Owner.IsRegion
                     && handle.Owner.Symbol is not null
-                    && IsLifetimeLeaving(handle.Owner.Symbol, source, destination);
+                    && (IsLifetimeLeaving(handle.Owner.Symbol, source, destination)
+                        || _isStandaloneClosureAnalysis && !_localLifetimeRegions.ContainsKey(handle.Owner.Symbol));
         }
 
         private static bool IsHandleEnded(HandleState handle)
@@ -1076,11 +1246,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             foreach (IOperation operation in block.Operations)
             {
+                NoteOperationStart(operation);
                 Visit(operation);
             }
 
             if (block.BranchValue is not null)
             {
+                NoteOperationStart(block.BranchValue);
                 Visit(block.BranchValue);
                 ReportOwnerBranchReturn(
                     block,
@@ -1089,6 +1261,50 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     block,
                     block.BranchValue);
             }
+        }
+
+        private void NoteOperationStart(IOperation operation)
+        {
+            if (_operationStarts is not null && !IsReleaseStatement(operation))
+            {
+                _operationStarts.Add(CaptureSnapshot());
+            }
+        }
+
+        // A release does not throw: "lease.Dispose();", "lease?.Dispose();", "owner.Reset();" on a local, parameter or field.
+        private bool IsReleaseStatement(IOperation operation)
+        {
+            if (operation.Syntax.AncestorsAndSelf().OfType<StatementSyntax>().FirstOrDefault()
+                is not ExpressionStatementSyntax statement)
+            {
+                return false;
+            }
+
+            IOperation? call = _context.Compilation.GetSemanticModel(statement.SyntaxTree)
+                .GetOperation(statement.Expression, _context.CancellationToken);
+            (IInvocationOperation? invocation, IOperation? receiver) = call switch
+            {
+                IConditionalAccessOperation { WhenNotNull: IInvocationOperation conditional } access => (conditional, access.Operation),
+                IInvocationOperation direct => (direct, direct.Instance),
+                _ => ((IInvocationOperation?)null, (IOperation?)null)
+            };
+            IOperation? value = Unwrap(receiver);
+            if (invocation is null
+                || !invocation.Arguments.IsEmpty
+                || value is not (ILocalReferenceOperation
+                    or IParameterReferenceOperation
+                    or IFieldReferenceOperation { Instance: null or IInstanceReferenceOperation }))
+            {
+                return false;
+            }
+
+            return invocation.TargetMethod.Name switch
+            {
+                "Dispose" => IsHandleType(value.Type) || IsNativeTransfer(value.Type)
+                    || IsNativeWorkspace(value.Type) || IsOwnerType(value.Type),
+                "Reset" or "RecycleScoped" => IsOwnerType(value.Type),
+                _ => false
+            };
         }
 
         private void ReportOwnerBranchReturn(
@@ -1173,6 +1389,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             bool emitDiagnostics)
         {
             FlowSnapshot result = CloneSnapshot(state);
+            if (branch.Destination is null
+                && branch.Semantics == ControlFlowBranchSemantics.StructuredExceptionHandling
+                && branch.Source is { } filter
+                && IsInRegion(filter, ControlFlowRegionKind.Filter))
+            {
+                // A filter that rejects the exception leaves the handlers, not the member.
+                return result;
+            }
+
             if (IsExhaustiveSwitchThrow(graph, branch))
             {
                 // Roslyn keeps the implicit SwitchExpressionException branch after a `_` arm; it cannot run.
@@ -1192,7 +1417,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     emitDiagnostics);
             }
 
+            // An exception that leaves the member reports no leak without a try, so rethrowing from a handler does not either.
             return branch.Source is null
+                    || branch.Semantics is ControlFlowBranchSemantics.Throw or ControlFlowBranchSemantics.Rethrow
+                        && IsInRegion(branch.Source, ControlFlowRegionKind.Catch)
                 ? result
                 : ApplyLexicalScopeExit(
                     graph,
@@ -1223,7 +1451,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (branch.Destination is null
                 && branch.Source is not null
-                && (branch.Semantics == ControlFlowBranchSemantics.Throw
+                && (branch.Semantics is ControlFlowBranchSemantics.Throw or ControlFlowBranchSemantics.Rethrow
                     || (branch.Semantics == ControlFlowBranchSemantics.StructuredExceptionHandling
                         && !IsFinallyBlock(graph, branch.Source))))
             {
@@ -3759,14 +3987,22 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && (IsNativeTransfer(operation.Type)
                     || IsNativeBuilder(operation.Type)
                     || IsNativeWorkspace(operation.Type))
-                && IsCapturedLocal(
-                    operation.Local,
-                    operation.Syntax)
+                && IsCapturedByFunction(operation.Local, operation.Syntax)
                 && GetNativeOwnership(operation) is TransferState ownership)
             {
                 ReportTransferCopy(
                     ownership,
                     operation.Syntax,
+                    "a closure");
+            }
+            else if (_isStandaloneClosureAnalysis
+                && IsOwnerType(operation.Type)
+                && IsOwnerOfEnclosingLambda(operation.Local, operation.Syntax))
+            {
+                Report(
+                    NativeAllocationDiagnosticDescriptors.OwnerAlias,
+                    operation.Syntax,
+                    operation.Local.Name,
                     "a closure");
             }
 
@@ -3781,17 +4017,32 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 .Ancestors()
                 .OfType<AnonymousFunctionExpressionSyntax>()
                 .FirstOrDefault();
-            if (containingCallback is null)
-            {
-                return false;
-            }
-
-            SyntaxNode? declaration = local.DeclaringSyntaxReferences
-                .FirstOrDefault()
-                ?.GetSyntax(_context.CancellationToken);
-            return declaration is null
-                || !containingCallback.Span.Contains(declaration.SpanStart);
+            return containingCallback is not null && !IsDeclaredIn(local, containingCallback);
         }
+
+        private bool IsCapturedByFunction(ILocalSymbol local, SyntaxNode referenceSyntax)
+        {
+            SyntaxNode? function = referenceSyntax
+                .Ancestors()
+                .FirstOrDefault(static node => node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax);
+            return function is not null && !IsDeclaredIn(local, function);
+        }
+
+        // A lambda inside a lambda keeps an owner of the outer lambda alive past its scope.
+        private bool IsOwnerOfEnclosingLambda(ILocalSymbol local, SyntaxNode referenceSyntax)
+        {
+            AnonymousFunctionExpressionSyntax[] lambdas = referenceSyntax
+                .Ancestors()
+                .OfType<AnonymousFunctionExpressionSyntax>()
+                .ToArray();
+            return lambdas.Length != 0
+                && !IsDeclaredIn(local, lambdas[0])
+                && lambdas.Any(lambda => IsDeclaredIn(local, lambda));
+        }
+
+        private bool IsDeclaredIn(ILocalSymbol local, SyntaxNode function) =>
+            local.DeclaringSyntaxReferences.Length == 1
+            && function.Span.Contains(local.DeclaringSyntaxReferences[0].GetSyntax(_context.CancellationToken).SpanStart);
 
         public override void VisitConversion(IConversionOperation operation)
         {
@@ -5362,13 +5613,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 _ => "by '" + refKind + "'"
             };
 
-        internal void ReportLocalFunctionParameters(IMethodSymbol method)
-        {
-            RegisterTransferParameters(method);
-            RegisterBuilderParameters(method);
-            RegisterWorkspaceParameters(method);
-        }
-
         private static string ParameterModifier(RefKind refKind) =>
             refKind switch
             {
@@ -6843,12 +7087,20 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     .DescendantNodesAndSelf()
                     .OfType<InvocationExpressionSyntax>())
                 {
-                    if (invocation.Expression is not MemberAccessExpressionSyntax member)
+                    // "owner.Dispose()" and "owner?.Dispose()".
+                    (ExpressionSyntax? target, SimpleNameSyntax? name) = invocation.Expression switch
+                    {
+                        MemberAccessExpressionSyntax member => (member.Expression, member.Name),
+                        MemberBindingExpressionSyntax binding when invocation.Parent is ConditionalAccessExpressionSyntax conditional =>
+                            (conditional.Expression, binding.Name),
+                        _ => ((ExpressionSyntax?)null, (SimpleNameSyntax?)null)
+                    };
+                    if (target is null || name is null)
                     {
                         continue;
                     }
 
-                    string lifecycleName = member.Name.Identifier.ValueText;
+                    string lifecycleName = name.Identifier.ValueText;
                     if (lifecycleName is not ("ReturnMemoryToNativeMemory" or "ReturnMemoryToGarbageCollector"
                         or "ReleaseLeasesToNativeMemory" or "ReleaseLeasesToGarbageCollector" or "Dispose"
                         or "Reset" or "RecycleScoped" or "MaintainRetention" or "Retire"))
@@ -6856,7 +7108,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         continue;
                     }
 
-                    ISymbol? receiver = ResolveAlias(model.GetSymbolInfo(member.Expression, _context.CancellationToken).Symbol);
+                    ISymbol? receiver = ResolveAlias(model.GetSymbolInfo(target, _context.CancellationToken).Symbol);
                     if (!SymbolEqualityComparer.Default.Equals(receiver, owner.Symbol))
                     {
                         continue;
