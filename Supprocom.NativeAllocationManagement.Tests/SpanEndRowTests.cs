@@ -174,6 +174,7 @@ public sealed class SpanEndRowTests
         null)]
     public async Task SpanEndRowMatchesExpectation(string name, string body, string? expectedId)
     {
+        ArgumentNullException.ThrowIfNull(body);
         string source = body.Contains("class ", StringComparison.Ordinal)
             ? Usings + "\n" + body
             : Usings + " static class Sample { static void Run(bool c, int n) {\n" + body + "\n} }";

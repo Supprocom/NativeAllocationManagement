@@ -33,7 +33,7 @@ internal static class FlowGapTestSource
             treatWarningsAsErrors: true).ConfigureAwait(false);
         Assert.DoesNotContain(
             diagnostics,
-            static d => d.Id == "AD0001" || d.Id.StartsWith("CS", StringComparison.Ordinal) && d.Severity == DiagnosticSeverity.Error);
+            static d => string.Equals(d.Id, "AD0001", StringComparison.Ordinal) || d.Id.StartsWith("CS", StringComparison.Ordinal) && d.Severity == DiagnosticSeverity.Error);
         return AnalyzerContractTests.NativeDiagnostics(diagnostics);
     }
 }
