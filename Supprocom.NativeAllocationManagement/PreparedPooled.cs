@@ -54,15 +54,8 @@ public readonly ref struct PreparedPooled<T>
     /// <summary>Clears the logical range during one validated borrow.</summary>
     public void Clear()
     {
-        PreparedPooledBorrow<T> borrow = EnterBorrow(nameof(Clear));
-        try
-        {
-            borrow.View.Clear();
-        }
-        finally
-        {
-            borrow.Dispose();
-        }
+        using PreparedPooledBorrow<T> borrow = EnterBorrow(nameof(Clear));
+        borrow.View.Clear();
     }
 
     /// <summary>Copies one exact source during one validated borrow.</summary>
@@ -70,20 +63,11 @@ public readonly ref struct PreparedPooled<T>
     {
         if (source.Length != _length)
         {
-            throw new ArgumentException(
-                "The source length must equal the pooled logical length.",
-                nameof(source));
+            PooledLengthValidation.ThrowSourceLength(nameof(source));
         }
 
-        PreparedPooledBorrow<T> borrow = EnterBorrow(nameof(CopyFrom));
-        try
-        {
-            borrow.View.CopyFrom(source);
-        }
-        finally
-        {
-            borrow.Dispose();
-        }
+        using PreparedPooledBorrow<T> borrow = EnterBorrow(nameof(CopyFrom));
+        borrow.View.CopyFrom(source);
     }
 
     /// <summary>Copies the logical range during one validated borrow.</summary>
@@ -91,50 +75,27 @@ public readonly ref struct PreparedPooled<T>
     {
         if (destination.Length < _length)
         {
-            throw new ArgumentException(
-                "The destination must contain the pooled logical length.",
-                nameof(destination));
+            PooledLengthValidation.ThrowDestinationLength(nameof(destination));
         }
 
-        PreparedPooledBorrow<T> borrow = EnterBorrow(nameof(CopyTo));
-        try
-        {
-            borrow.View.CopyTo(destination);
-        }
-        finally
-        {
-            borrow.Dispose();
-        }
+        using PreparedPooledBorrow<T> borrow = EnterBorrow(nameof(CopyTo));
+        borrow.View.CopyTo(destination);
     }
 
     /// <summary>Runs one bounded write callback after one token check.</summary>
     public void Access(NativeLeaseAction<T> action)
     {
         ArgumentNullException.ThrowIfNull(action);
-        PreparedPooledBorrow<T> borrow = EnterBorrow(nameof(Access));
-        try
-        {
-            action(borrow.View);
-        }
-        finally
-        {
-            borrow.Dispose();
-        }
+        using PreparedPooledBorrow<T> borrow = EnterBorrow(nameof(Access));
+        action(borrow.View);
     }
 
     /// <summary>Runs one bounded read callback after one token check.</summary>
     public TResult Read<TResult>(NativeLeaseFunc<T, TResult> action)
     {
         ArgumentNullException.ThrowIfNull(action);
-        PreparedPooledBorrow<T> borrow = EnterBorrow(nameof(Read));
-        try
-        {
-            return action(borrow.View);
-        }
-        finally
-        {
-            borrow.Dispose();
-        }
+        using PreparedPooledBorrow<T> borrow = EnterBorrow(nameof(Read));
+        return action(borrow.View);
     }
 
     /// <summary>Processes one logical prefix during one validated borrow.</summary>
