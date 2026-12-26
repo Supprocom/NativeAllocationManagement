@@ -6,6 +6,8 @@ using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 using Microsoft.CodeAnalysis.Text;
+using AllocationFinding = (string Kind, Microsoft.CodeAnalysis.SyntaxNode Source);
+using RegionScope = (Microsoft.CodeAnalysis.ILocalSymbol Symbol, int Start, int End);
 
 namespace Supprocom.NativeAllocationManagement.Analyzers;
 
@@ -146,8 +148,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             invocation,
             context.CancellationToken);
         HashSet<string> stateMachines = new(StringComparer.Ordinal);
-        HashSet<AllocationFinding> findings = new(
-            AllocationFindingComparer.Instance);
+        HashSet<AllocationFinding> findings = [];
         foreach (IMethodSymbol sourceMethod in sourceMethods)
         {
             if (!SymbolEqualityComparer.Default.Equals(
@@ -1035,7 +1036,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         }
 
         ImmutableArray<AllocationFinding> result = findings
-            .Distinct(AllocationFindingComparer.Instance)
+            .Distinct()
             .ToImmutableArray();
         lock (_summaryGate)
         {
@@ -1098,22 +1099,14 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         {
             case IObjectCreationOperation objectCreation
                 when objectCreation.Type?.IsReferenceType == true:
-                return [new AllocationFinding(
-                    "class object creation",
-                    objectCreation.Syntax)];
+                return [("class object creation", objectCreation.Syntax)];
 
             case IArrayCreationOperation arrayCreation
                 when !HasCollectionExpressionParent(arrayCreation):
-                return [new AllocationFinding(
-                    IsParamsArray(arrayCreation)
-                        ? "implicit params-array creation"
-                        : "array creation",
-                    arrayCreation.Syntax)];
+                return [(IsParamsArray(arrayCreation) ? "implicit params-array creation" : "array creation", arrayCreation.Syntax)];
 
             case IAnonymousObjectCreationOperation anonymousObject:
-                return [new AllocationFinding(
-                    "anonymous object creation",
-                    anonymousObject.Syntax)];
+                return [("anonymous object creation", anonymousObject.Syntax)];
 
             case IDelegateCreationOperation delegateCreation:
                 return GetDelegateFindings(
@@ -1122,34 +1115,24 @@ internal sealed class NativeRegionManagedAllocationAnalysis
 
             case IConversionOperation conversion
                 when IsBoxingConversion(conversion):
-                return [new AllocationFinding(
-                    "boxing conversion",
-                    conversion.Syntax)];
+                return [("boxing conversion", conversion.Syntax)];
 
             case IWithOperation withOperation
                 when withOperation.Type?.IsReferenceType == true:
-                return [new AllocationFinding(
-                    "record-class with-expression cloning",
-                    withOperation.Syntax)];
+                return [("record-class with-expression cloning", withOperation.Syntax)];
 
             case IBinaryOperation binary
                 when IsAllocatingStringConcatenation(binary):
-                return [new AllocationFinding(
-                    "string concatenation",
-                    binary.Syntax)];
+                return [("string concatenation", binary.Syntax)];
 
             case IInterpolatedStringOperation interpolated
                 when interpolated.Type?.SpecialType == SpecialType.System_String
                     && !interpolated.ConstantValue.HasValue:
-                return [new AllocationFinding(
-                    "interpolated string creation",
-                    interpolated.Syntax)];
+                return [("interpolated string creation", interpolated.Syntax)];
 
             case ICollectionExpressionOperation collection
                 when IsManagedCollection(collection.Type):
-                return [new AllocationFinding(
-                    "collection expression with managed storage",
-                    collection.Syntax)];
+                return [("collection expression with managed storage", collection.Syntax)];
 
             default:
                 return [];
@@ -1170,16 +1153,14 @@ internal sealed class NativeRegionManagedAllocationAnalysis
 
             return
             [
-                new AllocationFinding("delegate creation", operation.Syntax),
-                new AllocationFinding("capturing lambda closure creation", operation.Syntax)
+                ("delegate creation", operation.Syntax),
+                ("capturing lambda closure creation", operation.Syntax)
             ];
         }
 
         if (target is not IMethodReferenceOperation methodReference)
         {
-            return [new AllocationFinding(
-                "delegate creation",
-                operation.Syntax)];
+            return [("delegate creation", operation.Syntax)];
         }
 
         IMethodSymbol method = methodReference.Method;
@@ -1200,14 +1181,12 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         {
             return
             [
-                new AllocationFinding("delegate creation", operation.Syntax),
-                new AllocationFinding("capturing local-function closure creation", operation.Syntax)
+                ("delegate creation", operation.Syntax),
+                ("capturing local-function closure creation", operation.Syntax)
             ];
         }
 
-        return [new AllocationFinding(
-            "delegate creation",
-            operation.Syntax)];
+        return [("delegate creation", operation.Syntax)];
     }
 
     private bool TryGetMethodBody(
@@ -1452,11 +1431,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
                 continue;
             }
 
-            scopes.Add(new RegionScope(
-                local,
-                local.Name,
-                start,
-                end));
+            scopes.Add((local, start, end));
         }
     }
 
@@ -1700,7 +1675,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             properties,
             kind,
             source,
-            region.Name,
+            region.Symbol.Name,
             allocationLocation));
     }
 
@@ -1735,42 +1710,6 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             && trivia.ToString().Trim().Equals(
                 AllowMarker,
                 StringComparison.Ordinal);
-    }
-
-    private readonly struct RegionScope
-    {
-        internal RegionScope(
-            ILocalSymbol symbol,
-            string name,
-            int start,
-            int end)
-        {
-            Symbol = symbol;
-            Name = name;
-            Start = start;
-            End = end;
-        }
-
-        internal ILocalSymbol Symbol { get; }
-
-        internal string Name { get; }
-
-        internal int Start { get; }
-
-        internal int End { get; }
-    }
-
-    private readonly struct AllocationFinding
-    {
-        internal AllocationFinding(string kind, SyntaxNode source)
-        {
-            Kind = kind;
-            Source = source;
-        }
-
-        internal string Kind { get; }
-
-        internal SyntaxNode Source { get; }
     }
 
     private sealed class DelegateFlowState
@@ -1902,24 +1841,4 @@ internal sealed class NativeRegionManagedAllocationAnalysis
                 sources);
     }
 
-    private sealed class AllocationFindingComparer : IEqualityComparer<AllocationFinding>
-    {
-        internal static AllocationFindingComparer Instance { get; } = new();
-
-        public bool Equals(AllocationFinding x, AllocationFinding y)
-        {
-            return string.Equals(x.Kind, y.Kind, StringComparison.Ordinal) && ReferenceEquals(x.Source.SyntaxTree, y.Source.SyntaxTree)
-                && x.Source.Span.Equals(y.Source.Span);
-        }
-
-        public int GetHashCode(AllocationFinding finding)
-        {
-            unchecked
-            {
-                int hash = StringComparer.Ordinal.GetHashCode(finding.Kind);
-                hash = (hash * 397) ^ finding.Source.SyntaxTree.GetHashCode();
-                return (hash * 397) ^ finding.Source.Span.GetHashCode();
-            }
-        }
-    }
 }
