@@ -575,7 +575,7 @@ internal static class Program
         return new WorkloadEvidence(
             name,
             clock.Elapsed.TotalMilliseconds,
-            WorkloadIterations * WorkloadOperationsPerIteration / Math.Max(clock.Elapsed.TotalSeconds, double.Epsilon),
+            WorkloadIterations * WorkloadOperationsPerIteration / clock.Elapsed.TotalSeconds,
             managedAllocated,
             GC.CollectionCount(0) - gen0Before,
             GC.CollectionCount(1) - gen1Before,
