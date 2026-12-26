@@ -7,9 +7,17 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class NativePoolRetirementRegression
 {
+    // UGG override: UGG7001
+    // Why: A fixed number of workers; cleanup must free exactly one block for each of them.
     internal const int WorkerCount = 24;
+    // UGG override: UGG7001
+    // Why: A fixed number of builds; the transient pool must show exactly this many allocations and frees in every sample.
     internal const int BuildCount = 1_179;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int Capacity = 153_600;
+    // UGG override: UGG7001
+    // Why: A fixed number of samples; with six, each implementation can run twice at each of the three positions.
     internal const int SampleCount = 6;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -22,6 +30,8 @@ internal static class NativePoolRetirementRegression
     {
         NativePoolRetirementReport report = Run();
         string fullPath = Path.GetFullPath(outputPath);
+        // UGG override: UGG4003
+        // Why: A full path has a parent folder unless it is a filesystem root, which cannot name the report file.
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
         string json = JsonSerializer.Serialize(report, JsonOptions);
         await File.WriteAllTextAsync(fullPath, json).ConfigureAwait(false);
@@ -41,6 +51,8 @@ internal static class NativePoolRetirementRegression
         try
         {
             workload.Warm();
+            // UGG override: UGG7001
+            // Why: Each sample adds one result for each of three implementations, so this capacity holds them all without growing.
             var samples = new List<NativePoolRetirementSample>(
                 SampleCount * 3);
             for (int sampleIndex = 0;
@@ -72,6 +84,8 @@ internal static class NativePoolRetirementRegression
                 NativeMemoryTestHooks.Snapshot();
 
             bool balancedOrder = IsBalancedOrder(samples);
+            // UGG override: UGG7001
+            // Why: Exactly one is valid; any other number means that the records disagree.
             bool exactParity = string.Equals(managedHash, persistentHash, StringComparison.Ordinal) && string.Equals(managedHash, transientHash, StringComparison.Ordinal) && samples.Select(static sample => sample.Checksum)
                     .Distinct()
                     .Count() == 1;
@@ -134,6 +148,8 @@ internal static class NativePoolRetirementRegression
         }
     }
 
+    // UGG override: UGG7001
+    // Why: Sample index one has its own implementation order, so that the six samples balance the positions. Sample index two has its own implementation order, so that the six samples balance the positions. Sample index three has its own implementation order, so that the six samples balance the positions. Sample index four has its own implementation order, so that the six samples balance the positions. Sample index five has its own implementation order, so that the six samples balance the positions.
     internal static NativePoolRetirementImplementation[] GetOrder(
         int sampleIndex) => sampleIndex switch
         {
@@ -222,6 +238,8 @@ internal static class NativePoolRetirementRegression
         foreach (NativePoolRetirementImplementation implementation
             in Enum.GetValues<NativePoolRetirementImplementation>())
         {
+            // UGG override: UGG7001
+            // Why: Three implementations run in each sample, so there are three positions.
             int[] positions = Enumerable.Range(0, 3)
                 .Select(position => samples.Count(sample =>
                     sample.Implementation == implementation
@@ -229,6 +247,8 @@ internal static class NativePoolRetirementRegression
                         GetOrder(sample.SampleIndex),
                         implementation) == position))
                 .ToArray();
+            // UGG override: UGG7001
+            // Why: Each implementation runs twice at each position, so that the order weighs on all alike.
             if (positions.Any(static count => count != 2))
             {
                 return false;
@@ -337,6 +357,8 @@ internal static class NativePoolRetirementRegression
 
         public void Dispose()
         {
+            // UGG override: UGG7001
+            // Why: A state value: two means that the release has finished.
             if (Volatile.Read(ref _disposed) == 2)
             {
                 return;
@@ -360,6 +382,8 @@ internal static class NativePoolRetirementRegression
         {
             if (_persistent.IsValueCreated)
             {
+                // UGG override: UGG4003
+                // Why: The thread-local factory always creates a worker, so reading the value never yields null.
                 _persistent.Value!.Retire();
                 _persistent.Value.Dispose();
             }
@@ -372,6 +396,8 @@ internal static class NativePoolRetirementRegression
             _checksums[mapIndex] = Consume(values);
         }
 
+        // UGG override: UGG4003
+        // Why: The thread-local factory always creates a worker, so reading the value never yields null.
         private void RunPersistent(int workerIndex, int mapIndex) =>
             _checksums[mapIndex] = _persistent.Value!.Build();
 
@@ -391,6 +417,8 @@ internal static class NativePoolRetirementRegression
             Hash(values, mapIndex);
         }
 
+        // UGG override: UGG4003
+        // Why: The thread-local factory always creates a worker, so reading the value never yields null.
         private void HashPersistent(int workerIndex, int mapIndex) =>
             _persistent.Value!.Hash(_digests, mapIndex);
 

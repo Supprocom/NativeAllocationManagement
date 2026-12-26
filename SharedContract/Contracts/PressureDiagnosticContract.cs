@@ -159,6 +159,8 @@ public readonly record struct PressureHostStateGate(
 
 public static class PressureHostStabilityPolicy
 {
+    // UGG override: UGG7001
+    // Why: A host baseline and a stability decision use three consecutive samples; as a constant, a run cannot loosen that rule.
     public const int RequiredConsecutiveSamples = 3;
 
     public static double MedianProcessorPerformance(

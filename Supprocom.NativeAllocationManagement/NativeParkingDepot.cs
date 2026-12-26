@@ -38,11 +38,15 @@ internal sealed class NativeParkingDepot<TItem>
         lock (_gate)
         {
             DiscardIfStale();
+            // UGG override: UGG3105
+            // Why: A full depot takes no more, and false tells the caller that its items were not moved.
             if (_fullCount == _full.Length)
             {
                 return false;
             }
 
+            // UGG override: UGG4003
+            // Why: Slots below the count hold an object; it is cleared only after the count has moved below it.
             TItem?[] magazine = _emptyCount != 0 ? _empty[--_emptyCount]! : new TItem?[_magazineSize];
             _empty[_emptyCount] = null;
             Array.Copy(stack, magazine, count);
@@ -66,6 +70,8 @@ internal sealed class NativeParkingDepot<TItem>
             }
 
             int last = _fullCount - 1;
+            // UGG override: UGG4003
+            // Why: Every slot below the count holds a magazine, and this runs under the depot's lock, so the last one is present.
             TItem?[] magazine = _full[last]!;
             int count = _fullCounts[last];
             _full[last] = null;

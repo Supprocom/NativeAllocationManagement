@@ -19,9 +19,13 @@ internal static class NativeEndedThreads
     // Threads checked per registration: enough to keep pace with threads that
     // end as fast as new ones start, while a process with many live threads
     // checks only some of them each time.
+    // UGG override: UGG7001
+    // Why: Each registration checks at most this many threads for having ended, so its cost stays bounded with many live threads.
     private const int ChecksPerRegistration = 32;
 
     private static readonly Lock s_gate = new();
+    // UGG override: UGG7001
+    // Why: A starting size; the array grows with the threads.
     private static WeakReference<NativeThreadState>[] s_states = new WeakReference<NativeThreadState>[16];
     private static int s_count;
     private static int s_next;
@@ -84,6 +88,8 @@ internal static class NativeEndedThreads
             ReleaseEnded(ChecksPerRegistration);
             if (s_count == s_states.Length)
             {
+                // UGG override: UGG7001
+                // Why: Doubling keeps the cost of growing the array constant per entry.
                 Array.Resize(ref s_states, s_count * 2);
             }
 
@@ -122,6 +128,8 @@ internal static class NativeEndedThreads
 
             // The last entry, not yet checked, takes this one's place.
             s_states[s_next] = s_states[--s_count];
+            // UGG override: UGG4003
+            // Why: The slot is cleared so that the object can be collected; every reader stops before it.
             s_states[s_count] = null!;
         }
     }

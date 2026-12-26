@@ -33,6 +33,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         context.RegisterCompilationStartAction(startContext =>
         {
             NativeSymbols symbols = new(startContext.Compilation);
+            // UGG override: UGG3105
+            // Why: A compilation that does not use the library has nothing for this analyzer to check.
             if (!symbols.IsAvailable)
             {
                 return;
@@ -45,6 +47,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             startContext.RegisterOperationBlockAction(blockContext =>
             {
+                // UGG override: UGG3105
+                // Why: Code that holds no native ownership has nothing to track.
                 if (!symbols.HasTrackedParameters(
                         blockContext.OwningSymbol)
                     && !blockContext.OperationBlocks.Any(
@@ -76,6 +80,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         (IMethodSymbol method, IBlockOperation? body) = function is IAnonymousFunctionOperation lambda
             ? (lambda.Symbol, lambda.Body)
             : (((ILocalFunctionOperation)function).Symbol, ((ILocalFunctionOperation)function).Body);
+        // UGG override: UGG3105
+        // Why: Code that holds no native ownership has nothing to track.
         if (!symbols.HasTrackedParameters(method) && (body is null || !symbols.ContainsNativeOwnership(body)))
         {
             return;
@@ -847,6 +853,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
                 else
                 {
+                    // UGG override: UGG4003
+                    // Why: The filter just before keeps only branches that have a source block.
                     FlowSnapshot[] predecessorStates = GraphPredecessors(graph, block)
                         .Where(branch => branch.Source is not null
                             && !IsFinallyBlock(graph, branch.Source)
@@ -1727,6 +1735,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     foreach (ControlFlowBranch branch in GraphBranches(graph, block)
                         .Where(branch => branch.Destination is not null && memberOrdinals.Contains(branch.Destination.Ordinal)))
                     {
+                        // UGG override: UGG4003
+                        // Why: The filter just before keeps only branches that have a destination block.
                         BasicBlock successor = blocks.First(candidate => candidate.Ordinal == branch.Destination!.Ordinal);
                         FlowSnapshot candidate = ApplyBranchTransfer(
                             graph,
@@ -2066,6 +2076,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 _successorsBySource = [];
                 foreach (KeyValuePair<int, ControlFlowBranch[]> pair in _branchesBySource)
                 {
+                    // UGG override: UGG4003
+                    // Why: The filter just before keeps only branches that have a destination block.
                     _successorsBySource[pair.Key] = pair.Value
                         .Where(static branch => branch.Destination is not null)
                         .Select(static branch => branch.Destination!)
@@ -2076,6 +2088,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 void Add(ControlFlowBranch? branch)
                 {
+                    // UGG override: UGG3105
+                    // Why: A missing branch, or one that is never taken, adds no successor.
                     if (branch is null || IsNeverTaken(branch))
                     {
                         return;
@@ -2360,6 +2374,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 OwnerState? first = paths
                     .Select(path => path.Owners.TryGetValue(symbol, out OwnerState? owner) ? owner : null)
                     .FirstOrDefault(owner => owner is not null);
+                // UGG override: UGG3105
+                // Why: Each symbol comes from some path's keys, so a state is found; the check satisfies the compiler's null analysis.
                 if (first is null)
                 {
                     continue;
@@ -2450,6 +2466,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 HandleState? first = paths
                     .Select(path => path.Handles.TryGetValue(symbol, out HandleState? handle) ? handle : null)
                     .FirstOrDefault(handle => handle is not null);
+                // UGG override: UGG3105
+                // Why: Each symbol comes from some path's keys, so a state is found; the check satisfies the compiler's null analysis.
                 if (first is null)
                 {
                     continue;
@@ -2529,6 +2547,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 TransferState? first = paths
                     .Select(path => path.Transfers.TryGetValue(symbol, out TransferState? transfer) ? transfer : null)
                     .FirstOrDefault(transfer => transfer is not null);
+                // UGG override: UGG3105
+                // Why: Each symbol comes from some path's keys, so a state is found; the check satisfies the compiler's null analysis.
                 if (first is null)
                 {
                     continue;
@@ -2672,12 +2692,16 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             IReadOnlyList<FlowSnapshot> paths,
             OwnerState first)
         {
+            // UGG override: UGG4003
+            // Why: Each snapshot stores an owner under that owner's own symbol, and this owner came from such a snapshot.
             OwnerState[] states = paths
                 .Select(path => path.Owners.TryGetValue(first.Symbol!, out OwnerState? owner) ? owner : null)
                 .Where(owner => owner is not null)
                 .Cast<OwnerState>()
                 .ToArray();
 
+            // UGG override: UGG3103
+            // Why: An owner missing from some path, or ambiguous on one, has no known generation relation after the join.
             if (states.Length != paths.Count || states.Any(state => state.Ambiguous))
             {
                 return GenerationRelationKind.Unknown;
@@ -2709,6 +2733,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 .Cast<HandleState>()
                 .ToArray();
 
+            // UGG override: UGG3103
+            // Why: A handle missing from some path, or ambiguous on one, has no known generation relation after the join.
             if (states.Length != paths.Count || states.Any(state => state.Ambiguous))
             {
                 return GenerationRelationKind.Unknown;
@@ -2953,6 +2979,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             IOperation? operand = Dereference(MatchedOperand(pattern));
             ISymbol? source = ResolveAlias(GetSymbol(operand));
+            // UGG override: UGG4003
+            // Why: The source symbol was just found to be a variable or field, which is impossible without an operand.
             if (source is ILocalSymbol or IParameterSymbol or IFieldSymbol
                 && !SymbolEqualityComparer.Default.Equals(source, local)
                 && IsAliasedType(operand!.Type))
@@ -3030,6 +3058,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         // Writing either name parts them: the pattern local keeps the value it took ("_t = null; t.Dispose();").
         private void EndPatternAlias(IOperation? target)
         {
+            // UGG override: UGG3105
+            // Why: A write target that names no symbol has no pattern alias to end.
             if (GetSymbol(Dereference(target)) is not { } symbol)
             {
                 return;
@@ -3339,6 +3369,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            // UGG override: UGG7001
+            // Why: Only a block with a single statement is examined for a guaranteed cleanup; longer blocks are left to normal flow analysis.
             ExpressionStatementSyntax? cleanup = statement.Statement switch
             {
                 ExpressionStatementSyntax expression => expression,
@@ -3644,6 +3676,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             IOperation? value = Unwrap(operation.Value);
             if (IsDefaultHandleValue(value))
             {
+                // UGG override: UGG4003
+                // Why: The test just above succeeds only for a value that is present and has a handle type.
                 RegisterDefaultHandle(GetTarget(operation.Target), value!.Type!);
                 base.VisitSimpleAssignment(operation);
                 EndPatternAlias(operation.Target);
@@ -3698,6 +3732,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             IOperation? value = Unwrap(operation.Initializer?.Value);
             if (IsDefaultHandleValue(value))
             {
+                // UGG override: UGG4003
+                // Why: The test just above succeeds only for a value that is present and has a handle type.
                 RegisterDefaultHandle(new Target(operation.Symbol, operation.Syntax), value!.Type!);
                 base.VisitVariableDeclarator(operation);
                 return;
@@ -3849,6 +3885,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             if (value is not null && value is not IObjectCreationOperation)
             {
+                // UGG override: UGG7001
+                // Why: The prepared form returns its lease through the third parameter.
                 if (operation.Parent is IInvocationOperation composite
                     && (IsNonRetainingCompositeLeaseOperation(composite)
                         || IsPooledMoveInvocation(composite) && operation.Parameter?.RefKind == RefKind.Ref
@@ -4035,6 +4073,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     operation.Local,
                     operation.Syntax))
                 {
+                    // UGG override: UGG4003
+                    // Why: Alias resolution returns null only for a null symbol, and a local reference always names a local.
                     _transfers.TryGetValue(
                         ResolveAlias(operation.Local)!,
                         out TransferState? transfer);
@@ -4048,6 +4088,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     }
                 }
 
+                // UGG override: UGG4003
+                // Why: Alias resolution returns null only for a null symbol, and a local reference always names a local.
                 if (_handles.TryGetValue(ResolveAlias(operation.Local)!, out HandleState? handle) && !handle.Returned)
                 {
                     RecordGenerationLiveness(
@@ -4062,14 +4104,19 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         handle.DisplayName,
                         "a closure");
                 }
-                else if (_owners.TryGetValue(ResolveAlias(operation.Local)!, out OwnerState? owner) && !owner.IsField)
+                else
                 {
-                    owner.ScopedOwnerEligible = false;
-                    Report(
-                        NativeAllocationDiagnosticDescriptors.OwnerAlias,
-                        operation.Syntax,
-                        owner.DisplayName,
-                        "a closure");
+                    // UGG override: UGG4003
+                    // Why: Alias resolution returns null only for a null symbol, and a local reference always names a local.
+                    if (_owners.TryGetValue(ResolveAlias(operation.Local)!, out OwnerState? owner) && !owner.IsField)
+                    {
+                        owner.ScopedOwnerEligible = false;
+                        Report(
+                            NativeAllocationDiagnosticDescriptors.OwnerAlias,
+                            operation.Syntax,
+                            owner.DisplayName,
+                            "a closure");
+                    }
                 }
             }
             else if (_isStandaloneClosureAnalysis
@@ -5285,9 +5332,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private void ReportActiveTransferOverwrite(Target target)
         {
-            if (target.Symbol is null
-                || !_transfers.TryGetValue(
-                    target.Symbol,
+            // UGG override: UGG4003
+            // Why: Every caller passes a target that names a variable.
+            if (!_transfers.TryGetValue(
+                    target.Symbol!,
                     out TransferState? previous)
                 || previous.Status != TransferStatus.Active
                     && !(previous.Kind == OwnershipKind.Transfer && previous.MustEnd
@@ -5465,6 +5513,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private bool IsProvenWorkspaceOwnerFieldCore(
             IFieldSymbol field)
         {
+            // UGG override: UGG7001
+            // Why: A field without a single source declaration has no initializer to read, so it is not proven to own a workspace. A type declared in several parts is not accepted, so one declaration shows the whole type that must dispose the field.
             if (field.IsStatic
                 || !field.IsReadOnly
                 || field.DeclaredAccessibility
@@ -5495,6 +5545,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return false;
             }
 
+            // UGG override: UGG7001
+            // Why: Only a Dispose with one source declaration has a body that can be inspected.
             IMethodSymbol[] disposals = field.ContainingType
                 .GetMembers("Dispose")
                 .OfType<IMethodSymbol>()
@@ -5505,6 +5557,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     && method.Parameters.Length == 0
                     && method.DeclaringSyntaxReferences.Length == 1)
                 .ToArray();
+            // UGG override: UGG7001
+            // Why: The proof needs one Dispose to inspect; without exactly one suitable method the field is not proven.
             if (disposals.Length != 1)
             {
                 return false;
@@ -5544,6 +5598,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         invocation,
                         operation))
                 .ToArray();
+            // UGG override: UGG7001
+            // Why: The field must be disposed by exactly one call in that body; none or several leave it unproven.
             return releases.Length == 1
                 && IsDirectFirstDisposalStatement(
                     syntax,
@@ -5784,6 +5840,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 _ => "active"
             };
 
+        // UGG override: UGG4002
+        // Why: The constant is held as an object, and this pattern checks that it is null.
         private static bool IsNullValue(IOperation operation) =>
             operation.ConstantValue.HasValue
             && operation.ConstantValue.Value is null;
@@ -5885,6 +5943,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             BuildSourceTransferDestinationArguments()
         {
             Dictionary<TextSpan, IArgumentOperation> arguments = [];
+            // UGG override: UGG4003
+            // Why: The only caller returns early when there is no analysis root operation, and the root is never reset to null.
             foreach (IArgumentOperation argument in _analysisRootOperation!
                 .DescendantsAndSelf()
                 .OfType<IArgumentOperation>())
@@ -6001,6 +6061,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return proven;
             }
 
+            // UGG override: UGG7001
+            // Why: A local without a single source declaration has no initializer that could prove the channel is bounded.
             if (!IsTransferChannel(local.Type)
                 || !_hasAnalysisRoot
                 || _analysisRootOperation is null
@@ -6032,6 +6094,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private bool HasWritableReference(ILocalSymbol local)
         {
+            // UGG override: UGG4003
+            // Why: The only caller returns early when there is no analysis root operation, and the root is never reset to null.
             return _analysisRootOperation!.DescendantsAndSelf()
                 .OfType<ILocalReferenceOperation>()
                 .Where(reference => SymbolEqualityComparer.Default.Equals(
@@ -6090,6 +6154,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private bool IsTransferChannel(ITypeSymbol? type)
         {
+            // UGG override: UGG7001
+            // Why: Channel<T> has one type argument, which must be a native transfer type.
             return type is INamedTypeSymbol
             {
                 TypeArguments.Length: 1
@@ -6197,6 +6263,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             IInvocationOperation invocation,
             out TransferState second)
         {
+            // UGG override: UGG4003
+            // Why: The out value is meaningful only when the method returns true; this placeholder satisfies the compiler until then.
             second = null!;
             if (!IsCompositeBuilderBorrowInvocation(invocation))
             {
@@ -6220,6 +6288,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             return true;
         }
 
+        // UGG override: UGG7001
+        // Why: The next checks read the first two parameters, the second builder and the pair action, so both must exist.
         private bool IsCompositeBuilderBorrowInvocation(
             IInvocationOperation invocation) => string.Equals(invocation.TargetMethod.Name, "Borrow", StringComparison.Ordinal) && IsNativeBuilder(invocation.TargetMethod.ContainingType)
             && invocation.TargetMethod.Parameters.Length >= 2
@@ -6302,6 +6372,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     ?? [],
                 _ => []
             };
+            // UGG override: UGG1003
+            // Why: A lambda without parameters has no name to look for, so the search of its nested lambdas is skipped.
             if (parameterNames.Length == 0)
             {
                 return;
@@ -6501,6 +6573,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            // UGG override: UGG4003
+            // Why: The only caller registers an owner after finding that the creation's type is an owner type, so a type exists.
             OwnerState owner = new(
                 target.Symbol,
                 operation.Type!,
@@ -6515,6 +6589,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && IsStableFieldOwner(stableField);
             owner.ScopedOwnerEligible = target.Symbol is ILocalSymbol
                 && (!isRegion || isUsing);
+            // UGG override: UGG3105
+            // Why: An active declaration needs neither flag; only an unleased or unprovable activation is marked.
             switch (GetDeclarationActivation(operation))
             {
                 case DeclarationActivation.Unleased:
@@ -6549,6 +6625,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
         }
 
+        // UGG override: UGG7001
+        // Why: Only a Move whose single argument is passed by ref counts as a pooled move.
         private bool IsPooledMoveInvocation(IOperation operation) =>
             operation is IInvocationOperation invocation
             && string.Equals(invocation.TargetMethod.Name, "Move", StringComparison.Ordinal)
@@ -6714,6 +6792,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 Unwrap(sourceArgument?.Value));
             if (source is not null)
             {
+                // UGG override: UGG4003
+                // Why: A source handle was found just above, which happens only when the source argument exists.
                 CheckHandleUse(
                     source,
                     sourceArgument!.Syntax,
@@ -6742,6 +6822,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     continue;
                 }
 
+                // UGG override: UGG7001
+                // Why: This method registers only scoped group initialization, so every handle it creates is scoped.
                 HandleState handle = new(
                     symbol,
                     owner,
@@ -6765,19 +6847,27 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 return false;
             }
+            // UGG override: UGG7001
+            // Why: The prepared TryRent methods take four arguments; a call with any other number is not one of them.
             bool pool = (NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Pool)
                 || NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.PreparedPool))
                 && string.Equals(invocation.TargetMethod.Name, "TryRent", StringComparison.Ordinal)
                 && invocation.Arguments.Length == 4;
+            // UGG override: UGG7001
+            // Why: TryScratch and TryScratchScoped take three arguments; a call with any other number is not one of them.
             bool arena = NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.Arena)
                 && invocation.TargetMethod.Name is "TryScratch" or "TryScratchScoped"
                 && invocation.Arguments.Length == 3;
+            // UGG override: UGG7001
+            // Why: The prepared form returns its lease through the third parameter.
             return IsPreparedTryGroupAcquisition(invocation) || (pool || arena)
                 && invocation.Arguments.Any(argument => argument.Parameter is { Ordinal: 2, RefKind: RefKind.Out }
                     && (pool ? IsNativePooled(argument.Parameter.Type)
                         : NativeSymbols.Is(argument.Parameter.Type, _symbols.ArenaLease)));
         }
 
+        // UGG override: UGG7001
+        // Why: The two TryInitializeScoped overloads have 11 and 19 parameters, for four and for eight outputs.
         private bool IsPreparedTryGroupAcquisition(IInvocationOperation invocation) =>
             string.Equals(invocation.TargetMethod.Name, "TryInitializeScoped", StringComparison.Ordinal)
             && invocation.TargetMethod.ReturnType.SpecialType == SpecialType.System_Boolean
@@ -6824,6 +6914,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private void RegisterPreparedHandle(IInvocationOperation operation)
         {
             bool group = IsPreparedTryGroupAcquisition(operation);
+            // UGG override: UGG7001
+            // Why: The group form takes the owner as its second parameter.
             OwnerState? owner = GetOwner(Unwrap(group
                 ? operation.Arguments.First(argument => argument.Parameter?.Ordinal == 1).Value : operation.Instance));
             if (owner is null || !CheckOwnerActive(owner, operation.Syntax, operation.TargetMethod.Name))
@@ -7238,6 +7330,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private static string DescribeGenerationLiveness(GenerationLivenessKind kind, string operation)
         {
+            // UGG override: UGG3103
+            // Why: Any other liveness kind gets this general advice.
             return kind switch
             {
                 GenerationLivenessKind.RootReference when operation is "ReturnMemoryToNativeMemory" or "ReleaseLeasesToNativeMemory" or "Reset" or "RecycleScoped" or "Dispose" or "Retire"
@@ -7429,6 +7523,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             GenerationLivenessKind kind,
             string path)
         {
+            // UGG override: UGG3105
+            // Why: Liveness is recorded only for unreturned handles of named owners other than regions.
             if (handle.Owner.IsRegion || handle.Owner.Symbol is null || handle.Returned)
             {
                 return;
@@ -7541,6 +7637,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return null;
             }
 
+            // UGG override: UGG4003
+            // Why: The method returned above unless this is an owner type, and a missing type is not one.
             OwnerState owner = new(
                 symbol,
                 type!,
@@ -7645,6 +7743,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return existing;
             }
 
+            // UGG override: UGG4003
+            // Why: The method returned above unless the operation has a handle type, and a missing type is not one.
             OwnerState owner = new(
                 symbol: null,
                 operation.Type!,
@@ -7753,6 +7853,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     : null;
         }
 
+        // UGG override: UGG7001
+        // Why: Only a method with one source declaration has a body that can be checked as a retirement boundary.
         private static bool IsExactRetirementBoundary(
             IMethodSymbol method) =>
             !method.IsStatic
@@ -7769,6 +7871,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             SyntaxNode declaration = method.DeclaringSyntaxReferences[0]
                 .GetSyntax(_context.CancellationToken);
+            // UGG override: UGG7001
+            // Why: Only a method that is one statement or one expression counts as calling the field directly; longer bodies are rejected.
             if (declaration is not MethodDeclarationSyntax
                 {
                     ExpressionBody: not null
@@ -7793,6 +7897,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             FieldInvocationWalker walker = new();
             walker.Visit(body);
+            // UGG override: UGG7001
+            // Why: The method must make this call on the field exactly once; none or several do not count.
             return walker.Invocations.Count(invocation => string.Equals(invocation.TargetMethod.Name, operation, StringComparison.Ordinal) && IsNativePool(
                     invocation.TargetMethod.ContainingType)
                 && Unwrap(invocation.Instance)
@@ -7833,6 +7939,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private bool HasFieldDisposalPath(IFieldSymbol field)
         {
+            // UGG override: UGG4003
+            // Why: Only a compilation without a core library lacks System.IDisposable, and such a compilation cannot build.
             INamedTypeSymbol disposable = _context.Compilation.GetTypeByMetadataName("System.IDisposable")!;
             if (!field.ContainingType.AllInterfaces.Contains(disposable, SymbolEqualityComparer.Default))
             {
@@ -7887,6 +7995,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     }
                     else
                     {
+                        // UGG override: UGG4003
+                        // Why: The filter just before keeps only branches that have a source block.
                         bool[] predecessors = block.Predecessors
                             .Where(branch => branch.Source is not null
                                 && outStates.ContainsKey(branch.Source)
@@ -8114,6 +8224,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             while (work.Count != 0)
             {
                 BasicBlock block = work.Dequeue();
+                // UGG override: UGG4003
+                // Why: The filter just before keeps only branches that have a source block.
                 bool state = entries.Contains(block)
                     ? false
                     : block.Predecessors
@@ -8172,6 +8284,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && invocation.TargetMethod.DeclaringSyntaxReferences.Length != 0)
             {
                 IMethodSymbol target = ResolveMostDerivedMethod(invocation.TargetMethod, field);
+                // UGG override: UGG4002, UGG7001
+                // Why: Roslyn hands out a constant as an object, and this test checks its type. A known bool is passed on only when the call has a single constant argument, as in Dispose(true).
                 bool? knownBoolean = invocation.Arguments.Length == 1
                     && invocation.Arguments[0].Value.ConstantValue.HasValue
                     && invocation.Arguments[0].Value.ConstantValue.Value is bool value
@@ -8211,6 +8325,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return LifecycleEffect.None;
             }
 
+            // UGG override: UGG7001
+            // Why: Only a void method with one source declaration is summarized; otherwise no lifecycle effect is claimed.
             if (!method.ReturnsVoid || method.DeclaringSyntaxReferences.Length != 1)
             {
                 return LifecycleEffect.None;
@@ -8243,6 +8359,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             IMethodSymbol method,
             IParameterSymbol? parameter)
         {
+            // UGG override: UGG7001
+            // Why: A parameter is proven not retained only when the method has one source body that can be checked.
             if (parameter is null
                 || (!IsNativePool(parameter.Type)
                     && !IsNativeArena(parameter.Type))
@@ -8396,6 +8514,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private LifecycleEffect AnalyzeLifecycleSummary(IMethodSymbol method, IParameterSymbol parameter)
         {
+            // UGG override: UGG7001
+            // Why: Without exactly one source declaration there is no body to summarize, so no effect is claimed.
             if (method.DeclaringSyntaxReferences.Length != 1)
             {
                 return LifecycleEffect.None;
@@ -8438,6 +8558,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
                 else
                 {
+                    // UGG override: UGG4003
+                    // Why: The filter just before keeps only branches that have a source block.
                     LifecycleSummaryState[] predecessorStates = block.Predecessors
                         .Where(branch => branch.Source is not null && exitStates.ContainsKey(branch.Source))
                         .Select(branch => exitStates[branch.Source!])
@@ -8504,6 +8626,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 .Where(block => block.Kind == BasicBlockKind.Exit && exitStates.ContainsKey(block))
                 .Select(block => exitStates[block])
                 .ToArray();
+            // UGG override: UGG3103
+            // Why: No effect is claimed unless an exit is reached and every reached exit has a known effect.
             if (exits.Length == 0 || exits.Any(state => state.Unknown || state.Effect is LifecycleEffect.None))
             {
                 return LifecycleEffect.None;
@@ -8644,27 +8768,34 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 {
                     Effects.Add(effect);
                 }
-                else if (effect is LifecycleEffect.None
-                    && operation.TargetMethod.ReturnsVoid
-                    && operation.Arguments.Count(argument => IsParameterReference(argument.Value, _parameter)) == 1)
+                else
                 {
-                    IArgumentOperation argument = operation.Arguments.First(argument => IsParameterReference(argument.Value, _parameter));
-                    LifecycleEffect nestedEffect = _resolveNestedLifecycleEffect(operation.TargetMethod, argument.Parameter!);
-                    if (nestedEffect is not LifecycleEffect.None
-                        && !ContainsParameterReference(operation.Instance, _parameter)
-                        && !operation.Arguments.Any(other => other != argument && ContainsParameterReference(other.Value, _parameter)))
+                    // UGG override: UGG7001
+                    // Why: A nested call is followed only when it takes the parameter in exactly one argument.
+                    if (effect is LifecycleEffect.None
+                        && operation.TargetMethod.ReturnsVoid
+                        && operation.Arguments.Count(argument => IsParameterReference(argument.Value, _parameter)) == 1)
                     {
-                        Effects.Add(nestedEffect);
+                        IArgumentOperation argument = operation.Arguments.First(argument => IsParameterReference(argument.Value, _parameter));
+                        // UGG override: UGG4003
+                        // Why: The argument was chosen as a plain reference to the parameter, and such an argument is bound to a declared parameter.
+                        LifecycleEffect nestedEffect = _resolveNestedLifecycleEffect(operation.TargetMethod, argument.Parameter!);
+                        if (nestedEffect is not LifecycleEffect.None
+                            && !ContainsParameterReference(operation.Instance, _parameter)
+                            && !operation.Arguments.Any(other => other != argument && ContainsParameterReference(other.Value, _parameter)))
+                        {
+                            Effects.Add(nestedEffect);
+                        }
+                        else
+                        {
+                            Unknown = true;
+                        }
                     }
-                    else
+                    else if (ContainsParameterReference(operation.Instance, _parameter)
+                        || operation.Arguments.Any(argument => ContainsParameterReference(argument.Value, _parameter)))
                     {
                         Unknown = true;
                     }
-                }
-                else if (ContainsParameterReference(operation.Instance, _parameter)
-                    || operation.Arguments.Any(argument => ContainsParameterReference(argument.Value, _parameter)))
-                {
-                    Unknown = true;
                 }
 
                 base.VisitInvocation(operation);
@@ -8693,6 +8824,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             public override void VisitArgument(IArgumentOperation operation)
             {
+                // UGG override: UGG4003, UGG7001
+                // Why: The argument was just found to be a plain reference to a parameter, and such an argument is bound to a declared parameter. A void call that takes the parameter once and has a known effect on it does not make the summary unknown.
                 if (operation.Parent is IInvocationOperation invocation
                     && invocation.TargetMethod.ReturnsVoid
                     && IsParameterReference(operation.Value, _parameter)
@@ -8794,6 +8927,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private bool RequiresDeterministicReturn(IObjectCreationOperation operation)
         {
+            // UGG override: UGG7001
+            // Why: A pool built by the two-parameter constructor that takes a preparation always requires deterministic return.
             if ((NativeSymbols.Is(operation.Type, _symbols.Pool)
                     || NativeSymbols.Is(operation.Type, _symbols.PreparedPool))
                 && operation.Constructor?.Parameters.Length == 2
@@ -8806,6 +8941,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 if (string.Equals(argument.Parameter?.Name, "returnMemoryOnDispose", StringComparison.Ordinal) && argument.Value.ConstantValue.HasValue)
                 {
+                    // UGG override: UGG4002, UGG7001
+                    // Why: Roslyn hands out a constant as an object, and this test checks its type. 1 is the value of NativeMemoryReturn.Free, the policy that requires deterministic return.
                     return argument.Value.ConstantValue.Value is 1;
                 }
 
@@ -8839,6 +8976,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     return DeclarationActivation.Unknown;
                 }
 
+                // UGG override: UGG4002
+                // Why: Roslyn hands out a constant as an object, and this test checks its type.
                 return argument.Value.ConstantValue.Value is bool value
                     ? value ? DeclarationActivation.Unleased : DeclarationActivation.Active
                     : DeclarationActivation.Unknown;
@@ -8902,6 +9041,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             string text = operation.Syntax.ToString();
             text = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            // UGG override: UGG7001
+            // Why: Long enough to recognise an expression and short enough for a one-line message. 57 characters and the three dots together make the 60-character limit of the message.
             return text.Length > 60 ? text.Substring(0, 57) + "..." : text;
         }
 
@@ -8967,6 +9108,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return new Target(declarator.Symbol, declarator.Syntax);
             }
 
+            // UGG override: UGG7001
+            // Why: A C# field initializer sets one field; only then is there a single target to name.
             if (current.Parent is IFieldInitializerOperation fieldInitializer
                 && fieldInitializer.InitializedFields.Length == 1)
             {
@@ -9272,6 +9415,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             string? provenance,
             params object[] arguments)
         {
+            // UGG override: UGG3105
+            // Why: Passes that are still converging on the flow or a loop run this same code and must not report.
             if (_suppressDiagnostics)
             {
                 return;
@@ -9284,6 +9429,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             FileLinePositionSpan line = syntax.GetLocation().GetLineSpan();
+            // UGG override: UGG4002
+            // Why: The message arguments have type object, so each is turned into text, and a null becomes empty.
             string diagnosticProvenance = provenance
                 ?? string.Join(" -> ", arguments.Select(argument => argument?.ToString() ?? string.Empty));
             string sourceFile = string.IsNullOrEmpty(line.Path)

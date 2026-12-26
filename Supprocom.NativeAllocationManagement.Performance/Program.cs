@@ -15,12 +15,26 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class Program
 {
+    // UGG override: UGG7001
+    // Why: A fixed number of generated projects in the test solution; changing it would make results incomparable with earlier runs.
     private const int CorpusProjects = 8;
+    // UGG override: UGG7001
+    // Why: A fixed number of methods in each generated project; changing it would make results incomparable with earlier runs.
     private const int MethodsPerProject = 12;
+    // UGG override: UGG7001
+    // Why: A fixed number of iterations of each allocation workload; changing it would make results incomparable with earlier runs.
     private const int WorkloadIterations = 500;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     private const int CoordinateElements = 8_192;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     private const int VoxelElements = 4_096;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     private const int UploadElements = 16_384;
+    // UGG override: UGG7001
+    // Why: Each iteration handles three arrays, coordinates, voxels and upload bytes, and each counts as one operation.
     private const int WorkloadOperationsPerIteration = 3;
     private static readonly string[] WorkloadNames = ["managed-array", "array-pool", "native-pool", "native-region", "native-arena"];
     private static int _sink;
@@ -463,6 +477,8 @@ internal static class Program
         source.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"public static class CorpusProject{project} {{");
         for (int method = 0; method < MethodsPerProject; method++)
         {
+            // UGG override: UGG7001
+            // Why: The first two methods of each generated project use a native pool; the others only return a number.
             if (method < 2)
             {
                 int value = editHeavyMethod && method == 0 ? 1 : 0;
@@ -514,6 +530,8 @@ internal static class Program
         Task<string> outputTask = process.StandardOutput.ReadToEndAsync();
         Task<string> errorTask = process.StandardError.ReadToEndAsync();
         Task exitTask = process.WaitForExitAsync();
+        // UGG override: UGG7001
+        // Why: A limit on waiting for another process; a run that reaches it is reported as failed.
         if (await Task.WhenAny(exitTask, Task.Delay(WorkerDeadline.Hang)).ConfigureAwait(false) != exitTask)
         {
             process.Kill(entireProcessTree: true);
@@ -646,8 +664,14 @@ internal static class Program
         {
             for (int iteration = 0; iteration < WorkloadIterations; iteration++)
             {
+                // UGG override: UGG4003
+                // Why: The element type is a struct, so its default is a value.
                 Pooled<Coordinate> coordinates = coordinatePool.Rent(CoordinateElements, static writer => writer.Fill(default!));
+                // UGG override: UGG4003
+                // Why: The element type is a struct, so its default is a value.
                 Pooled<Voxel> voxels = voxelPool.Rent(VoxelElements, static writer => writer.Fill(default!));
+                // UGG override: UGG4003
+                // Why: The element type is a struct, so its default is a value.
                 Pooled<byte> upload = uploadPool.Rent(UploadElements, static writer => writer.Fill(default!));
                 callback.Run(coordinates);
                 callback.Run(voxels);
@@ -675,8 +699,14 @@ internal static class Program
                     + UploadElements * NativeTypeLayout.StorageSize<byte>()));
             using (NativeRegion region = new(reservation, NativeMemoryReturn.Free))
             {
+                // UGG override: UGG4003
+                // Why: The element type is a struct, so its default is a value.
                 Local<Coordinate> coordinates = region.Lease<Coordinate>(CoordinateElements, static writer => writer.Fill(default!));
+                // UGG override: UGG4003
+                // Why: The element type is a struct, so its default is a value.
                 Local<Voxel> voxels = region.Lease<Voxel>(VoxelElements, static writer => writer.Fill(default!));
+                // UGG override: UGG4003
+                // Why: The element type is a struct, so its default is a value.
                 Local<byte> upload = region.Lease<byte>(UploadElements, static writer => writer.Fill(default!));
                 callback.Run(coordinates);
                 callback.Run(voxels);
@@ -693,8 +723,14 @@ internal static class Program
         {
             for (int iteration = 0; iteration < WorkloadIterations; iteration++)
             {
+                // UGG override: UGG4003
+                // Why: The element type is a struct, so its default is a value.
                 ArenaLease<Coordinate> coordinates = arena.Scratch<Coordinate>(CoordinateElements, static writer => writer.Fill(default!));
+                // UGG override: UGG4003
+                // Why: The element type is a struct, so its default is a value.
                 ArenaLease<Voxel> voxels = arena.Scratch<Voxel>(VoxelElements, static writer => writer.Fill(default!));
+                // UGG override: UGG4003
+                // Why: The element type is a struct, so its default is a value.
                 ArenaLease<byte> upload = arena.Scratch<byte>(UploadElements, static writer => writer.Fill(default!));
                 callback.Run(coordinates);
                 callback.Run(voxels);
@@ -713,12 +749,16 @@ internal static class Program
         NativeArena arena = new(returnMemoryOnDispose: NativeMemoryReturn.Free);
         try
         {
+            // UGG override: UGG4003
+            // Why: The element type is a struct, so its default is a value.
             ArenaLease<byte> firstSpike = arena.Scratch<byte>(3 * 1024 * 1024, static writer => writer.Fill(default!));
             _ = firstSpike.Length;
             callback.SampleResources();
             arena.Reset();
             nuint trimmedByBytes = arena.TrimRetainedMemoryByBytes(1);
 
+            // UGG override: UGG4003
+            // Why: The element type is a struct, so its default is a value.
             ArenaLease<byte> secondSpike = arena.Scratch<byte>(5 * 1024 * 1024, static writer => writer.Fill(default!));
             _ = secondSpike.Length;
             callback.SampleResources();
@@ -735,7 +775,11 @@ internal static class Program
     private static ScopedRecycleProbeEvidence MeasureScopedRecycleProbe(
         bool includeAccess = true)
     {
+        // UGG override: UGG7001
+        // Why: The probe first runs this many iterations outside the measurement, so that one-time start-up costs are not timed.
         const int warmupIterations = 10_000;
+        // UGG override: UGG7001
+        // Why: The probe measures this many iterations and reports the time per iteration, which evens out the noise of very short runs.
         const int measuredIterations = 1_000_000;
         NativeConcurrentArena arena = new(
             preAllocateBytes: 4_096,
@@ -854,7 +898,11 @@ internal static class Program
     private static ScopedPhaseProbeEvidence
         MeasureScopedPhaseProbe()
     {
+        // UGG override: UGG7001
+        // Why: The probe first runs this many iterations outside the measurement, so that one-time start-up costs are not timed.
         const int warmupIterations = 10_000;
+        // UGG override: UGG7001
+        // Why: The probe measures this many iterations and reports times per iteration, which evens out the noise of very short runs.
         const int measuredIterations = 1_000_000;
         using NativeConcurrentArena arena = new(
             preAllocateBytes: 4_096,
@@ -983,7 +1031,11 @@ internal static class Program
 
     private static ScopedRecycleProbeEvidence MeasureNativeAccessProbe()
     {
+        // UGG override: UGG7001
+        // Why: The probe first runs this many iterations outside the measurement, so that one-time start-up costs are not timed.
         const int warmupIterations = 10_000;
+        // UGG override: UGG7001
+        // Why: The probe measures this many iterations and reports the time per iteration, which evens out the noise of very short runs.
         const int measuredIterations = 1_000_000;
         using NativeConcurrentArena arena = new(
             preAllocateBytes: 4_096,
@@ -1099,7 +1151,11 @@ internal static class Program
 
     private static ScopedRecycleProbeEvidence MeasureSafeRecycleProbe()
     {
+        // UGG override: UGG7001
+        // Why: The probe first runs this many iterations outside the measurement, so that one-time start-up costs are not timed.
         const int warmupIterations = 10_000;
+        // UGG override: UGG7001
+        // Why: The probe measures this many iterations and reports the time per iteration, which evens out the noise of very short runs.
         const int measuredIterations = 1_000_000;
         ArrayPool<byte> firstPool = ArrayPool<byte>.Create(16, 1);
         ArrayPool<short> secondPool = ArrayPool<short>.Create(16, 1);
@@ -1201,6 +1257,8 @@ internal static class Program
     private static long GetLohSizeAfterForcedGc()
     {
         ReadOnlySpan<GCGenerationInfo> generations = GC.GetGCMemoryInfo().GenerationInfo;
+        // UGG override: UGG7001
+        // Why: The runtime lists generations 0, 1 and 2 first and the large object heap at index 3; a shorter list yields -1.
         return generations.Length > 3 ? generations[3].SizeAfterBytes : -1;
     }
 

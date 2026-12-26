@@ -154,6 +154,8 @@ public readonly ref struct PreparedPooled<T>
         {
             unsafe
             {
+                // UGG override: UGG4002
+                // Why: Leased memory is an address until the lease that knows its element type refers to it.
                 return processor(
                     new Span<T>((void*)pointer, logicalLength),
                     state);
@@ -173,6 +175,8 @@ public readonly ref struct PreparedPooled<T>
     /// Declare a later-assigned span local as <c>scoped Span&lt;T&gt; s = default;</c>.
     /// The bundled analyzer reports later use.
     /// </remarks>
+    // UGG override: UGG4002
+    // Why: Leased memory is an address until the lease that knows its element type refers to it.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [System.Diagnostics.CodeAnalysis.UnscopedRef]
     public unsafe Span<T> AsSpan() =>

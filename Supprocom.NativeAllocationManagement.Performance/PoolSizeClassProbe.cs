@@ -5,8 +5,14 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class PoolSizeClassProbe
 {
+    // UGG override: UGG7001
+    // Why: A fixed number of warm-up rentals before measuring; changing it would change what earlier runs can be compared with.
     private const int WarmupIterations = 100_000;
+    // UGG override: UGG7001
+    // Why: A fixed number of measured rentals; changing it would make results incomparable with earlier runs.
     private const int MeasuredIterations = 2_000_000;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     private const nuint ReservedBytes = 1_048_576;
     private static readonly NativeLeaseInitializer<byte> InitializeOne =
         static writer => writer.Write(1);

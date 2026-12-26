@@ -169,6 +169,8 @@ public readonly struct NativeShared<T> : IDisposable where T : unmanaged
                 NativeTransfer<T> destination = NativeTransfer<T>.CreateOwnedBlock(block, _length, _length);
                 try
                 {
+                    // UGG override: UGG4002
+                    // Why: The new block is untyped native memory, so it is viewed as the element type to copy the shared range into it.
                     unsafe { payload.GetView(_offset, _length).CopyTo(new Span<T>((void*)block.Pointer, _length)); }
                     detached = destination;
                     published = true;

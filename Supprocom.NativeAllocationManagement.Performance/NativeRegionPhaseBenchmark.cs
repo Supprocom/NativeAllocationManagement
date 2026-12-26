@@ -7,13 +7,29 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class NativeRegionPhaseBenchmark
 {
+    // UGG override: UGG7001
+    // Why: A fixed iteration count for the construction phase; changing it would make results incomparable with earlier runs.
     private const int ConstructionIterations = 60_000;
+    // UGG override: UGG7001
+    // Why: A fixed iteration count for the lease phase; changing it would make results incomparable with earlier runs.
     private const int LeaseIterations = 1_000_000;
+    // UGG override: UGG7001
+    // Why: A fixed iteration count for the initialization phase; changing it would make results incomparable with earlier runs.
     private const int InitializationIterations = 1_500_000;
+    // UGG override: UGG7001
+    // Why: A fixed iteration count for the access phase; changing it would make results incomparable with earlier runs.
     private const int AccessIterations = 6_000_000;
+    // UGG override: UGG7001
+    // Why: A fixed iteration count for the growth phase; changing it would make results incomparable with earlier runs.
     private const int GrowthIterations = 4_000;
+    // UGG override: UGG7001
+    // Why: A fixed iteration count for the disposal phase; changing it would make results incomparable with earlier runs.
     private const int DisposalIterations = 120_000;
+    // UGG override: UGG7001
+    // Why: A fixed iteration count for the combined workload, the same for every allocator compared.
     private const int CombinedIterations = 131_072;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     private const int CombinedReservationBytes = 320;
     private static readonly NativeLeaseInitializer<int>
         FillIntegers = static writer => writer.Fill(7);
@@ -75,6 +91,8 @@ internal static class NativeRegionPhaseBenchmark
                 CombinedIterations,
                 RunManagedMonotonicCombined)
         ];
+        // UGG override: UGG7001
+        // Why: Exactly one is valid; any other number means that the records disagree.
         bool exactOutput = combined
             .Select(item => item.Checksum)
             .Distinct()
@@ -669,10 +687,20 @@ internal static class NativeRegionPhaseBenchmark
             long[] longs = ArrayPool<long>.Shared.Rent(8);
             double[] doubles = ArrayPool<double>.Shared.Rent(8);
             PhaseCell[] cells = ArrayPool<PhaseCell>.Shared.Rent(4);
+            // UGG override: UGG7001
+            // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
             bytes.AsSpan(0, 32).Fill(3);
+            // UGG override: UGG7001
+            // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
             integers.AsSpan(0, 16).Fill(7);
+            // UGG override: UGG7001
+            // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
             longs.AsSpan(0, 8).Fill(7);
+            // UGG override: UGG7001
+            // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
             doubles.AsSpan(0, 8).Fill(11d);
+            // UGG override: UGG7001
+            // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
             cells.AsSpan(0, 4).Fill(
                 new PhaseCell(13, 17, 19, 23));
             checksum += bytes[0]
@@ -744,6 +772,8 @@ internal static class NativeRegionPhaseBenchmark
             (cursor + alignment - 1) & -alignment);
         int byteLength = checked(length * Unsafe.SizeOf<T>());
         cursor = checked(aligned + byteLength);
+        // UGG override: UGG4002
+        // Why: Carving typed spans out of one byte array is the managed allocator under comparison.
         return MemoryMarshal.Cast<byte, T>(
             storage.AsSpan(aligned, byteLength));
     }

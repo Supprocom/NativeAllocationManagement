@@ -11,6 +11,8 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class PooledPerformanceRegression
 {
+    // UGG override: UGG7001
+    // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double RequiredSpeedup = 1.10d;
     private static readonly JsonSerializerOptions IndentedJson = new()
     {
@@ -185,6 +187,8 @@ internal static class PooledPerformanceRegression
             DateTimeOffset.UtcNow);
     }
 
+    // UGG override: UGG7001
+    // Why: One means equal speed, so the lower confidence bound must show that pooled leases are faster than the array pool.
     internal static bool EvaluateGate(
         bool exactParity,
         bool balancedOrder,
@@ -386,6 +390,8 @@ internal static class PooledPerformanceRegression
         Task<string> errorTask =
             process.StandardError.ReadToEndAsync();
         Task exitTask = process.WaitForExitAsync();
+        // UGG override: UGG7001
+        // Why: A limit on waiting for another process; a run that reaches it is reported as failed.
         if (await Task.WhenAny(
                 exitTask,
                 Task.Delay(WorkerDeadline.Hang)).ConfigureAwait(false) != exitTask)
@@ -529,8 +535,6 @@ internal static class PooledPerformanceRegression
 
         if (options.RenderedChunkCount < 0
             || options.RenderedChunkCount > options.ChunkCount
-            || options.OpaqueArrayCount < 0
-            || options.TransparentArrayCount < 0
             || options.RenderedOpaqueArrayCount < 0
             || options.RenderedTransparentArrayCount < 0
             || options.RenderedOpaqueArrayCount
@@ -821,6 +825,8 @@ internal static class PooledPerformanceRegression
 
         private void ThrowWorkerFailure()
         {
+            // UGG override: UGG4003
+            // Why: The filter just before keeps only workers that recorded a failure, and a recorded failure is never cleared.
             Exception[] failures = _workers
                 .Where(static worker => worker.Failure is not null)
                 .Select(static worker => worker.Failure!)
@@ -898,11 +904,15 @@ internal static class PooledPerformanceRegression
 
         internal long RunPooled(int iterations)
         {
+            // UGG override: UGG4003
+            // Why: The worker thread creates both pools before this call, and only disposal clears them, early after a hang timeout.
             Pooled<ulong> opaque = _opaquePool!.Rent(
                 _workload.MaximumOpaqueLength,
                 static writer => writer.Fill(default));
             try
             {
+                // UGG override: UGG4003
+                // Why: The worker thread creates both pools before this call, and only disposal clears them, early after a hang timeout.
                 Pooled<ushort> transparent = _transparentPool!.Rent(
                     _workload.MaximumTransparentLength,
                     static writer => writer.Fill(default));
@@ -1187,6 +1197,8 @@ internal static class PooledPerformanceRegression
             }
 
             _opaqueInitializer.PlaneCount = planeCount;
+            // UGG override: UGG4003
+            // Why: The array-pool implementation returned above, and the other named implementation passes a pool to this method.
             Pooled<ulong> lease = pool!.Rent(
                 length,
                 _opaqueInitializer.Action);
@@ -1252,6 +1264,8 @@ internal static class PooledPerformanceRegression
             }
 
             _transparentInitializer.PlaneCount = planeCount;
+            // UGG override: UGG4003
+            // Why: The array-pool implementation returned above, and the other named implementation passes a pool to this method.
             Pooled<ushort> lease = pool!.Rent(
                 length,
                 _transparentInitializer.Action);
@@ -1632,6 +1646,8 @@ internal static class PooledPerformanceRegression
         scoped ReadOnlySpan<ulong> values)
     {
         long checksum = values.Length;
+        // UGG override: UGG7001
+        // Why: Only every 64th element and the last one enter the checksum, so reading stays cheap.
         for (int index = 0; index < values.Length; index += 64)
         {
             checksum = unchecked(
@@ -1647,6 +1663,8 @@ internal static class PooledPerformanceRegression
         scoped ReadOnlySpan<ushort> values)
     {
         long checksum = values.Length;
+        // UGG override: UGG7001
+        // Why: Only every 64th element and the last one enter the checksum, so reading stays cheap.
         for (int index = 0; index < values.Length; index += 64)
         {
             checksum = unchecked(
@@ -1666,9 +1684,13 @@ internal static class PooledPerformanceRegression
         int length = checked(source.Length * planeCount);
         if (typeof(T) == typeof(ulong))
         {
+            // UGG override: UGG4002
+            // Why: T is ulong in this branch, so the cast only views the array as its own element type.
             ReadOnlySpan<ulong> typed =
                 MemoryMarshal.Cast<T, ulong>(source);
             long checksum = length;
+            // UGG override: UGG7001
+            // Why: Only every 64th element of the repeated planes and the last one enter this expected checksum.
             for (int index = 0; index < length; index += 64)
             {
                 checksum = unchecked(
@@ -1679,9 +1701,13 @@ internal static class PooledPerformanceRegression
             return checksum ^ (long)typed[(length - 1) % typed.Length];
         }
 
+        // UGG override: UGG4002
+        // Why: Callers pass only ulong or ushort arrays, so here the cast views the array as its own element type.
         ReadOnlySpan<ushort> shortValues =
             MemoryMarshal.Cast<T, ushort>(source);
         long shortChecksum = length;
+        // UGG override: UGG7001
+        // Why: Only every 64th element of the repeated planes and the last one enter this expected checksum.
         for (int index = 0; index < length; index += 64)
         {
             shortChecksum = unchecked(

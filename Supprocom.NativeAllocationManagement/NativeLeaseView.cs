@@ -66,6 +66,8 @@ public readonly ref struct NativeLeaseView<T>
             return;
         }
 
+        // UGG override: UGG4002
+        // Why: For elements with references the view has no element address, so its reference field carries the lease record instead.
         _reference = ref Unsafe.As<NativeAllocation, T>(ref allocation.Self);
         _length = length;
         _capacity = 0;
@@ -77,6 +79,8 @@ public readonly ref struct NativeLeaseView<T>
     {
         if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
         {
+            // UGG override: UGG4002
+            // Why: For elements without references, the view keeps a typed reference to the first element at the raw address.
             _reference = ref Unsafe.AsRef<T>((void*)pointer);
         }
         else
@@ -144,6 +148,8 @@ public readonly ref struct NativeLeaseView<T>
     // view or a default view.
     private NativeAllocation? Record => RecordOf(ref _reference);
 
+    // UGG override: UGG4002
+    // Why: A view of elements with references stores its lease record in the reference field; this reads it back.
     private static NativeAllocation? RecordOf(ref T reference) =>
         Unsafe.IsNullRef(ref reference) ? null : Unsafe.As<T, NativeAllocation>(ref reference);
 
@@ -166,6 +172,8 @@ public readonly ref struct NativeLeaseView<T>
         NativeAllocation? record = RecordOf(ref reference);
         int actualLength = RecordLength(record, length);
         ValidateIndex(index, actualLength);
+        // UGG override: UGG4002
+        // Why: Without a record there is nothing to read; this span constructor throws for element types with references.
         return record is null
             ? new Span<T>(null, actualLength)[index]
             : record.GetValue<T>(index);
@@ -179,6 +187,8 @@ public readonly ref struct NativeLeaseView<T>
         ValidateIndex(index, actualLength);
         if (record is null)
         {
+            // UGG override: UGG4002
+            // Why: Without a record there is nothing to write; this span constructor throws for element types with references.
             new Span<T>(null, actualLength)[index] = value;
             return;
         }
@@ -191,6 +201,8 @@ public readonly ref struct NativeLeaseView<T>
     private unsafe Span<T> RecordSpan()
     {
         NativeAllocation? record = Record;
+        // UGG override: UGG4002
+        // Why: Without a record there is no direct span; this constructor throws for element types with references.
         return record is null
             ? new Span<T>(null, _length)
             : record.AsSpan<T>()[..Length];
@@ -220,6 +232,8 @@ public readonly ref struct NativeLeaseView<T>
 
         if (_length != 0)
         {
+            // UGG override: UGG4003
+            // Why: This branch handles elements with references, and a current record for them has a reference root table. A record in use carries its storage until it is returned.
             record.ReferenceRoots!.ClearRange(record.Segment!, record.OffsetBytes, _length);
         }
     }

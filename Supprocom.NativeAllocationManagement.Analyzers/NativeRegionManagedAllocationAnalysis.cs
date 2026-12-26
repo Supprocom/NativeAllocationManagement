@@ -461,6 +461,8 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             }
         }
 
+        // UGG override: UGG4003
+        // Why: The out value is meaningful only when the method returns true; this placeholder satisfies the compiler until then.
         result = null!;
         return false;
     }
@@ -631,13 +633,20 @@ internal sealed class NativeRegionManagedAllocationAnalysis
                         cancellationToken));
             }
 
+            // UGG override: UGG7001
+            // Why: Several possible mutations from one call give no single effect, so the delegate state becomes unknown.
             if (effects.Count > 1)
             {
                 alternative.ReplaceWithUnknown();
             }
-            else if (effects.Count == 1)
+            else
             {
-                alternative.Apply(effects[0]);
+                // UGG override: UGG7001
+                // Why: A single effect can be applied exactly; with none, the state stays as it was.
+                if (effects.Count == 1)
+                {
+                    alternative.Apply(effects[0]);
+                }
             }
 
             if (merged is null)
@@ -732,6 +741,8 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             return DelegateMutationEffect.None;
         }
 
+        // UGG override: UGG7001
+        // Why: Only a single direct assignment to the target has a readable effect; anything else counts as unknown.
         if (mutations.Count != 1
             || mutations[0] is not ISimpleAssignmentOperation assignment
             || !IsExactSymbolReference(assignment.Target, target))
@@ -851,6 +862,8 @@ internal sealed class NativeRegionManagedAllocationAnalysis
                     return true;
                 }
             }
+            // UGG override: UGG3106
+            // Why: Data flow analysis rejects some regions; the syntax checks below then decide whether the mutation always happens.
             catch (ArgumentException)
             {
             }

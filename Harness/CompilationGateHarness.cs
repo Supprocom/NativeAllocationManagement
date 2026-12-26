@@ -22,10 +22,14 @@ internal static class CompilationGateHarness
     {
         Options options = Options.Parse(args);
         DateTime startedUtc = DateTime.UtcNow;
+        // UGG override: UGG7001
+        // Why: Reading the commit hash must not stall the gate: after ten seconds git is killed and a TimeoutException ends the run.
         string commit = (await RunCommandAsync(
             "git",
             ["-C", options.RepositoryRoot, "rev-parse", "HEAD"],
             TimeSpan.FromSeconds(10)).ConfigureAwait(false)).StandardOutput.Trim();
+        // UGG override: UGG7001
+        // Why: Reading the SDK version must not stall the gate: after ten seconds dotnet is killed and a TimeoutException ends the run.
         string sdk = (await RunCommandAsync(
             "dotnet",
             ["--version"],
@@ -124,10 +128,14 @@ internal static class CompilationGateHarness
             CompilationGatePolicy.AllCompilationsCompleted(
                 warmupGatePassed,
                 measuredCompleted);
+        // UGG override: UGG4003
+        // Why: This average runs only when every measured sample completed, which requires a compiler time above zero.
         double? safeMean = measuredCompleted
             ? safeSamples.Average(
                 sample => sample.CompilerElapsedMilliseconds!.Value)
             : null;
+        // UGG override: UGG4003
+        // Why: This average runs only when every measured sample completed, which requires a compiler time above zero.
         double? namMean = measuredCompleted
             ? namSamples.Average(
                 sample => sample.CompilerElapsedMilliseconds!.Value)
@@ -400,6 +408,8 @@ internal static class CompilationGateHarness
             {
                 process.Kill(entireProcessTree: true);
             }
+            // UGG override: UGG3106
+            // Why: The process may already have ended when it is killed; a failed kill is ignored, and the TimeoutException below reports the overrun.
             catch
             {
             }
@@ -432,6 +442,8 @@ internal static class CompilationGateHarness
 
     private static string Tail(string value)
     {
+        // UGG override: UGG7001
+        // Why: The report keeps only the last 4,096 characters of each build output or error text, so that the report stays small.
         const int maximumCharacters = 4_096;
         return value.Length <= maximumCharacters
             ? value
@@ -441,6 +453,8 @@ internal static class CompilationGateHarness
     private static double? SampleStandardDeviation(
         CompilationSample[] samples)
     {
+        // UGG override: UGG7001
+        // Why: A spread needs at least two samples.
         if (samples.Length < 2
             || samples.Any(
                 static sample =>
@@ -449,11 +463,15 @@ internal static class CompilationGateHarness
             return null;
         }
 
+        // UGG override: UGG4003
+        // Why: The method returned null above if any of these samples lacked a compiler time.
         double mean = samples.Average(
             static sample =>
                 sample.CompilerElapsedMilliseconds!.Value);
         double sum = samples.Sum(sample =>
         {
+            // UGG override: UGG4003
+            // Why: The method returned null above if any of these samples lacked a compiler time.
             double delta =
                 sample.CompilerElapsedMilliseconds!.Value - mean;
             return delta * delta;
@@ -468,6 +486,8 @@ internal static class CompilationGateHarness
         CompilationSample[] positionSamples = samples
             .Where(sample => sample.Position == position)
             .ToArray();
+        // UGG override: UGG4003
+        // Why: This average runs only after every sample at this position was found to have a compiler time.
         return positionSamples.Length > 0
             && positionSamples.All(
                 static sample =>

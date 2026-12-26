@@ -8,11 +8,21 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 // This is a measurement contract, not a performance acceptance switch.
 internal static class NativePreparedPageMeasurement
 {
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int SlotCount = 64;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int SlotBytes = 4_096;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int SlotsPerPage = 16;
     internal const int DefaultRounds = 1_024;
+    // UGG override: UGG7001
+    // Why: A fixed number of untimed rounds that warm up the code before the timed rounds.
     private const int WarmupRounds = 64;
+    // UGG override: UGG7001
+    // Why: The byte value written to every slot and checked on reading; the expected checksums are computed from it.
     private const byte Payload = 7;
     private static readonly NativeLeaseInitializer<byte> Fill = static writer => writer.Fill(Payload);
     private static readonly NativeLeaseFunc<byte, long> Check = static view => Verify(view.AsSpan());
@@ -40,6 +50,8 @@ internal static class NativePreparedPageMeasurement
         _ = Fill;
         _ = Check;
         long[] roundTicks = new long[rounds];
+        // UGG override: UGG7001
+        // Why: A run records exactly five timed phases: preparation, warm-up, reuse, sparse maintenance and cleanup.
         PreparedPagePhase[] phases = new PreparedPagePhase[5];
         using Process process = Process.GetCurrentProcess();
         bool managed = implementation == PreparedPageImplementation.ManagedExactPages;
@@ -88,6 +100,8 @@ internal static class NativePreparedPageMeasurement
             clock = PageClock.Start(process);
             for (int round = 0; round < WarmupRounds; round++)
             {
+                // UGG override: UGG4003
+                // Why: The managed pages are created exactly when the managed flag is set, which picks this branch. With no managed pages and no prepared pool, the setup above has created the ordinary pool.
                 long warm = managed ? VisitManaged(pages!, 0)
                     : preparedPool is not null ? VisitPrepared(preparedPool, 0) : VisitNative(pool!, 0);
                 if (warm != ExpectedChecksum(1)) throw new InvalidDataException("Warm-up output differs.");
@@ -99,6 +113,8 @@ internal static class NativePreparedPageMeasurement
             foreach (ref long ticks in roundTicks.AsSpan())
             {
                 long start = Stopwatch.GetTimestamp();
+                // UGG override: UGG4003
+                // Why: The managed pages are created exactly when the managed flag is set, which picks this branch. With no managed pages and no prepared pool, the setup above has created the ordinary pool.
                 checksum += managed ? VisitManaged(pages!, 0)
                     : preparedPool is not null ? VisitPrepared(preparedPool, 0) : VisitNative(pool!, 0);
                 ticks = Stopwatch.GetTimestamp() - start;
@@ -114,6 +130,8 @@ internal static class NativePreparedPageMeasurement
                 retainedBeforeTrim = SlotCount * SlotBytes;
                 expectedSparseBytes = SlotsPerPage * SlotBytes;
                 clock = PageClock.Start(process);
+                // UGG override: UGG4003
+                // Why: This block runs only when the managed flag is set, and then the setup created the pages.
                 Span<byte> survivor = pages![0].AsSpan(0, SlotBytes);
                 survivor.Fill(Payload);
                 foreach (ref byte[] page in pages.AsSpan(1)) page = [];
@@ -144,6 +162,8 @@ internal static class NativePreparedPageMeasurement
             }
             else
             {
+                // UGG override: UGG4003
+                // Why: This branch has neither managed pages nor a prepared pool, so the setup created the ordinary pool.
                 ownedAcquisitions = pool!.GetStatistics().FreshSegmentAllocationCount;
                 metadataBytes = null;
                 retainedBeforeTrim = pool.GetStatistics().RetainedBytes;
@@ -161,6 +181,8 @@ internal static class NativePreparedPageMeasurement
             }
 
             clock = PageClock.Start(process);
+            // UGG override: UGG4003
+            // Why: The pages are cleared only when the managed flag is set, and then the setup created them.
             if (managed) Array.Clear(pages!);
             else if (preparedPool is not null)
             {
@@ -171,6 +193,8 @@ internal static class NativePreparedPageMeasurement
             }
             else
             {
+                // UGG override: UGG4003
+                // Why: This branch has neither managed pages nor a prepared pool, so the setup created the ordinary pool.
                 pool!.Dispose();
                 pool = null;
             }

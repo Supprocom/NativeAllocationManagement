@@ -98,6 +98,8 @@ public sealed class NativeWorkspace<T> : IDisposable
         int length = 0;
         if (active)
         {
+            // UGG override: UGG7001
+            // Why: Nothing is published yet, so there is no length to give.
             length = _activeUse < 0 ? ~_activeUse : _published != 0 ? _length : 0;
         }
         long initializedBytes = (long)length * Unsafe.SizeOf<T>();
@@ -342,6 +344,8 @@ public sealed class NativeWorkspace<T> : IDisposable
     // the caller; a successful release leaves no native backing representation.
     internal static bool IsBackingReleasedForDiagnostics(object state)
     {
+        // UGG override: UGG4002
+        // Why: The argument is the state object a test took from this workspace, which is the workspace itself; any other type throws.
         var workspace = (NativeWorkspace<T>)state;
         return workspace._state == Released
             && workspace._block.Pointer == IntPtr.Zero
@@ -454,6 +458,8 @@ public sealed class NativeWorkspace<T> : IDisposable
         NativeBlockAllocator.Free(block);
     }
 
+    // UGG override: UGG4002
+    // Why: The workspace block is untyped memory, so it is viewed here as the workspace's element type.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private unsafe Span<T> CreateSpan(int length) =>
         new((void*)_block.Pointer, length);
@@ -475,6 +481,8 @@ public sealed class NativeWorkspace<T> : IDisposable
         // invalidate already initialized bytes. Never expose the suffix until
         // it has been cleared; no second preparation field is needed.
         int count = length - _peakInitializedLength;
+        // UGG override: UGG4002
+        // Why: The workspace block is untyped bytes, and the suffix to clear is counted in elements.
         new Span<T>((T*)_block.Pointer + _peakInitializedLength, count).Clear();
         nuint bytes = (nuint)(uint)count * (nuint)Unsafe.SizeOf<T>();
         NativeMemoryAccounting.RecordStorageClear(bytes, bytes);
@@ -497,6 +505,8 @@ public sealed class NativeWorkspace<T> : IDisposable
         {
             ReleaseCore();
         }
+        // UGG override: UGG3106
+        // Why: This finalizer must not throw; a block not freed when an error occurs may stay allocated until the process exits.
         catch
         {
         }

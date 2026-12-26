@@ -51,6 +51,8 @@ internal sealed unsafe partial class NativeArenaKernel
             return span;
         }
         ArenaReservation reservation = Reserve(ref _scoped, CalculateByteLength<T>(length), CalculateAlignment<T>(), scoped: true);
+        // UGG override: UGG4002
+        // Why: The reservation is a raw address; this makes a span of the requested element type over it.
         return new Span<T>((void*)reservation.Pointer, length);
     }
 
@@ -64,6 +66,8 @@ internal sealed unsafe partial class NativeArenaKernel
             return false;
         }
         _preparedPeakScopedUsedBytes = Math.Max(_preparedPeakScopedUsedBytes, checked((long)_scoped.UsedBytes));
+        // UGG override: UGG4002
+        // Why: The reservation is a raw address; this makes a span of the requested element type over it.
         span = new Span<T>((void*)reservation.Pointer, length);
         return true;
     }
@@ -89,6 +93,8 @@ internal sealed unsafe partial class NativeArenaKernel
         }
         else
         {
+            // UGG override: UGG4002
+            // Why: The checkpoint is a record struct, which cannot hold a pointer type, so it keeps the segment as an address.
             RollBack(new ArenaReservation(scoped: true, (ArenaSegmentHeader*)checkpoint.Segment,
                 (byte*)checkpoint.Cursor, checkpoint.UsedBytes, checkpoint.Cursor));
         }

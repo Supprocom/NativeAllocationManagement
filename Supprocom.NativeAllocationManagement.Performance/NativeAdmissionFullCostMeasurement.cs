@@ -10,11 +10,21 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 // managed backing is an expert reuse baseline, not a simulated native free.
 internal static class NativeAdmissionFullCostMeasurement
 {
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int CapacityBytes = 65_536;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int OriginalBytes = 54_272;
     internal const int ProbeBytes = CapacityBytes - OriginalBytes;
+    // UGG override: UGG7001
+    // Why: A fixed number of full cycles that run as warm-up before the timed cycles, the same for every implementation.
     internal const int WarmupCycles = 32;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     private static readonly int[] Lengths = [32_768, 16_384, 4_096, 1_024];
+    // UGG override: UGG7001
+    // Why: Each offset is the sum of the lengths before it, so the four parts sit side by side in one array.
     private static readonly int[] Offsets = [0, 32_768, 49_152, 53_248];
     private static readonly NativeLeaseInitializer<byte> Fill = static writer => writer.Fill(7);
     private static readonly NativeLeaseFunc<byte, long> Check = static view => Verify(view.AsSpan());
@@ -44,6 +54,8 @@ internal static class NativeAdmissionFullCostMeasurement
         if (!Enum.IsDefined(implementation)) throw new ArgumentOutOfRangeException(nameof(implementation));
         _ = Fill; _ = Check; _ = Lengths; _ = Offsets;
         long[] ticks = new long[cycles];
+        // UGG override: UGG7001
+        // Why: One slot for each of the four timed phases: preparation, warm-up, lifecycle and cleanup.
         AdmissionFullCostPhase[] phases = new AdmissionFullCostPhase[4];
         using Process process = Process.GetCurrentProcess();
         NativeMemoryStatistics original = NativeMemoryDiagnostics.Snapshot();
@@ -57,6 +69,8 @@ internal static class NativeAdmissionFullCostMeasurement
             long warmChecksum = 0;
             clock = AdmissionClock.Start(process);
             for (int cycle = 0; cycle < WarmupCycles; cycle++)
+                // UGG override: UGG4003
+                // Why: The native schedule is created exactly when the native flag is true, which picks this branch. The managed schedule is created exactly when the native flag is false, which picks this branch.
                 warmChecksum += native ? nativeSchedule!.Visit() : managedSchedule!.Visit();
             phases[1] = clock.End("warm-up full lifecycle", WarmupCycles, warmChecksum, process);
             long checksum = 0;
@@ -64,6 +78,8 @@ internal static class NativeAdmissionFullCostMeasurement
             foreach (ref long cycleTicks in ticks.AsSpan())
             {
                 long start = Stopwatch.GetTimestamp();
+                // UGG override: UGG4003
+                // Why: The native schedule is created exactly when the native flag is true, which picks this branch. The managed schedule is created exactly when the native flag is false, which picks this branch.
                 checksum += native ? nativeSchedule!.Visit() : managedSchedule!.Visit();
                 cycleTicks = Stopwatch.GetTimestamp() - start;
             }
@@ -73,7 +89,11 @@ internal static class NativeAdmissionFullCostMeasurement
             managedSchedule?.Dispose();
             NativeMemoryBudgetStatistics? budget = nativeSchedule?.Budget.CaptureStatistics();
             NativeMemoryAdmissionStatistics? admission = nativeSchedule?.Budget.CaptureAdmissionStatistics();
+            // UGG override: UGG4003
+            // Why: The native schedule exists whenever the native flag is true, so its budget statistics were captured just above.
             NativeMemoryTraceEvent[]? trace = native ? new NativeMemoryTraceEvent[budget!.Value.TraceCount] : null;
+            // UGG override: UGG1003, UGG4003
+            // Why: Only the native implementations have a trace to copy; for the managed ones the array is null. A trace array is created only when the native flag is true, and then the native schedule exists.
             if (trace is not null && nativeSchedule!.Budget.CopyTraceTo(trace) != trace.Length)
                 throw new InvalidDataException("Retained trace count differs from the actual copy.");
             ManagedAdmissionObservation? managed = managedSchedule?.Capture();
@@ -88,6 +108,8 @@ internal static class NativeAdmissionFullCostMeasurement
                 : managedBeforeCleanup is { AdmittedBytes: 0 }
                     && managedBeforeCleanup.Value.LiveBackingBytes == (implementation == AdmissionFullCostImplementation.ManagedRetained ? CapacityBytes : 0)
                     && managed is { AdmittedBytes: 0, LiveBackingBytes: 0 };
+            // UGG override: UGG7001
+            // Why: The schedule moves this owner exactly once, so its record must show one move. The fixed schedule of reservations must produce exactly these peaks; other values mean the accounting is wrong. The schedule moves this permission exactly once, so its record must show one move. The second length, 16,384 bytes, is the one moved, and nothing of it may stay with the source.
             bool accounting = native ? budget is
             {
                 PeakCommittedBytes: CapacityBytes, PeakAdmittedBytes: CapacityBytes,
@@ -154,7 +176,11 @@ internal static class NativeAdmissionFullCostMeasurement
 
     private sealed class NativeSchedule : IDisposable
     {
+        // UGG override: UGG7001
+        // Why: One slot for each of the four reservations in the schedule.
         private readonly NativeMemoryReservation<byte>?[] _permissions = new NativeMemoryReservation<byte>?[4];
+        // UGG override: UGG7001
+        // Why: One slot for each of the four owners in the schedule.
         private readonly NativeTransfer<byte>?[] _owners = new NativeTransfer<byte>?[4];
         internal NativeMemoryBudget Budget { get; }
         internal NativeMemoryReservation<byte>? LastPermission { get; private set; }
@@ -173,6 +199,8 @@ internal static class NativeAdmissionFullCostMeasurement
                 probe = Admit(ProbeBytes);
                 Refuse(1);
                 probe.Value.Dispose(); probe = null;
+                // UGG override: UGG4003
+                // Why: The loop above filled all four permission slots, one for each of the four lengths.
                 foreach (NativeMemoryReservation<byte>? permission in _permissions) permission!.Value.PrepareBacking();
                 probe = Admit(ProbeBytes);
                 probe.Value.PrepareBacking();
@@ -183,6 +211,8 @@ internal static class NativeAdmissionFullCostMeasurement
                 {
                     _owners[index] = NativeMemoryReservation<byte>.Activate(ref _permissions[index], Fill);
                     _owners[index] = NativeTransfer<byte>.Move(ref _owners[index]);
+                    // UGG override: UGG4003
+                    // Why: The activation and move just above returned an owner into this slot.
                     checksum += _owners[index]!.Value.Read(Check);
                 }
                 Refuse(16_384);
@@ -193,6 +223,8 @@ internal static class NativeAdmissionFullCostMeasurement
                 replacement = NativeTransfer<byte>.Move(ref replacement);
                 LastOwner = replacement;
                 checksum += replacement.Value.Read(Check);
+                // UGG override: UGG4003
+                // Why: The first owner was activated in the loop above, and only the owners after it have been returned.
                 checksum += _owners[0]!.Value.Read(Check);
                 Return(ref _owners[0]);
                 Return(ref replacement);
@@ -221,6 +253,8 @@ internal static class NativeAdmissionFullCostMeasurement
 
         private static void Return(ref NativeTransfer<byte>? owner)
         {
+            // UGG override: UGG4003
+            // Why: Each caller passes an owner it activated in this cycle or has just tested for null.
             owner!.Value.Dispose();
             owner = null;
         }
@@ -242,6 +276,8 @@ internal static class NativeAdmissionFullCostMeasurement
     private sealed class ManagedSchedule : IDisposable
     {
         private byte[]? _retained;
+        // UGG override: UGG7001
+        // Why: One slot for each of the four jobs in the schedule.
         private readonly Memory<byte>[] _jobs = new Memory<byte>[4];
         private long _admitted, _peakAdmitted, _liveBacking, _peakBacking;
         private long _admissions, _refusals, _pendingCancellations, _preparedCancellations;
@@ -290,7 +326,11 @@ internal static class NativeAdmissionFullCostMeasurement
             }
             Refuse(16_384);
             for (int index = 1; index < _jobs.Length; index++) ReturnJob(index);
+            // UGG override: UGG7001
+            // Why: The replacement asks for half the capacity, which is what remains free while the first job is still held.
             Admit(32_768);
+            // UGG override: UGG7001
+            // Why: The replacement fills the second half of the array, beside the first job that is still held.
             Memory<byte> replacement = Prepare(32_768, 32_768);
             Produce(replacement);
             Memory<byte> destination = replacement;

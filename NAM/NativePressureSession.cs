@@ -8,10 +8,18 @@ internal sealed class NativePressureSession :
     IQueuedPressureProfileSession,
     IPressureWorkerCapacityPlanner
 {
+    // UGG override: UGG7001
+    // Why: 128 bytes are budgeted for the arena header, and the planned native capacity counts the same amount.
     private const long PhaseArenaHeaderBackingBytes = 128;
+    // UGG override: UGG7001
+    // Why: Aligning to a cache line of 64 bytes skips at most this many.
     private const long MappedAlignmentOverheadBytes = 63;
+    // UGG override: UGG7001
+    // Why: The buffer holds the section summaries of the largest batch; a request with a deeper retention than the contract's default is refused.
     private readonly SectionSummary[] _sections = new SectionSummary[
         PressureWorkContract.DefaultRetentionDepth * VoxelMath.SectionsPerChunk];
+    // UGG override: UGG7001
+    // Why: The batch holds as many chunks as the largest retention depth that the contract predeclares.
     private readonly BatchSlot[] _slots = new BatchSlot[
         PressureWorkContract.DefaultRetentionDepth];
     private readonly NativeBatchContext _context;
@@ -45,6 +53,8 @@ internal sealed class NativePressureSession :
     public PressureWorkerCapacity PlanWorkerCapacity(
         PressureProfileRequest request)
     {
+        // UGG override: UGG7001
+        // Why: The minimum capacity is planned for batches of one chunk, the smallest batch the worker can run with.
         OutputCapacityPlan minimum =
             OutputCapacityPlan.Create(
                 request,
@@ -54,6 +64,8 @@ internal sealed class NativePressureSession :
                 request,
                 request.RetentionDepth);
         long minimumBytes = minimum.RequiredNativeCapacity;
+        // UGG override: UGG3104, UGG7001
+        // Why: The safety reserve is a thirty-second of the minimum capacity, and never less than 512 KiB. Worker admission adds a reserve of at least 512 KiB to each worker's minimum capacity, however small the plan is.
         long safety = Math.Max(
             512L * 1024,
             minimumBytes / 32);
@@ -122,10 +134,14 @@ internal sealed class NativePressureSession :
                     new NativeArenaPreparation(outputCapacity.RequiredOrdinaryCapacity,
                         outputCapacity.RequiredScopedCapacity), headerBudget);
 
+                // UGG override: UGG4003
+                // Why: The element type is a struct, so its default is a value.
                 ArenaLease<VoxelCell> persistentCells =
                     phaseArena.Scratch<VoxelCell>(
                         outputCapacity.CellCapacity,
                         static writer => writer.Fill(default!));
+                // UGG override: UGG4003
+                // Why: The element type is a struct, so its default is a value.
                 ArenaLease<FaceRecord> persistentFaces =
                     phaseArena.Scratch<FaceRecord>(
                         outputCapacity.FaceCapacity,
@@ -913,10 +929,14 @@ internal sealed class NativePressureSession :
 
     private sealed class NativeBatchContext
     {
+        // UGG override: UGG7001
+        // Why: An allowance for alignment when the needed memory is planned.
         internal const long AlignmentAllowanceBytes = 4_096;
         private readonly SectionSummary[] _sections;
         private readonly BatchSlot[] _slots;
         private PressureProfileRequest _request;
+        // UGG override: UGG4003
+        // Why: BeginBatch assigns this before any lease callback that reports progress runs, so it is never null when used.
         private Action<PressureProgress> _reportProgress = null!;
         private List<PressureChunkEvidence>? _evidence;
         private int _startingChunkId;
@@ -1113,9 +1133,13 @@ internal sealed class NativePressureSession :
             {
                 int chunkId = _request.GetChunkId(
                     checked(_startingChunkId + BatchCount));
+                // UGG override: UGG7001
+                // Why: A chunk has a fixed number of cells in the voxel contract.
                 Span<VoxelCell> chunkCells = allCells.Slice(
                     checked(BatchCount * VoxelMath.CellsPerChunk),
                     VoxelMath.CellsPerChunk);
+                // UGG override: UGG7001
+                // Why: A chunk has a fixed number of sections in the voxel contract.
                 Span<SectionSummary> chunkSections = _sections.AsSpan(
                     checked(BatchCount * VoxelMath.SectionsPerChunk),
                     VoxelMath.SectionsPerChunk);
@@ -1241,10 +1265,14 @@ internal sealed class NativePressureSession :
                 batchIndex++)
             {
                 BatchSlot slot = _slots[batchIndex];
+                // UGG override: UGG7001
+                // Why: A chunk has a fixed number of cells in the voxel contract.
                 ReadOnlySpan<VoxelCell> chunkCells = allCells.Slice(
                     checked(
                         batchIndex * VoxelMath.CellsPerChunk),
                     VoxelMath.CellsPerChunk);
+                // UGG override: UGG7001
+                // Why: A chunk has a fixed number of sections in the voxel contract.
                 ReadOnlySpan<SectionSummary> chunkSections =
                     _sections.AsSpan(
                         checked(
@@ -1289,6 +1317,8 @@ internal sealed class NativePressureSession :
                 batchIndex++)
             {
                 BatchSlot slot = _slots[batchIndex];
+                // UGG override: UGG7001
+                // Why: A chunk has a fixed number of cells in the voxel contract. A chunk has a fixed number of sections in the voxel contract.
                 string sectionEvidence =
                     PressureWorkContract
                         .VerifyAndHashSectionRepresentations(
@@ -1340,6 +1370,8 @@ internal sealed class NativePressureSession :
                 batchIndex++)
             {
                 BatchSlot slot = _slots[batchIndex];
+                // UGG override: UGG7001
+                // Why: A chunk has a fixed number of cells in the voxel contract. A chunk has a fixed number of sections in the voxel contract.
                 string sectionEvidence =
                     PressureWorkContract
                         .VerifyAndHashSectionRepresentations(
@@ -1389,6 +1421,8 @@ internal sealed class NativePressureSession :
             for (int batchIndex = 0; batchIndex < BatchCount; batchIndex++)
             {
                 BatchSlot slot = _slots[batchIndex];
+                // UGG override: UGG7001
+                // Why: A chunk has a fixed number of cells in the voxel contract.
                 PressureWorkContract.PopulateFaceRecords(
                     allCells.Slice(
                         checked(batchIndex * VoxelMath.CellsPerChunk),
@@ -1649,6 +1683,8 @@ internal sealed class NativePressureSession :
 
         private void PublishScatterHandoff(BatchSlot retained)
         {
+            // UGG override: UGG4003
+            // Why: Only exact verification reaches this method, and such a request is given an evidence list before any batch begins.
             _evidence!.Add(retained.Evidence);
             CompletedLogicalBytes = checked(
                 CompletedLogicalBytes + retained.Demand);
@@ -1788,6 +1824,8 @@ internal sealed class NativePressureSession :
                     }
                     else
                     {
+                        // UGG override: UGG4003
+                        // Why: This branch runs only without planned chunks, and then the cell array was allocated above. This branch runs only without planned chunks, and then the section array was allocated above.
                         shape = PressureWorkContract.PlanChunkShape(
                             request.Seed,
                             request.GetChunkId(builtChunks),

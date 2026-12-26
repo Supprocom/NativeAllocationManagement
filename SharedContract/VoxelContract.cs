@@ -172,15 +172,25 @@ public sealed class CanonicalHashAccumulator : IDisposable
 
 public static class VoxelMath
 {
+    // UGG override: UGG7001
+    // Why: The chunk size is part of the canonical workload, and the recorded checksums depend on it.
     public const int ChunkDimension = 32;
+    // UGG override: UGG7001
+    // Why: The section size is part of the canonical workload, and the recorded checksums depend on it.
     public const int SectionDimension = 16;
     public const int SectionsPerAxis = ChunkDimension / SectionDimension;
     public const int SectionsPerChunk = SectionsPerAxis * SectionsPerAxis * SectionsPerAxis;
     public const int CellsPerSection =
         SectionDimension * SectionDimension * SectionDimension;
     public const int CellsPerChunk = ChunkDimension * ChunkDimension * ChunkDimension;
+    // UGG override: UGG7001
+    // Why: A cube-shaped cell has six faces.
     public const int FacesPerCell = 6;
+    // UGG override: UGG7001
+    // Why: A square face has four corner vertices.
     public const int VerticesPerFace = 4;
+    // UGG override: UGG7001
+    // Why: A face is drawn as two triangles, so it takes six indices.
     public const int IndicesPerFace = 6;
     public static readonly int VoxelCellBytes = Unsafe.SizeOf<VoxelCell>();
     public static readonly int FaceRecordBytes = Unsafe.SizeOf<FaceRecord>();
@@ -189,8 +199,14 @@ public static class VoxelMath
     public static readonly int PayloadSliceBytes = Unsafe.SizeOf<PayloadSlice>();
     public static readonly int SectionPrerenderDescriptorBytes =
         Unsafe.SizeOf<SectionPrerenderDescriptor>();
+    // UGG override: UGG7001
+    // Why: A mask has one bit for each of the 4096 cells of a section, which fills 64 words.
     public const int TransparentMaskWordsPerId = 64;
+    // UGG override: UGG7001
+    // Why: Part of the canonical digest, which the recorded checksums depend on.
     public const int DigestModulus = 1_000_000_007;
+    // UGG override: UGG7001
+    // Why: Part of the canonical digest, which the recorded checksums depend on.
     public const int DigestMultiplier = 1_000_003;
     public const int AirBlockId = 0;
     public const int IndependentFixtureSeed = 0x13579;
@@ -313,6 +329,8 @@ public static class VoxelMath
 
     public static int BlockIdForCell(int seed, int chunkIndex, int x, int y, int z)
     {
+        // UGG override: UGG7001
+        // Why: The chunk index modulo eight picks the block pattern; remainder 1 is the sparse pattern. The chunk index modulo eight picks the block pattern; remainder 2 is the uniform pattern. The chunk index modulo eight picks the block pattern; remainder 3 is the packed pattern. The chunk index modulo eight picks the block pattern; remainder 4 is the expanded pattern. The chunk index modulo eight picks the block pattern; remainder 5 is the multi-packed pattern. The chunk index modulo eight picks the block pattern; remainder 6 is the transparent pattern.
         return (chunkIndex & 7) switch
         {
             0 => BlockIdForCompleteSectionMix(seed, chunkIndex, x, y, z),
@@ -416,6 +434,8 @@ public static class VoxelMath
     private static ReadOnlySpan<ushort> TerrainSurfaceByHashMod11 =>
         [258, 261, 259, 256, 256, 256, 256, 256, 256, 256, 256];
 
+    // UGG override: UGG7001
+    // Why: Section pattern 1 of a mixed chunk fills the section with one block. Section pattern 2 of a mixed chunk fills the section with one block. Section pattern 3 is block 256, except that cells whose hash ends in five zero bits are block 259. Section pattern 4 picks each cell's block from an eleven-entry table by the cell hash. Block ID 256 is the single block that fills every cell of section pattern 1. Block ID 257 is the single block that fills every cell of section pattern 2.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int CompleteSectionMixId(int sectionPattern, int hash) =>
         sectionPattern switch
@@ -428,6 +448,8 @@ public static class VoxelMath
             _ => MixByHashMod13[hash % 13]
         };
 
+    // UGG override: UGG7001
+    // Why: In a sparse chunk the first six of the eight sections are all air. Section 6 of a sparse chunk gets scattered cells of block 256, and the last section gets block 258.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int SparseId(int section, int hash) =>
         section < 6
@@ -459,8 +481,12 @@ public static class VoxelMath
     private static int TerrainId(int columnHash, int y)
     {
         int surface = 9 + columnHash % 14;
+        // UGG override: UGG7001
+        // Why: Above the terrain surface, cells up to height 15 hold block 257 and higher cells are air.
         int aboveSurface = y <= 15 ? 257 : AirBlockId;
         int nearSurface = TerrainSurfaceByHashMod11[columnHash % 11];
+        // UGG override: UGG7001
+        // Why: Cells more than three below the surface are block 256; the top four layers take a block chosen by column.
         int belowSurface = y + 3 < surface ? 256 : nearSurface;
         return y > surface ? aboveSurface : belowSurface;
     }
@@ -473,13 +499,6 @@ public static class VoxelMath
         int chunkIndex,
         Span<VoxelCell> cells)
     {
-        if (cells.Length != CellsPerChunk)
-        {
-            throw new ArgumentException(
-                "The pressure build requires one complete canonical chunk.",
-                nameof(cells));
-        }
-
         PressureCellWriter writer = new(cells);
         FillPressurePlanes(seed, chunkIndex, 0, ChunkDimension, ref writer);
     }
@@ -509,11 +528,23 @@ public static class VoxelMath
         switch (chunkIndex & 7)
         {
             case 0: FillPressurePlanes<CompleteSectionMixPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
+            // UGG override: UGG7001
+            // Why: The chunk index modulo eight picks the pattern as BlockIdForCell does; 1 is the sparse pattern.
             case 1: FillPressurePlanes<SparsePattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
+            // UGG override: UGG7001
+            // Why: The chunk index modulo eight picks the pattern as BlockIdForCell does; 2 is the uniform pattern.
             case 2: FillPressurePlanes<UniformPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
+            // UGG override: UGG7001
+            // Why: The chunk index modulo eight picks the pattern as BlockIdForCell does; 3 is the packed pattern.
             case 3: FillPressurePlanes<PackedPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
+            // UGG override: UGG7001
+            // Why: The chunk index modulo eight picks the pattern as BlockIdForCell does; 4 is the expanded pattern.
             case 4: FillPressurePlanes<ExpandedPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
+            // UGG override: UGG7001
+            // Why: The chunk index modulo eight picks the pattern as BlockIdForCell does; 5 is the multi-packed pattern.
             case 5: FillPressurePlanes<MultiPackedPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
+            // UGG override: UGG7001
+            // Why: The chunk index modulo eight picks the pattern as BlockIdForCell does; 6 is the transparent pattern.
             case 6: FillPressurePlanes<TransparentPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
             default: FillPressurePlanes<TerrainPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
         }
@@ -779,6 +810,8 @@ public static class VoxelMath
 
     // Every registered bias keeps -120..120 plus the bias within a short, as
     // PatternDensity assumes.
+    // UGG override: UGG7001
+    // Why: Pattern densities go down to -120 before the bias is added, and that low end must still fit in a short. Pattern densities go up to 120 before the bias is added, and that high end must still fit in a short.
     private static readonly bool DensityBiasesFitShort = Array.TrueForAll(
         BlockTypes,
         static type => type.DensityBias - 120 >= short.MinValue && type.DensityBias + 120 <= short.MaxValue);
@@ -1036,7 +1069,7 @@ public static class VoxelMath
         AddCanonicalInputPreamble(strong, options);
         long cellCount = 0;
         bool complete = ordered.Length != 0;
-        List<CanonicalInputCell>? cells = [];
+        List<CanonicalInputCell> cells = [];
         long cellValueHash = 17;
         long chunkOrderHash = 17;
         long legacyHash = 17;
@@ -1055,7 +1088,7 @@ public static class VoxelMath
 
             foreach (CanonicalInputCell value in observed)
             {
-                cells!.Add(value);
+                cells.Add(value);
                 cellValueHash = DigestCanonicalInputCell(cellValueHash, value);
                 chunkOrderHash = DigestInt32(chunkOrderHash, value.ChunkId);
                 chunkOrderHash = DigestInt32(chunkOrderHash, value.CellIndex);
@@ -1070,7 +1103,7 @@ public static class VoxelMath
             complete ? cellValueHash : 0,
             legacyHash,
             chunkOrderHash,
-            complete ? cells!.ToArray() : null,
+            complete ? cells.ToArray() : null,
             strong.Complete(),
             observed: true);
     }
@@ -1372,10 +1405,20 @@ public static class VoxelMath
         switch (face)
         {
             case 0: nx--; break;
+            // UGG override: UGG7001
+            // Why: Face 1 is the +X side, so its neighbor is one cell further along X.
             case 1: nx++; break;
+            // UGG override: UGG7001
+            // Why: Face 2 is the -Y side, so its neighbor is one cell back along Y.
             case 2: ny--; break;
+            // UGG override: UGG7001
+            // Why: Face 3 is the +Y side, so its neighbor is one cell further along Y.
             case 3: ny++; break;
+            // UGG override: UGG7001
+            // Why: Face 4 is the -Z side, so its neighbor is one cell back along Z.
             case 4: nz--; break;
+            // UGG override: UGG7001
+            // Why: Face 5 is the +Z side, so its neighbor is one cell further along Z.
             case 5: nz++; break;
             default: throw new ArgumentOutOfRangeException(nameof(face));
         }
@@ -1623,6 +1666,8 @@ public static class VoxelMath
         int transparentIds,
         int firstBlockId)
     {
+        // UGG override: UGG7001
+        // Why: A section with one distinct ID, where air fills all cells, is represented as empty. A section filled by a single ID other than air is represented as uniform. Two distinct IDs need only one index bit, so such a section is packed. Three or four distinct IDs make a section expanded, which stores the ID of every cell.
         SectionRepresentationKind kind =
             distinct == 1 && counts[0] == CellsPerSection
             ? SectionRepresentationKind.Empty
@@ -1651,9 +1696,13 @@ public static class VoxelMath
             CellsPerSection - emptyCount - totalTransparent);
         int bitsPerIndex = kind is SectionRepresentationKind.Packed
             or SectionRepresentationKind.MultiPacked
-                ? Math.Max(1, BitOperations.Log2((uint)(distinct - 1)) + 1)
+                ? BitOperations.Log2((uint)(distinct - 1)) + 1
                 : 0;
+        // UGG override: UGG7001
+        // Why: A type is dominant when it has at least half of the transparent cells.
         bool dominant = transparentIds > 0 && largest * 2 >= totalTransparent;
+        // UGG override: UGG7001
+        // Why: Residual transparent IDs exist only when there are at least two and none holds half of the transparent cells.
         return new SectionSummary(
             kind,
             distinct,
@@ -1835,9 +1884,13 @@ public static class VoxelMath
         int y = (cellIndex / ChunkDimension) % ChunkDimension;
         int z = cellIndex / (ChunkDimension * ChunkDimension);
         int corner = vertex & 3;
+        // UGG override: UGG7001
+        // Why: On face 2, the -Y side, every corner stays at the cell's own Y. On face 4, the -Z side, every corner stays at the cell's own Z. On face 1, the +X side, every corner lies one step along X. On face 3, the +Y side, every corner lies one step along Y. On face 5, the +Z side, every corner lies one step along Z.
         int xOffset = face switch { 0 => 0, 1 => 1, _ => (corner & 1) },
             yOffset = face switch { 2 => 0, 3 => 1, _ => ((corner >> 1) & 1) },
             zOffset = face switch { 4 => 0, 5 => 1, _ => (corner ^ (corner >> 1)) & 1 };
+        // UGG override: UGG7001
+        // Why: Field 1 of a vertex is its Y coordinate. Field 2 of a vertex is its Z coordinate. Field 3 of a vertex is its face number. Field 4 of a vertex is its corner number. Field 5 of a vertex is its block ID.
         return field switch
         {
             0 => x + xOffset,
@@ -1850,6 +1903,8 @@ public static class VoxelMath
         };
     }
 
+    // UGG override: UGG3103, UGG7001
+    // Why: Position 5, the only one left for a non-negative offset, closes the second triangle at corner 0. The six indices of a face name corners 0, 1, 2, 2, 3, 0; position 1 is corner 1. The six indices of a face name corners 0, 1, 2, 2, 3, 0; position 2 is corner 2. Position 3 starts the second triangle and repeats corner 2. Position 4 of a face's six indices is corner 3, the fourth corner of the square.
     public static int IndexValue(int vertexOffset, int indexOffset) =>
         vertexOffset + ((indexOffset % IndicesPerFace) switch
         {
@@ -1898,6 +1953,8 @@ public static class VoxelMath
             value ^= value >> 16;
             value *= 0x7feb352d;
             value ^= value >> 15;
+            // UGG override: UGG7001
+            // Why: Clearing the sign bit keeps the hash from being negative.
             return (int)(value & 0x7fffffff);
         }
     }

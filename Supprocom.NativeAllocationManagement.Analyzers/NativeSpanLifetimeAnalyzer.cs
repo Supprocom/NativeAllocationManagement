@@ -46,6 +46,8 @@ public sealed class NativeSpanLifetimeAnalyzer : DiagnosticAnalyzer
         context.RegisterCompilationStartAction(startContext =>
         {
             LeaseViewFlow.Symbols symbols = new(startContext.Compilation);
+            // UGG override: UGG3105
+            // Why: A compilation that does not use the library has nothing for this analyzer to check.
             if (!symbols.IsAvailable)
             {
                 return;

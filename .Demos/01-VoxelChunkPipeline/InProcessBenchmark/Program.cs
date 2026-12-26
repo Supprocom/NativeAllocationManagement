@@ -22,9 +22,13 @@ try
     {
         case "compare":
             return Compare(args);
+        // UGG override: UGG7001
+        // Why: The time command takes exactly the mode, the demand and the request count after its name; any other count prints the usage.
         case "time" when args.Length == 4:
             RunTime(args[1], ParseDemand(args[2]), int.Parse(args[3], CultureInfo.InvariantCulture));
             return 0;
+        // UGG override: UGG7001
+        // Why: The verify command needs the mode, the demand and at least one seed after its name; fewer arguments print the usage.
         case "verify" when args.Length >= 4:
             RunVerify(args[1], ParseDemand(args[2]), args[3..]);
             return 0;
@@ -97,6 +101,8 @@ static void RunTime(string mode, long demand, int timed)
     using WorkerLocalPressureSession session = CreateSession(mode);
     PressureProfileRequest request = CreateRequest(demand);
     long ordinal = 1;
+    // UGG override: UGG7001
+    // Why: Each mode runs the same number of untimed warmup requests before timing starts, so that both are measured after the same preparation.
     for (int i = 0; i < WarmupRequests; i++)
     {
         Check(session.Run(WarmupRequest(request, ordinal++), static _ => { }));
@@ -126,6 +132,8 @@ static int Compare(string[] args)
     int rounds = 5;
     int requests = 9;
     long demandMib = 256;
+    // UGG override: UGG7001
+    // Why: Options come in pairs of a name and a value.
     for (int i = 1; i < args.Length; i += 2)
     {
         if (i + 1 >= args.Length)
@@ -164,6 +172,8 @@ static int Compare(string[] args)
     List<double> ratios = [];
     for (int round = 1; round <= rounds; round++)
     {
+        // UGG override: UGG7001
+        // Why: Every other round starts with the other side, so that a steady drift weighs on both alike.
         bool namFirst = round % 2 == 1;
         double nam;
         double safe;
@@ -231,6 +241,8 @@ static double RunChild(string mode, long demandMib, int requests)
     foreach (string line in output.Split('\n'))
     {
         string[] parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // UGG override: UGG7001
+        // Why: A line of this kind has at least five fields.
         if (parts.Length > 4 && string.Equals(parts[0], mode, StringComparison.Ordinal) && string.Equals(parts[1], "cpu", StringComparison.Ordinal)
             && string.Equals(parts[2], "median", StringComparison.Ordinal))
         {

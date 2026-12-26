@@ -164,6 +164,8 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         // T is unmanaged and this bounded fill cannot invoke user code. Leave
         // the slot free until every value is written: no callback writer,
         // initializing frame or incomplete-prefix rollback is needed.
+        // UGG override: UGG4002
+        // Why: The slot is untyped native memory, so its address is viewed as the element type to fill it before the lease is returned.
         new Span<T>((void*)slot.Pointer, length).Fill(value);
         _freeHead = slot.Next;
         slot.Token = token;
@@ -307,6 +309,8 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
     /// <summary>Frees idle pages for one typed request budget, retaining page granularity.</summary>
     /// <param name="leaseLength">The nonnegative element count to use as a release target.</param>
     /// <returns>The actual physically released page extent.</returns>
+    // UGG override: UGG7002
+    // Why: The public default targets one element's bytes, so trimming stops as soon as the freed idle pages cover that.
     public nuint TrimRetainedMemoryByLeaseSize(int leaseLength = 1)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(leaseLength);
@@ -359,6 +363,8 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static nuint CalculateByteLength(int length)
     {
+        // UGG override: UGG7001
+        // Why: Only in a 32-bit process can this product exceed the native size, so it is checked there.
         if (IntPtr.Size == 4)
         {
             ulong bytes = (ulong)(uint)length
@@ -401,6 +407,8 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         {
             FreeAllCore();
         }
+        // UGG override: UGG3106
+        // Why: This runs from the finalizer, which must not throw; pages not yet freed when an error occurs may stay allocated until the process exits.
         catch
         {
         }
