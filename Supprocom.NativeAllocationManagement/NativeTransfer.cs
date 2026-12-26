@@ -631,24 +631,49 @@ internal partial class NativeTransferControl<T>
     private NativeHandleMetadata Validate(long authorityVersion, string operation)
     {
         EnsureActive(authorityVersion, operation);
-        return _kernel is null
-            ? new NativeHandleMetadata(_length, _capacity)
-            : ValidateKernelHandle(_kernel, operation);
+        NativeHandleMetadata shape = _kernel is { } kernel
+            ? ValidateKernelHandle(kernel, authorityVersion, operation)
+            : new NativeHandleMetadata(_length, _capacity);
+        // A copy of this value can dispose it during the read, and the control can
+        // start another lifetime: a shape counts only if the value is still current.
+        Volatile.ReadBarrier();
+        EnsureActive(authorityVersion, operation);
+        return shape;
     }
 
     // A lease current in this thread's cache needs no kernel operation to show
     // its shape (21 ns down to 10); anything else is decided, and reported, by
     // ValidateHandle as before.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private NativeHandleMetadata ValidateKernelHandle(NativeOwnerKernel kernel, string operation) =>
-        kernel.TryReadCachedTransferShape(_allocationState!, _block.MetricsEpoch, _block.OwnerId, out NativeHandleMetadata shape)
-            ? shape
-            : kernel.ValidateHandle(
-                _allocationState!.GenerationState,
-                _allocationState!,
+    private NativeHandleMetadata ValidateKernelHandle(NativeOwnerKernel kernel, long authorityVersion, string operation)
+    {
+        // Null only once a disposal has begun, which the caller's second check reports.
+        if (_allocationState is not { } allocation)
+        {
+            return default;
+        }
+
+        if (kernel.TryReadCachedTransferShape(allocation, _block.MetricsEpoch, _block.OwnerId, out NativeHandleMetadata shape))
+        {
+            return shape;
+        }
+
+        try
+        {
+            return kernel.ValidateHandle(
+                allocation.GenerationState,
+                allocation,
                 _block.MetricsEpoch,
                 _block.OwnerId,
                 operation);
+        }
+        catch (NativeAllocationException)
+        {
+            // The lease went back during the read: report what a later use would.
+            EnsureActive(authorityVersion, operation);
+            throw;
+        }
+    }
 
     private NativeOperationToken EnterKernelOperation(
         string operation) =>
