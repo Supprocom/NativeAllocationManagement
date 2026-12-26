@@ -532,7 +532,7 @@ internal sealed partial class NativeOwnerKernel
         }
 
         if (length > 0
-            && ThreadCacheEligible
+            && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && FindOwnCache() is NativePoolThreadCache cache
             && cache.Enter())
@@ -558,7 +558,7 @@ internal sealed partial class NativeOwnerKernel
     private NativePoolLease RentTransferableFilled<T>(int length, T value, bool fill)
     {
         if (length > 0
-            && ThreadCacheEligible
+            && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && FindOwnCache() is NativePoolThreadCache cache
             && cache.Enter())
@@ -583,7 +583,7 @@ internal sealed partial class NativeOwnerKernel
     private NativePoolLease RentFilledSlow<T>(int length, T value, bool fill, bool transferable)
     {
         if (length > 0
-            && ThreadCacheEligible
+            && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending)
         {
             NativePoolThreadCache? cache = NativePoolThreadCaches.Find(Id, _cacheSlot);
@@ -654,6 +654,18 @@ internal sealed partial class NativeOwnerKernel
         // UGG override: UGG4003
         // Why: The initializer writes the element type's default, which is a valid value even when that default is null.
         internal static readonly NativeLeaseInitializer<T> Instance = static writer => writer.Fill(default!);
+    }
+
+    // A pool's rent may use a thread cache when its element type holds no
+    // references. Only pool rents call this (the kernel is shared with arenas,
+    // which keep ThreadCacheEligible): the pool's element type is T, so the JIT
+    // folds the test into a constant where the field is a load and a branch,
+    // and removes the cached block for reference types.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool PoolCacheable<T>()
+    {
+        System.Diagnostics.Debug.Assert(ThreadCacheEligible == !RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+        return !RuntimeHelpers.IsReferenceOrContainsReferences<T>();
     }
 
     // A fill this small finishes inside the rent's busy window, so a revoking
@@ -935,7 +947,7 @@ internal sealed partial class NativeOwnerKernel
         out int epoch)
     {
         if (length > 0
-            && ThreadCacheEligible
+            && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
             && !NativeMemoryTestHooks.OperationHooksEnabled
             && FindOwnCache() is NativePoolThreadCache found
