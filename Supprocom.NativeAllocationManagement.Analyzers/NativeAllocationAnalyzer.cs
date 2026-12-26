@@ -424,6 +424,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         // Flow captures that hold the hidden copy of a "using (lease)" resource, so the Dispose in the lowered finally
         // reaches the lease the name still refers to.
         private readonly Dictionary<CaptureId, ISymbol> _usingCaptures = [];
+        private readonly HashSet<CaptureId> _conditionalTransferCaptures = [];
         private readonly Dictionary<CaptureId, IOperation> _flowCaptureOperations = [];
         private readonly List<FlowSnapshot> _exitSnapshots = [];
         private readonly HashSet<string> _reported = new(StringComparer.Ordinal);
@@ -821,6 +822,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             _context.CancellationToken.ThrowIfCancellationRequested();
             _finallyAnalysisCache.Clear();
             _usingCaptures.Clear();
+            _conditionalTransferCaptures.Clear();
             _flowCaptureOperations.Clear();
             BuildOwnershipRelevantBlocks(graph);
             BuildLocalLifetimeRegions(graph);
@@ -1489,11 +1491,17 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && property.Property.ContainingType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
                 && string.Equals(property.Property.Name, "HasValue", StringComparison.Ordinal))
             { operand = property.Instance; trueMeansAbsent = false; }
+            else if (condition is IInvocationOperation getter
+                && getter.TargetMethod.ContainingType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
+                && string.Equals(getter.TargetMethod.Name, "get_HasValue", StringComparison.Ordinal))
+            { operand = getter.Instance; trueMeansAbsent = false; }
             else return;
             if (operand is null) return;
-            ISymbol? symbol = GetSymbol(Unwrap(operand)) ?? GetSemanticSymbol(operand);
+            ISymbol? symbol = GetSymbol(Dereference(operand)) ?? GetSemanticSymbol(operand);
             if (symbol is not null && state.Aliases.TryGetValue(symbol, out ISymbol? aliased)) symbol = aliased;
-            if (symbol is null || GetSymbolType(symbol) is not INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T }
+            if (symbol is null
+                || !(GetSymbolType(symbol) is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T }
+                    || IsNativeBuilder(GetSymbolType(symbol)))
                 || !state.Transfers.TryGetValue(symbol, out TransferState? ownership)) return;
             bool conditionTrue = source.ConditionKind == ControlFlowConditionKind.WhenTrue
                 ? branch.IsConditionalSuccessor : !branch.IsConditionalSuccessor;
@@ -1934,6 +1942,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return true;
             }
 
+            if (pattern is IConstantPatternOperation constant
+                && Unwrap(constant.Value) is { } constantValue
+                && IsNullValue(constantValue))
+            {
+                present = !present;
+                return true;
+            }
+
             return pattern switch
             {
                 IRecursivePatternOperation recursive => recursive.PropertySubpatterns.IsEmpty
@@ -2261,13 +2277,34 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     }
 
                     if (handleNames.Contains(alias.Key) && !path.Handles.ContainsKey(alias.Key)
-                        && path.Handles.TryGetValue(alias.Value, out HandleState? handle)
-                        && handle.Returned && !handle.Ambiguous)
+                        && path.Handles.TryGetValue(alias.Value, out HandleState? handle))
                     {
-                        named ??= CloneSnapshot(path);
-                        HandleState copy = named.Handles[alias.Value].Clone(named.Handles[alias.Value].Owner);
-                        copy.Symbol = alias.Key;
-                        named.Handles[alias.Key] = copy;
+                        if (handle.Returned && !handle.Ambiguous)
+                        {
+                            named ??= CloneSnapshot(path);
+                            HandleState copy = named.Handles[alias.Value].Clone(named.Handles[alias.Value].Owner);
+                            copy.Symbol = alias.Key;
+                            named.Handles[alias.Key] = copy;
+                        }
+                        else if (!handle.Ambiguous
+                            && paths.Any(other => other.Handles.ContainsKey(alias.Key)
+                                && (!other.Aliases.TryGetValue(alias.Key, out ISymbol? otherTarget)
+                                    || !SymbolEqualityComparer.Default.Equals(otherTarget, alias.Value)))
+                            && paths.All(other => ReferenceEquals(other, path)
+                                || (other.Aliases.TryGetValue(alias.Key, out ISymbol? sameTarget)
+                                    && SymbolEqualityComparer.Default.Equals(sameTarget, alias.Value))
+                                || (other.Handles.ContainsKey(alias.Key)
+                                    && (!other.Handles.TryGetValue(alias.Value, out HandleState? refilled)
+                                        || refilled.Returned && !refilled.Ambiguous))))
+                        {
+                            // A refill on another branch left alias.Key holding this handle while alias.Value moved on and ended.
+                            named ??= CloneSnapshot(path);
+                            HandleState moved = named.Handles[alias.Value].Clone(named.Handles[alias.Value].Owner);
+                            moved.Symbol = alias.Key;
+                            named.Handles.Remove(alias.Value);
+                            named.Handles[alias.Key] = moved;
+                            named.Aliases.Remove(alias.Key);
+                        }
                     }
                 }
 
@@ -2818,10 +2855,18 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             // Tree mode; the control-flow graph lowers the statement, see VisitFlowCapture.
             IOperation? resource = operation.Resources is IVariableDeclarationGroupOperation ? null : Unwrap(operation.Resources);
             HandleState? existing = IsHandleType(resource?.Type) ? GetHandle(resource) : null;
+            TransferState? existingTransfer = IsNativeTransfer(resource?.Type) ? GetTransfer(resource)
+                : IsNativeBuilder(resource?.Type) ? GetBuilder(resource)
+                : null;
             base.VisitUsing(operation);
             if (existing?.Symbol is not null)
             {
                 existing.Returned = true;
+            }
+
+            if (existingTransfer is not null)
+            {
+                MarkTransferIdentity(existingTransfer.OwnershipIdentity, TransferStatus.Disposed);
             }
         }
 
@@ -2831,11 +2876,31 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             if (value is not null)
             {
                 _flowCaptureOperations[operation.Id] = value;
-                // The lowered "using (lease)" keeps a hidden copy that the lowered finally disposes.
-                if (value.Syntax.Parent is UsingStatementSyntax statement && statement.Expression == value.Syntax
-                    && IsHandleType(value.Type) && GetHandle(value) is { Symbol: { } resource })
+                // The lowered "using (value)" keeps a hidden copy that the lowered finally disposes.
+                if (value.Syntax.Parent is UsingStatementSyntax statement && statement.Expression == value.Syntax)
                 {
-                    _usingCaptures[operation.Id] = resource;
+                    ISymbol? resource = IsHandleType(value.Type) ? GetHandle(value)?.Symbol
+                        : IsNativeTransfer(value.Type) ? GetTransfer(value)?.Symbol
+                        : IsNativeBuilder(value.Type) ? GetBuilder(value)?.Symbol
+                        : null;
+                    if (resource is not null)
+                    {
+                        _usingCaptures[operation.Id] = resource;
+                    }
+                }
+                else if (IsNativeTransfer(value.Type)
+                    && TryFindConditionalOrCoalesceTransferTarget(value, out bool _) is { Symbol: { } conditionalTarget })
+                {
+                    _conditionalTransferCaptures.Add(operation.Id);
+                    if (IsNullValue(value))
+                    {
+                        _transfers[conditionalTarget] = TransferState.Create(
+                            conditionalTarget,
+                            value.Syntax,
+                            TransferStatus.Unowned,
+                            mustEnd: false,
+                            isUsing: false);
+                    }
                 }
             }
 
@@ -2996,7 +3061,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 holder = visible.FirstOrDefault(name => IsNamedAfter(name, operation.Syntax, model)) ?? visible[0];
                 if (_transfers.TryGetValue(variable, out TransferState? transfer)
-                    && transfer.Kind == OwnershipKind.Transfer)
+                    && transfer.Kind is OwnershipKind.Transfer or OwnershipKind.Builder)
                 {
                     _transfers.Remove(variable);
                     transfer.Symbol = holder;
@@ -3063,7 +3128,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 RegisterTransferFactory(operation);
             }
             else if (!transferWasPreprocessed
-                && IsNativeTransfer(operation.TargetMethod.ContainingType))
+                && (IsNativeTransfer(operation.TargetMethod.ContainingType)
+                    || operation.IsImplicit
+                        && string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal)
+                        && IsNativeTransfer(Unwrap(operation.Instance)?.Type)))
             {
                 ProcessTransferInvocation(operation);
             }
@@ -3074,8 +3142,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     operation,
                     operation.TargetMethod.Name);
             }
-            else if (IsNativeBuilder(
-                operation.TargetMethod.ContainingType))
+            else if (IsNativeBuilder(operation.TargetMethod.ContainingType)
+                || operation.IsImplicit
+                    && string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal)
+                    && IsNativeBuilder(Unwrap(operation.Instance)?.Type))
             {
                 ProcessBuilderInvocation(operation);
             }
@@ -4988,6 +5058,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             if (NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.LayoutOwner))
                 ProcessTransferInvocation(operation);
             Target target = FindTarget(operation);
+            bool fromCoalesce = false;
+            if (target.Symbol is null)
+            {
+                target = TryFindConditionalOrCoalesceTransferTarget(operation, out fromCoalesce);
+            }
+
             if (target.Symbol is not ILocalSymbol)
             {
                 Report(
@@ -4997,12 +5073,91 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            if (fromCoalesce
+                && _transfers.TryGetValue(target.Symbol, out TransferState? prior)
+                && prior.RefutedByPresence)
+            {
+                return;
+            }
+
             RegisterTransferDestination(
                 target,
                 operation.Syntax,
                 mustEnd: true,
                 isUsing: IsUsingSyntax(operation.Syntax, target.Symbol));
         }
+
+        private Target TryFindConditionalOrCoalesceTransferTarget(IOperation operation, out bool fromCoalesce)
+        {
+            fromCoalesce = false;
+            SyntaxNode current = operation.Syntax;
+            bool inConditionalOrCoalesce = false;
+            while (current.Parent is not null)
+            {
+                if (current.Parent is ParenthesizedExpressionSyntax)
+                {
+                    current = current.Parent;
+                    continue;
+                }
+
+                if (current.Parent is ConditionalExpressionSyntax conditional
+                    && (conditional.WhenTrue == current || conditional.WhenFalse == current))
+                {
+                    ExpressionSyntax other = conditional.WhenTrue == current ? conditional.WhenFalse : conditional.WhenTrue;
+                    if (!IsNullOrDefaultSyntax(other) && other is not InvocationExpressionSyntax)
+                    {
+                        return new Target(null, operation.Syntax);
+                    }
+
+                    inConditionalOrCoalesce = true;
+                    current = conditional;
+                    continue;
+                }
+
+                if (current.Parent is BinaryExpressionSyntax binary
+                    && binary.IsKind(SyntaxKind.CoalesceExpression)
+                    && binary.Right == current)
+                {
+                    inConditionalOrCoalesce = true;
+                    current = binary;
+                    continue;
+                }
+
+                break;
+            }
+
+            SemanticModel model = _context.Compilation.GetSemanticModel(current.SyntaxTree);
+            if (inConditionalOrCoalesce
+                && current.Parent is EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
+                && model.GetDeclaredSymbol(declarator, _context.CancellationToken) is ILocalSymbol declared
+                && IsNativeTransfer(declared.Type))
+            {
+                return new Target(declared, declarator);
+            }
+
+            if (current.Parent is AssignmentExpressionSyntax assignment
+                && assignment.Right == current
+                && (inConditionalOrCoalesce && assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)
+                    || assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression))
+                && model.GetSymbolInfo(assignment.Left, _context.CancellationToken).Symbol is ILocalSymbol assigned
+                && IsNativeTransfer(assigned.Type))
+            {
+                fromCoalesce = assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression);
+                return new Target(assigned, assignment.Left);
+            }
+
+            return new Target(null, operation.Syntax);
+        }
+
+        private static bool IsNullOrDefaultSyntax(ExpressionSyntax expression) => expression switch
+        {
+            LiteralExpressionSyntax literal => literal.IsKind(SyntaxKind.NullLiteralExpression)
+                || literal.IsKind(SyntaxKind.DefaultLiteralExpression),
+            DefaultExpressionSyntax => true,
+            ParenthesizedExpressionSyntax parenthesized => IsNullOrDefaultSyntax(parenthesized.Expression),
+            CastExpressionSyntax cast => IsNullOrDefaultSyntax(cast.Expression),
+            _ => false
+        };
 
         private void ProcessTransferAssignment(
             Target target,
@@ -5042,7 +5197,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             if (IsTransferMoveInvocation(value)
-                || IsTransferFactoryInvocation(value))
+                || IsTransferFactoryInvocation(value)
+                || (value is IFlowCaptureReferenceOperation capture && _conditionalTransferCaptures.Contains(capture.Id)))
             {
                 return;
             }
@@ -5134,6 +5290,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             ISymbol? symbol = ResolveAlias(GetSymbol(operation));
+            if (symbol is null && operation is IFlowCaptureReferenceOperation capture)
+            {
+                _usingCaptures.TryGetValue(capture.Id, out symbol);
+            }
+
             if (symbol is null)
             {
                 return null;
@@ -5163,6 +5324,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             ISymbol? symbol = ResolveAlias(GetSymbol(operation));
+            if (symbol is null && operation is IFlowCaptureReferenceOperation capture)
+            {
+                _usingCaptures.TryGetValue(capture.Id, out symbol);
+            }
+
             if (symbol is null)
             {
                 return null;
