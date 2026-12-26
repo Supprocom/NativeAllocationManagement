@@ -32,7 +32,6 @@ internal sealed class NativePoolThreadCache
     internal int Busy;
     internal int Revoked = 1;
     internal readonly long KernelId;
-    internal readonly WeakReference<NativeOwnerKernel> Kernel;
     internal readonly WeakReference<Thread> OwnerThread;
     // The pool's slot in each thread's table; see NativePoolThreadCaches.
     internal readonly int Slot;
@@ -119,7 +118,6 @@ internal sealed class NativePoolThreadCache
     {
         KernelId = kernel.Id;
         Slot = kernel.CacheSlot;
-        Kernel = new WeakReference<NativeOwnerKernel>(kernel);
         OwnerThread = new WeakReference<Thread>(owner);
         OwnerThreadSerial = NativeThreadState.Current.Serial;
     }
