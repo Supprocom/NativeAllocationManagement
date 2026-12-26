@@ -809,7 +809,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     incoming = MergeSnapshotsForResult(predecessorStates);
                 }
 
+                // A loop head keeps what it has already held, so its state only moves one way and the rounds end.
                 if (entryStates.TryGetValue(block, out FlowSnapshot? oldEntry)
+                    && GraphPredecessors(graph, block).Any(branch => branch.Source?.Ordinal >= block.Ordinal))
+                {
+                    incoming = MergeSnapshotsForResult(oldEntry, incoming);
+                }
+
+                if (entryStates.TryGetValue(block, out oldEntry)
                     && SnapshotEquivalent(oldEntry, incoming))
                 {
                     continue;
@@ -1174,6 +1181,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             RefineNullableOwnership(branch, result);
             RefinePreparedAcquisition(branch, result);
+            DropUnmatchedNames(branch, result);
             ControlFlowRegion[] finallyRegions = GetFinallyRegionsForBranch(graph, branch);
             foreach (var itemAt40386 in finallyRegions)
             {
@@ -1264,7 +1272,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             bool absent = (conditionTrue != negated) == trueMeansAbsent;
             if (absent)
             {
+                // The value was certainly there, so this edge says nothing where paths meet again.
+                ownership.RefutedByPresence |= ownership.Status == TransferStatus.Active
+                    && !ownership.ConditionalPending && !ownership.MayBePresentWithoutAuthority;
                 ownership.Status = TransferStatus.Unowned;
+                ownership.DisposedOnSomePath = false;
                 ownership.MustEnd = false;
                 ownership.ConditionalPending = false;
                 ownership.MayBePresentWithoutAuthority = false;
@@ -1275,6 +1287,38 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 // An active-or-absent binding gains no new owner here. Presence
                 // only selects its already-owning branch, not a disposed/default value.
                 ownership.Status = TransferStatus.Active;
+            }
+        }
+
+        private static void DropUnmatchedNames(ControlFlowBranch branch, FlowSnapshot state)
+        {
+            if (branch.Source is not BasicBlock source || source.ConditionKind == ControlFlowConditionKind.None) return;
+            IOperation? condition = Unwrap(source.BranchValue);
+            bool negated = false;
+            while (condition is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } unary)
+            {
+                negated = !negated;
+                condition = Unwrap(unary.Operand);
+            }
+            if (condition is not IIsPatternOperation match) return;
+            IPatternOperation pattern = match.Pattern;
+            while (pattern is INegatedPatternOperation inverse)
+            {
+                negated = !negated;
+                pattern = inverse.Pattern;
+            }
+            bool conditionTrue = source.ConditionKind == ControlFlowConditionKind.WhenTrue
+                ? branch.IsConditionalSuccessor : !branch.IsConditionalSuccessor;
+            if (conditionTrue != negated) return;
+            foreach (IOperation part in pattern.DescendantsAndSelf())
+            {
+                ISymbol? name = part switch
+                {
+                    IDeclarationPatternOperation declaration => declaration.DeclaredSymbol,
+                    IRecursivePatternOperation recursive => recursive.DeclaredSymbol,
+                    _ => null
+                };
+                if (name is not null) state.Aliases.Remove(name);
             }
         }
 
@@ -1940,6 +1984,72 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             RestoreSnapshot(MergeSnapshotsForResult(paths));
         }
 
+        private static bool IsEnded(TransferState transfer) =>
+            transfer.Status is TransferStatus.Unowned or TransferStatus.Disposed or TransferStatus.Moved;
+
+        // A name has its own entry on a path where its variable took a new value, and is only a second name on
+        // the others. There it gets a copy of the variable's entry, so a later use is judged on every path. The
+        // copy carries no duty to end the value. A live transfer is not copied if the name ended its own elsewhere,
+        // and a live handle never is: a handle entry always carries the duty.
+        private static FlowSnapshot[] EnterSecondNames(FlowSnapshot[] paths)
+        {
+            HashSet<ISymbol> transferNames = new(SymbolEqualityComparer.Default);
+            HashSet<ISymbol> handleNames = new(SymbolEqualityComparer.Default);
+            foreach (FlowSnapshot path in paths)
+            {
+                transferNames.UnionWith(path.Transfers.Keys.Where(IsPatternName));
+                handleNames.UnionWith(path.Handles.Keys.Where(IsPatternName));
+            }
+
+            // Also a second name that does not name the same variable on every path.
+            foreach (FlowSnapshot path in paths)
+            {
+                foreach (KeyValuePair<ISymbol, ISymbol> alias in path.Aliases)
+                {
+                    if (paths.Any(other => !other.Aliases.TryGetValue(alias.Key, out ISymbol? target)
+                        || !SymbolEqualityComparer.Default.Equals(target, alias.Value)))
+                    {
+                        transferNames.Add(alias.Key);
+                        handleNames.Add(alias.Key);
+                    }
+                }
+            }
+
+            return paths.Select(path =>
+            {
+                FlowSnapshot? named = null;
+                foreach (KeyValuePair<ISymbol, ISymbol> alias in path.Aliases)
+                {
+                    if (transferNames.Contains(alias.Key) && !path.Transfers.ContainsKey(alias.Key)
+                        && path.Transfers.TryGetValue(alias.Value, out TransferState? transfer)
+                        && (IsEnded(transfer) || !paths.Any(other => other.Transfers.TryGetValue(alias.Key, out TransferState? own)
+                            && IsEnded(own))))
+                    {
+                        named ??= CloneSnapshot(path);
+                        TransferState copy = transfer.Clone();
+                        copy.Symbol = alias.Key;
+                        copy.MustEnd = false;
+                        named.Transfers[alias.Key] = copy;
+                    }
+
+                    if (handleNames.Contains(alias.Key) && !path.Handles.ContainsKey(alias.Key)
+                        && path.Handles.TryGetValue(alias.Value, out HandleState? handle)
+                        && handle.Returned && !handle.Ambiguous)
+                    {
+                        named ??= CloneSnapshot(path);
+                        HandleState copy = named.Handles[alias.Value].Clone(named.Handles[alias.Value].Owner);
+                        copy.Symbol = alias.Key;
+                        named.Handles[alias.Key] = copy;
+                    }
+                }
+
+                return named ?? path;
+            }).ToArray();
+        }
+
+        private static bool IsPatternName(ISymbol symbol) => symbol is ILocalSymbol
+            && symbol.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is SingleVariableDesignationSyntax);
+
         private static FlowSnapshot MergeSnapshotsForResult(params FlowSnapshot[] paths)
         {
             if (paths.Length == 0)
@@ -1951,6 +2061,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     [],
                     []);
             }
+
+            paths = EnterSecondNames(paths);
 
             Dictionary<ISymbol, OwnerState> owners = new(SymbolEqualityComparer.Default);
             HashSet<ISymbol> ownerSymbols = new(SymbolEqualityComparer.Default);
@@ -2144,7 +2256,17 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     .Where(transfer => transfer is not null)
                     .Cast<TransferState>()
                     .ToArray();
-                if (present.Length != paths.Length
+                int joining = paths.Length;
+                TransferState[] live = present.Where(transfer => !transfer.RefutedByPresence).ToArray();
+                if (live.Length != 0 && live.Length != present.Length)
+                {
+                    joining -= present.Length - live.Length;
+                    present = live;
+                    first = live[0];
+                    merged = first.Clone();
+                }
+
+                if (present.Length != joining
                     || present.Any(transfer => transfer.Kind != first.Kind)
                     || present.Any(transfer => transfer.Status != first.Status)
                     || present.Any(transfer => !string.Equals(transfer.OwnershipIdentity, first.OwnershipIdentity, StringComparison.Ordinal)))
@@ -2155,8 +2277,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 merged.MustEnd = present.Any(transfer => transfer.MustEnd);
                 merged.ConditionalPending = present.Any(transfer => transfer.ConditionalPending);
                 merged.MayBePresentWithoutAuthority = present.Any(transfer => transfer.MayBePresentWithoutAuthority);
+                merged.DisposedOnSomePath = present.Any(transfer => transfer.DisposedOnSomePath);
                 merged.HasConstructedControl = present.Length == paths.Length && present.All(transfer => transfer.HasConstructedControl);
-                if (present.Length == paths.Length && present.All(transfer => transfer.Status is TransferStatus.Unowned or TransferStatus.Disposed or TransferStatus.Moved))
+                if ((present.Length == joining || IsPatternName(symbol))
+                    && present.All(transfer => transfer.Status is TransferStatus.Unowned or TransferStatus.Disposed or TransferStatus.Moved))
                 {
                     merged.Status = TransferStatus.Unowned;
                     merged.MustEnd = false;
@@ -2407,7 +2531,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     || pair.Value.IsUsing != other.IsUsing
                     || pair.Value.ConditionalPending != other.ConditionalPending
                     || pair.Value.MayBePresentWithoutAuthority != other.MayBePresentWithoutAuthority
-                    || pair.Value.HasConstructedControl != other.HasConstructedControl)
+                    || pair.Value.HasConstructedControl != other.HasConstructedControl
+                    || pair.Value.DisposedOnSomePath != other.DisposedOnSomePath
+                    || pair.Value.RefutedByPresence != other.RefutedByPresence)
                 {
                     return false;
                 }
@@ -2508,6 +2634,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             _patternAliases.Remove(local);
+            if (IsStoredResult(pattern))
+            {
+                return;
+            }
+
             IOperation? operand = Dereference(MatchedOperand(pattern));
             ISymbol? source = ResolveAlias(GetSymbol(operand));
             if (source is ILocalSymbol or IParameterSymbol or IFieldSymbol
@@ -2519,6 +2650,28 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 _transfers.Remove(local);
                 _patternAliases[local] = source;
             }
+        }
+
+        // "bool m = x is { } y;": the result is kept, not branched on, so y is not assigned afterwards.
+        private static bool IsStoredResult(IPatternOperation pattern)
+        {
+            if (pattern is IDeclarationPatternOperation { MatchesNull: true })
+            {
+                return false;
+            }
+
+            IOperation? node = pattern;
+            while (node is IPatternOperation)
+            {
+                node = node.Parent;
+            }
+
+            if (node is not IIsPatternOperation)
+            {
+                return false;
+            }
+
+            return node.Parent is ISimpleAssignmentOperation;
         }
 
         // The expression whose value a pattern binds: not a property of it, and an element only of a tuple literal.
@@ -2577,6 +2730,72 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 .ToArray())
             {
                 _patternAliases.Remove(name);
+            }
+        }
+
+        private ISymbol[] NamesOf(ISymbol variable) => _patternAliases
+            .Where(alias => SymbolEqualityComparer.Default.Equals(alias.Value, variable))
+            .Select(alias => alias.Key)
+            .OrderBy(name => name.Locations[0].SourceSpan.Start)
+            .ToArray();
+
+        private bool IsNamedAfter(ISymbol name, SyntaxNode assignment, SemanticModel model) =>
+            (_analysisRootOperation?.Syntax ?? assignment.SyntaxTree.GetRoot()).DescendantNodes().OfType<IdentifierNameSyntax>().Any(reference =>
+                reference.SpanStart > assignment.Span.End
+                && string.Equals(reference.Identifier.ValueText, name.Name, StringComparison.Ordinal)
+                && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(reference).Symbol, name));
+
+        private void HandOver(ISimpleAssignmentOperation operation)
+        {
+            if (GetSymbol(Dereference(operation.Target)) is not { } variable
+                || variable is not (ILocalSymbol or IParameterSymbol))
+            {
+                return;
+            }
+
+            ISymbol[] names = NamesOf(variable);
+            if (names.Length == 0)
+            {
+                return;
+            }
+
+            SemanticModel model = _context.Compilation.GetSemanticModel(operation.Syntax.SyntaxTree);
+            ISymbol[] visible = names.Where(name => model.LookupSymbols(operation.Syntax.SpanStart, name: name.Name)
+                .Contains(name, SymbolEqualityComparer.Default)).ToArray();
+            bool moved = false;
+            ISymbol? holder = null;
+            if (visible.Length != 0)
+            {
+                holder = visible.FirstOrDefault(name => IsNamedAfter(name, operation.Syntax, model)) ?? visible[0];
+                if (_transfers.TryGetValue(variable, out TransferState? transfer)
+                    && transfer.Kind == OwnershipKind.Transfer)
+                {
+                    _transfers.Remove(variable);
+                    transfer.Symbol = holder;
+                    _transfers[holder] = transfer;
+                    moved = true;
+                }
+
+                if (_handles.TryGetValue(variable, out HandleState? handle))
+                {
+                    _handles.Remove(variable);
+                    handle.Symbol = holder;
+                    _handles[holder] = handle;
+                    moved = true;
+                }
+            }
+
+            foreach (ISymbol name in names)
+            {
+                _patternAliases.Remove(name);
+            }
+
+            if (moved)
+            {
+                foreach (ISymbol name in visible.Where(name => !SymbolEqualityComparer.Default.Equals(name, holder)))
+                {
+                    _patternAliases[name] = holder!;
+                }
             }
         }
 
@@ -3068,7 +3287,27 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 CheckHandleUse(handle, operation.Syntax, operation.Property.Name);
             }
 
+            CheckConditionalRead(operation);
             base.VisitPropertyReference(operation);
+        }
+
+        // "x?.Member" reads through a capture of x. Only a value disposed on some path is reported: ?. allows absence.
+        private void CheckConditionalRead(IPropertyReferenceOperation operation)
+        {
+            IOperation? receiver = Unwrap(operation.Instance);
+            if (receiver is IInvocationOperation extraction && IsNullableValueExtraction(extraction))
+            {
+                receiver = Unwrap(extraction.Instance);
+            }
+
+            if (receiver is IFlowCaptureReferenceOperation
+                && ResolveAlias(GetSymbol(Dereference(receiver))) is { } symbol
+                && _transfers.TryGetValue(symbol, out TransferState? transfer)
+                && transfer.Kind == OwnershipKind.Transfer
+                && transfer.DisposedOnSomePath && transfer.Status != TransferStatus.Active)
+            {
+                CheckTransferActive(transfer, operation.Syntax, operation.Property.Name);
+            }
         }
 
         public override void VisitArrayElementReference(IArrayElementReferenceOperation operation)
@@ -3084,6 +3323,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         public override void VisitSimpleAssignment(ISimpleAssignmentOperation operation)
         {
+            HandOver(operation);
             IOperation? value = Unwrap(operation.Value);
             if (IsDefaultHandleValue(value))
             {
@@ -3193,6 +3433,20 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             AnalyzeArgument(operation);
             if (operation.Parameter?.RefKind is RefKind.Out or RefKind.Ref)
             {
+                if (operation.Parent is IInvocationOperation { TargetMethod.Name: "Move" }
+                    && GetSymbol(Dereference(operation.Value)) is { } source
+                    && _transfers.TryGetValue(source, out TransferState? gone) && gone.Kind == OwnershipKind.Transfer)
+                {
+                    foreach (ISymbol name in NamesOf(source))
+                    {
+                        TransferState copy = gone.Clone();
+                        copy.Symbol = name;
+                        copy.Status = TransferStatus.Moved;
+                        copy.MustEnd = false;
+                        _transfers[name] = copy;
+                    }
+                }
+
                 EndPatternAlias(operation.Value);
             }
         }
@@ -4609,7 +4863,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 || !_transfers.TryGetValue(
                     target.Symbol,
                     out TransferState? previous)
-                || previous.Status != TransferStatus.Active)
+                || previous.Status != TransferStatus.Active
+                    && !(previous.Kind == OwnershipKind.Transfer && previous.MustEnd
+                    && previous.Status == TransferStatus.Ambiguous))
             {
                 return;
             }
@@ -5072,7 +5328,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 if (string.Equals(transfer.OwnershipIdentity, ownershipIdentity, StringComparison.Ordinal))
                 {
                     transfer.Status = status;
-                    if (status == TransferStatus.Disposed) transfer.MayBePresentWithoutAuthority = true;
+                    if (status == TransferStatus.Disposed)
+                    {
+                        transfer.MayBePresentWithoutAuthority = true;
+                        transfer.DisposedOnSomePath = true;
+                    }
                 }
             }
         }
@@ -8812,7 +9072,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 Syntax = syntax;
             }
 
-            internal ISymbol? Symbol { get; }
+            internal ISymbol? Symbol { get; set; }
             internal OwnerState Owner { get; }
             internal int Generation { get; set; }
             internal bool IsUsing { get; set; }
@@ -8880,7 +9140,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 Syntax = syntax;
             }
 
-            internal ISymbol Symbol { get; }
+            internal ISymbol Symbol { get; set; }
+            internal bool DisposedOnSomePath { get; set; }
+            internal bool RefutedByPresence { get; set; }
             internal string OwnershipIdentity { get; }
             internal OwnershipKind Kind { get; }
             internal TransferStatus Status { get; set; }
@@ -9006,7 +9268,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     MustEnd,
                     IsUsing,
                     Syntax)
-                { ConditionalPending = ConditionalPending, MayBePresentWithoutAuthority = MayBePresentWithoutAuthority, HasConstructedControl = HasConstructedControl };
+                { ConditionalPending = ConditionalPending, MayBePresentWithoutAuthority = MayBePresentWithoutAuthority, HasConstructedControl = HasConstructedControl, DisposedOnSomePath = DisposedOnSomePath, RefutedByPresence = RefutedByPresence };
 
             internal TransferState CloneFor(
                 ISymbol symbol,
