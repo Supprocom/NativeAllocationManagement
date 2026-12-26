@@ -6132,7 +6132,10 @@ internal sealed partial class NativeOwnerKernel
     {
         _ = batch.ExitOperation(slotIndex);
         NativeGeneration generation = batch.Generation;
-        if (!generation.MemoryDetached)
+        if (!generation.MemoryDetached
+            && ReferenceEquals(
+                Volatile.Read(ref _current),
+                generation))
         {
             return;
         }
