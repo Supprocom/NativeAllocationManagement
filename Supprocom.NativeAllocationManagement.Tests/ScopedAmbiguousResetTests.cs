@@ -7,7 +7,7 @@ public sealed class ScopedAmbiguousResetTests
 {
     [Theory]
     [InlineData("arena.Reset(); arena.RecycleScoped(); arena.Dispose();")]
-    [InlineData("arena.Reset(); scoped ArenaLease<int> next = arena.ScratchScoped<int>(2, static writer => writer.Fill(2)); _ = next.Length; arena.RecycleScoped(); arena.Dispose();")]
+    [InlineData("arena.Reset(); { scoped ArenaLease<int> next = arena.ScratchScoped<int>(2, static writer => writer.Fill(2)); _ = next.Length; } arena.RecycleScoped(); arena.Dispose();")]
     public async Task ResetClearsScopedPendingAmbiguousFromEarlierBranch(string tail)
     {
         string source = $$"""

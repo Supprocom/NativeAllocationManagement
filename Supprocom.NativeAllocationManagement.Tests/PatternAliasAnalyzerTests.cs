@@ -44,8 +44,8 @@ public sealed class PatternAliasAnalyzerTests
     }
 
     [Theory]
-    [InlineData("sealed class Owner : IDisposable\n{\nprivate readonly NativeWorkspace<int> _work = new(4);\npublic long Read() => _work is { } x ? x.Id : 0;\npublic void Dispose() => _work.Dispose();\n}")]
-    [InlineData("static class Owner\n{\nstatic void Run()\n{\nusing NativeConcurrentPool<int> pool = new();\nNativeTransfer<int>? maybe = pool.RentTransferable(1, static writer => writer.Fill(1));\nif (maybe is { } t)\n{\nt.Dispose();\n}\n}\n}")]
+    [InlineData("sealed class Owner : IDisposable\n{\nprivate readonly NativeWorkspace<int> _work = new(4);\npublic long Read() => _work is { } x ? x.Length : 0;\npublic void Dispose() => _work.Dispose();\n}")]
+    [InlineData("static class Owner\n{\nstatic void Run()\n{\nusing NativeConcurrentPool<int> pool = new();\nNativeTransfer<int>? maybe = pool.RentTransferable(1, static writer => writer.Fill(1));\nif (maybe is { } t)\n{\nt.Dispose();\n}\nelse\n{\nmaybe?.Dispose();\n}\n}\n}")]
     public async Task ReadingOrEndingAFieldOrNullableThroughItsPatternStaysSilent(string type)
     {
         string source = "using System;\nusing Supprocom.NativeAllocationManagement;\n" + type + "\n";
