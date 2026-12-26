@@ -52,12 +52,18 @@ internal sealed class Place : IEquatable<Place>
 // One call: a method, constructor, accessor or the Dispose of a `using` resource.
 internal sealed class Call
 {
-    internal Call(IMethodSymbol method, IOperation? instance, ImmutableArray<IArgumentOperation> arguments, ILocalSymbol? resource = null)
+    internal Call(
+        IMethodSymbol method,
+        IOperation? instance,
+        ImmutableArray<IArgumentOperation> arguments,
+        ILocalSymbol? resource = null,
+        ImmutableArray<IOperation> operands = default)
     {
         Method = method;
         Instance = instance;
         Arguments = arguments;
         Resource = resource;
+        Operands = operands.IsDefault ? [] : operands;
     }
 
     internal IMethodSymbol Method { get; }
@@ -66,10 +72,22 @@ internal sealed class Call
 
     internal ImmutableArray<IArgumentOperation> Arguments { get; }
 
+    internal ImmutableArray<IOperation> Operands { get; }
+
     // The local a `using` declares: the receiver of its Dispose.
     internal ILocalSymbol? Resource { get; }
 
     internal ITypeSymbol? ReceiverType => Resource?.Type ?? (Instance is null ? null : PlaceResolver.Unwrap(Instance).Type);
+
+    internal IOperation? ArgumentOf(IParameterSymbol parameter)
+    {
+        if (!Arguments.IsEmpty)
+        {
+            return Arguments.FirstOrDefault(candidate => candidate.Parameter?.Ordinal == parameter.Ordinal)?.Value;
+        }
+
+        return parameter.Ordinal >= 0 && parameter.Ordinal < Operands.Length ? Operands[parameter.Ordinal] : null;
+    }
 
     internal static Call? Of(IOperation operation)
     {
@@ -83,10 +101,62 @@ internal sealed class Call
                 return accessor is null ? null : new Call(accessor, property.Instance, property.Arguments);
             case IObjectCreationOperation { Constructor: { } constructor } creation:
                 return new Call(constructor, null, creation.Arguments);
+            case IBinaryOperation { OperatorMethod: { } binary } binaryOperation:
+                return new Call(binary, null, [], operands: [binaryOperation.LeftOperand, binaryOperation.RightOperand]);
+            case IUnaryOperation { OperatorMethod: { } unary } unaryOperation:
+                return new Call(unary, null, [], operands: [unaryOperation.Operand]);
+            case IConversionOperation { OperatorMethod: { } conversion } conversionOperation:
+                return new Call(conversion, null, [], operands: [conversionOperation.Operand]);
+            case ICompoundAssignmentOperation { OperatorMethod: { } compound } compoundOperation:
+                return compound.IsStatic
+                    ? new Call(compound, null, [], operands: [compoundOperation.Target, compoundOperation.Value])
+                    : new Call(compound, compoundOperation.Target, [], operands: [compoundOperation.Value]);
+            case IIncrementOrDecrementOperation { OperatorMethod: { } step } stepOperation:
+                return step.IsStatic
+                    ? new Call(step, null, [], operands: [stepOperation.Target])
+                    : new Call(step, stepOperation.Target, []);
+            case IDeconstructionAssignmentOperation deconstruction:
+                return DeconstructOf(deconstruction);
             default:
                 return null;
         }
     }
+
+    private static Call? DeconstructOf(IDeconstructionAssignmentOperation deconstruction)
+    {
+        if (deconstruction.Target is not ITupleOperation tuple)
+        {
+            return null;
+        }
+
+        IOperation value = PlaceResolver.Unwrap(deconstruction.Value);
+        int arity = tuple.Elements.Length;
+        IMethodSymbol? method = value.Type?.GetMembers("Deconstruct").OfType<IMethodSymbol>()
+            .FirstOrDefault(candidate =>
+                !candidate.IsStatic
+                && candidate.Parameters.Length == arity
+                && candidate.Parameters.All(parameter => parameter.RefKind == RefKind.Out));
+        return method is null ? null : new Call(method, deconstruction.Value, []);
+    }
+}
+
+internal readonly struct DelegateFieldTarget
+{
+    internal DelegateFieldTarget(
+        IMethodSymbol? method,
+        ImmutableArray<Place> receiver,
+        ImmutableArray<(Place Place, bool ScopedOnly)> directEnds)
+    {
+        Method = method;
+        Receiver = receiver;
+        DirectEnds = directEnds;
+    }
+
+    internal IMethodSymbol? Method { get; }
+
+    internal ImmutableArray<Place> Receiver { get; }
+
+    internal ImmutableArray<(Place Place, bool ScopedOnly)> DirectEnds { get; }
 }
 
 internal sealed class MethodSummary
@@ -196,6 +266,12 @@ internal sealed class PlaceResolver
     internal ImmutableArray<(Place Place, bool ScopedOnly)> EndsOf(Call call)
     {
         ImmutableArray<(Place Place, bool ScopedOnly)>.Builder ends = ImmutableArray.CreateBuilder<(Place Place, bool ScopedOnly)>();
+        if (call.Method.MethodKind == MethodKind.DelegateInvoke && call.Instance is not null)
+        {
+            AddDelegateEnds(call.Instance, ends, []);
+            return ends.ToImmutable();
+        }
+
         foreach (IMethodSymbol target in _owners.Targets(call, _cancellation))
         {
             foreach ((Place place, bool scopedOnly) in _summary(target).Ends)
@@ -210,6 +286,208 @@ internal sealed class PlaceResolver
         return ends.ToImmutable();
     }
 
+    internal IEnumerable<IMethodSymbol> DelegateMethodsOf(IOperation delegateExpression, HashSet<object> seen)
+    {
+        switch (Unwrap(delegateExpression))
+        {
+            case IDelegateCreationOperation { Target: IAnonymousFunctionOperation lambda }:
+                yield return OwnerSummaries.Normal(lambda.Symbol);
+                break;
+            case IDelegateCreationOperation { Target: IMethodReferenceOperation methodRef }:
+                if (_owners.IsSource(methodRef.Method))
+                {
+                    yield return OwnerSummaries.Normal(methodRef.Method);
+                }
+
+                break;
+            case ILocalReferenceOperation local when seen.Add(local.Local):
+                if (_assigned.TryGetValue(local.Local, out List<IOperation?>? values))
+                {
+                    for (int i = 0; i < values.Count; i++)
+                    {
+                        if (values[i] is not { } assigned)
+                        {
+                            continue;
+                        }
+
+                        foreach (IMethodSymbol target in DelegateMethodsOf(assigned, seen))
+                        {
+                            yield return target;
+                        }
+                    }
+                }
+
+                seen.Remove(local.Local);
+                break;
+            case IFieldReferenceOperation { Field: { IsReadOnly: true, DeclaredAccessibility: Accessibility.Private } field }
+                when _owners.IsSource(field) && seen.Add(field.OriginalDefinition):
+                foreach (DelegateFieldTarget target in _owners.DelegateFieldTargets(field, _cancellation))
+                {
+                    if (target.Method is { } method && _owners.IsSource(method))
+                    {
+                        yield return method;
+                    }
+                }
+
+                seen.Remove(field.OriginalDefinition);
+                break;
+            case IFlowCaptureReferenceOperation capture when seen.Add(capture.Id):
+                foreach (IOperation captured in _captured(capture.Id))
+                {
+                    foreach (IMethodSymbol target in DelegateMethodsOf(captured, seen))
+                    {
+                        yield return target;
+                    }
+                }
+
+                seen.Remove(capture.Id);
+                break;
+            case IConditionalOperation conditional:
+                foreach (IMethodSymbol target in DelegateMethodsOf(conditional.WhenTrue, seen))
+                {
+                    yield return target;
+                }
+
+                if (conditional.WhenFalse is not null)
+                {
+                    foreach (IMethodSymbol target in DelegateMethodsOf(conditional.WhenFalse, seen))
+                    {
+                        yield return target;
+                    }
+                }
+
+                break;
+            case ICoalesceOperation coalesce:
+                foreach (IMethodSymbol target in DelegateMethodsOf(coalesce.Value, seen).Concat(DelegateMethodsOf(coalesce.WhenNull, seen)))
+                {
+                    yield return target;
+                }
+
+                break;
+        }
+    }
+
+    private void AddDelegateEnds(
+        IOperation delegateExpression,
+        ImmutableArray<(Place Place, bool ScopedOnly)>.Builder ends,
+        HashSet<object> seen)
+    {
+        switch (Unwrap(delegateExpression))
+        {
+            case IDelegateCreationOperation { Target: IAnonymousFunctionOperation lambda }:
+                IMethodSymbol anonymous = OwnerSummaries.Normal(lambda.Symbol);
+                Call anonymousCall = new(anonymous, null, []);
+                foreach ((Place place, bool scopedOnly) in _summary(anonymous).Ends)
+                {
+                    foreach (Place translated in Translate(place, anonymous, anonymousCall, seen))
+                    {
+                        ends.Add((translated, scopedOnly));
+                    }
+                }
+
+                break;
+            case IDelegateCreationOperation { Target: IMethodReferenceOperation methodRef }:
+                if (methodRef.Instance is { } receiver
+                    && _owners.IsBumpOwner(Unwrap(receiver).Type)
+                    && methodRef.Method.Name is "Reset" or "Dispose" or "RecycleScoped")
+                {
+                    bool scopedOnly = string.Equals(methodRef.Method.Name, "RecycleScoped", StringComparison.Ordinal);
+                    foreach (Place place in Of(receiver, seen))
+                    {
+                        ends.Add((place, scopedOnly));
+                    }
+                }
+                else
+                {
+                    IMethodSymbol method = OwnerSummaries.Normal(methodRef.Method);
+                    Call methodCall = new(method, methodRef.Instance, []);
+                    foreach ((Place place, bool scopedOnly) in _summary(method).Ends)
+                    {
+                        foreach (Place translated in Translate(place, method, methodCall, seen))
+                        {
+                            ends.Add((translated, scopedOnly));
+                        }
+                    }
+                }
+
+                break;
+            case ILocalReferenceOperation local when seen.Add(local.Local):
+                if (_assigned.TryGetValue(local.Local, out List<IOperation?>? values))
+                {
+                    for (int i = 0; i < values.Count; i++)
+                    {
+                        if (values[i] is { } assigned)
+                        {
+                            AddDelegateEnds(assigned, ends, seen);
+                        }
+                    }
+                }
+
+                seen.Remove(local.Local);
+                break;
+            case IFieldReferenceOperation { Field: { IsReadOnly: true, DeclaredAccessibility: Accessibility.Private } field } fieldRef
+                when _owners.IsSource(field) && seen.Add(field.OriginalDefinition):
+                ImmutableArray<Place> ownerPlaces = field.IsStatic ? [] : Of(fieldRef.Instance, seen);
+                foreach (DelegateFieldTarget target in _owners.DelegateFieldTargets(field, _cancellation))
+                {
+                    foreach ((Place direct, bool scopedOnly) in target.DirectEnds)
+                    {
+                        foreach (Place translated in TranslateOwner(direct, ownerPlaces))
+                        {
+                            ends.Add((translated, scopedOnly));
+                        }
+                    }
+
+                    if (target.Method is { } method)
+                    {
+                        foreach ((Place place, bool scopedOnly) in _summary(method).Ends)
+                        {
+                            ImmutableArray<Place> relative = ReferenceEquals(place.Root, Place.This)
+                                ? target.Receiver.IsEmpty
+                                    ? [place]
+                                    : Below(target.Receiver, place.Path)
+                                : place.Root is IParameterSymbol or ILocalSymbol
+                                    ? []
+                                    : [place];
+                            foreach (Place resolved in relative)
+                            {
+                                foreach (Place translated in TranslateOwner(resolved, ownerPlaces))
+                                {
+                                    ends.Add((translated, scopedOnly));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                seen.Remove(field.OriginalDefinition);
+                break;
+            case IFlowCaptureReferenceOperation capture when seen.Add(capture.Id):
+                foreach (IOperation captured in _captured(capture.Id))
+                {
+                    AddDelegateEnds(captured, ends, seen);
+                }
+
+                seen.Remove(capture.Id);
+                break;
+            case IConditionalOperation conditional:
+                AddDelegateEnds(conditional.WhenTrue, ends, seen);
+                if (conditional.WhenFalse is not null)
+                {
+                    AddDelegateEnds(conditional.WhenFalse, ends, seen);
+                }
+
+                break;
+            case ICoalesceOperation coalesce:
+                AddDelegateEnds(coalesce.Value, ends, seen);
+                AddDelegateEnds(coalesce.WhenNull, ends, seen);
+                break;
+        }
+    }
+
+    private static ImmutableArray<Place> TranslateOwner(Place place, ImmutableArray<Place> ownerPlaces) =>
+        ReferenceEquals(place.Root, Place.This) ? Below(ownerPlaces, place.Path) : [place];
+
     private ImmutableArray<Place> ReturnedOf(Call call, HashSet<object> seen) =>
         [.. _owners.Targets(call, _cancellation).SelectMany(target => _summary(target).Returned.SelectMany(place => Translate(place, target, call, seen))).Distinct()];
 
@@ -218,8 +496,8 @@ internal sealed class PlaceResolver
     {
         if (ReferenceEquals(place.Root, Place.This))
         {
-            // A local function's `this` is the caller's; a constructed object is a new one, which has no name here.
-            if (target.MethodKind == MethodKind.LocalFunction)
+            // A local function's or local lambda's `this` is the caller's; a constructed object is a new one, which has no name here.
+            if (target.MethodKind is MethodKind.LocalFunction or MethodKind.AnonymousFunction)
             {
                 return [place];
             }
@@ -229,8 +507,8 @@ internal sealed class PlaceResolver
 
         if (place.Root is IParameterSymbol parameter && Owns(target, parameter.ContainingSymbol))
         {
-            IArgumentOperation? argument = call.Arguments.FirstOrDefault(candidate => candidate.Parameter?.Ordinal == parameter.Ordinal);
-            return argument is null ? [] : Below(Of(argument.Value, seen), place.Path);
+            IOperation? argument = call.ArgumentOf(parameter);
+            return argument is null ? [] : Below(Of(argument, seen), place.Path);
         }
 
         return place.Root is ILocalSymbol local && Owns(target, local.ContainingSymbol) ? [] : [place];
@@ -346,6 +624,7 @@ internal sealed class OwnerSummaries
     private readonly Func<ITypeSymbol?, bool> _isBumpOwner;
     private readonly ConcurrentDictionary<IMethodSymbol, MethodSummary> _finished = new(SymbolEqualityComparer.Default);
     private readonly ConcurrentDictionary<IMethodSymbol, Body> _bodies = new(SymbolEqualityComparer.Default);
+    private readonly ConcurrentDictionary<IFieldSymbol, ImmutableArray<DelegateFieldTarget>> _delegateFields = new(SymbolEqualityComparer.Default);
     // Not a Lazy: that would keep a cancellation as the result.
     private Dictionary<IMethodSymbol, HashSet<IMethodSymbol>>? _implementations;
 
@@ -353,6 +632,138 @@ internal sealed class OwnerSummaries
     {
         _compilation = compilation;
         _isBumpOwner = isBumpOwner;
+    }
+
+    internal bool IsBumpOwner(ITypeSymbol? type) => _isBumpOwner(type);
+
+    internal Call? CallOf(IOperation operation)
+    {
+        if (Call.Of(operation) is { } direct)
+        {
+            return direct;
+        }
+
+        if (operation is IDeconstructionAssignmentOperation { Target: ITupleOperation tuple } deconstruction
+            && PlaceResolver.Unwrap(deconstruction.Value).Type is { } receiverType)
+        {
+            int arity = tuple.Elements.Length;
+            SemanticModel model = _compilation.GetSemanticModel(deconstruction.Syntax.SyntaxTree);
+            foreach (ISymbol symbol in model.LookupSymbols(deconstruction.Syntax.SpanStart, container: null, name: "Deconstruct", includeReducedExtensionMethods: false))
+            {
+                if (symbol is IMethodSymbol { IsExtensionMethod: true } extension
+                    && extension.Parameters.Length == arity + 1
+                    && extension.Parameters.Skip(1).All(static parameter => parameter.RefKind == RefKind.Out)
+                    && extension.ReduceExtensionMethod(receiverType) is not null)
+                {
+                    return new Call(Normal(extension), null, [], operands: [deconstruction.Value]);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    internal ImmutableArray<DelegateFieldTarget> DelegateFieldTargets(IFieldSymbol field, CancellationToken cancellation)
+    {
+        IFieldSymbol definition = field.OriginalDefinition;
+        if (_delegateFields.TryGetValue(definition, out ImmutableArray<DelegateFieldTarget> cached))
+        {
+            return cached;
+        }
+
+        if (!definition.IsReadOnly || definition.DeclaredAccessibility != Accessibility.Private || !IsSource(definition))
+        {
+            return [];
+        }
+
+        List<DelegateFieldTarget> targets = [];
+        foreach (SyntaxReference reference in definition.DeclaringSyntaxReferences)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            SyntaxNode syntax = reference.GetSyntax(cancellation);
+            SemanticModel model = _compilation.GetSemanticModel(syntax.SyntaxTree);
+            if (model.GetOperation(syntax, cancellation) is IVariableDeclaratorOperation declarator
+                && declarator.GetVariableInitializer() is { } initializer)
+            {
+                PlaceResolver resolver = new(this, [], _ => [], _ => MethodSummary.Empty, cancellation);
+                CollectFieldDelegateTargets(initializer.Value, resolver, targets, []);
+            }
+        }
+
+        ImmutableArray<IMethodSymbol> constructors = definition.IsStatic
+            ? definition.ContainingType.StaticConstructors
+            : definition.ContainingType.InstanceConstructors;
+        foreach (IMethodSymbol constructor in constructors)
+        {
+            if (BodyOf(constructor, cancellation) is not { } body)
+            {
+                continue;
+            }
+
+            PlaceResolver resolver = new(this, body.Assigned, _ => [], _ => MethodSummary.Empty, cancellation);
+            foreach (IOperation operation in Own(body.Operation))
+            {
+                if (operation is ISimpleAssignmentOperation { Target: IFieldReferenceOperation assigned } assignment
+                    && SymbolEqualityComparer.Default.Equals(assigned.Field.OriginalDefinition, definition)
+                    && (assigned.Instance is null || PlaceResolver.Unwrap(assigned.Instance) is IInstanceReferenceOperation))
+                {
+                    CollectFieldDelegateTargets(assignment.Value, resolver, targets, []);
+                }
+            }
+        }
+
+        ImmutableArray<DelegateFieldTarget> result = [.. targets];
+        return _delegateFields.GetOrAdd(definition, result);
+    }
+
+    private void CollectFieldDelegateTargets(
+        IOperation? expression,
+        PlaceResolver resolver,
+        List<DelegateFieldTarget> targets,
+        HashSet<object> seen)
+    {
+        switch (expression is null ? null : PlaceResolver.Unwrap(expression))
+        {
+            case IDelegateCreationOperation { Target: IAnonymousFunctionOperation lambda }:
+                targets.Add(new DelegateFieldTarget(Normal(lambda.Symbol), [], []));
+                break;
+            case IDelegateCreationOperation { Target: IMethodReferenceOperation methodRef }:
+                ImmutableArray<Place> receiver = methodRef.Instance is null
+                    ? []
+                    : [.. resolver.Of(methodRef.Instance).Where(static place => place.Root is null || ReferenceEquals(place.Root, Place.This))];
+                if (methodRef.Instance is { } instance
+                    && _isBumpOwner(PlaceResolver.Unwrap(instance).Type)
+                    && methodRef.Method.Name is "Reset" or "Dispose" or "RecycleScoped")
+                {
+                    bool scopedOnly = string.Equals(methodRef.Method.Name, "RecycleScoped", StringComparison.Ordinal);
+                    if (!receiver.IsEmpty)
+                    {
+                        targets.Add(new DelegateFieldTarget(null, [], [.. receiver.Select(place => (place, scopedOnly))]));
+                    }
+                }
+                else if (IsSource(methodRef.Method) && (methodRef.Method.IsStatic || !receiver.IsEmpty))
+                {
+                    targets.Add(new DelegateFieldTarget(Normal(methodRef.Method), receiver, []));
+                }
+
+                break;
+            case ILocalReferenceOperation local when seen.Add(local.Local):
+                foreach (IMethodSymbol method in resolver.DelegateMethodsOf(local, []))
+                {
+                    targets.Add(new DelegateFieldTarget(method, [], []));
+                }
+
+                seen.Remove(local.Local);
+                break;
+            case IConditionalOperation conditional:
+                CollectFieldDelegateTargets(conditional.WhenTrue, resolver, targets, seen);
+                CollectFieldDelegateTargets(conditional.WhenFalse, resolver, targets, seen);
+                break;
+            case ICoalesceOperation coalesce:
+                CollectFieldDelegateTargets(coalesce.Value, resolver, targets, seen);
+                CollectFieldDelegateTargets(coalesce.WhenNull, resolver, targets, seen);
+                break;
+        }
     }
 
     internal static IMethodSymbol Normal(IMethodSymbol method)
@@ -469,13 +880,24 @@ internal sealed class OwnerSummaries
         }
 
         // Also the values of locals declared outside this body (a local function reads them).
+        PlaceResolver resolver = new(this, body.Assigned, _ => [], _ => MethodSummary.Empty, cancellation);
         IEnumerable<IOperation> values = body.Assigned.Values.SelectMany(list => list).OfType<IOperation>()
             .SelectMany(value => value.DescendantsAndSelf());
         foreach (IOperation operation in Own(body.Operation).Concat(values))
         {
             cancellation.ThrowIfCancellationRequested();
-            foreach (Call call in Call.Of(operation) is { } direct ? [direct] : Disposals(operation).Select(pair => pair.Call).OfType<Call>())
+            foreach (Call call in CallOf(operation) is { } direct ? [direct] : Disposals(operation).Select(pair => pair.Call).OfType<Call>())
             {
+                if (call.Method.MethodKind == MethodKind.DelegateInvoke && call.Instance is not null)
+                {
+                    foreach (IMethodSymbol target in resolver.DelegateMethodsOf(call.Instance, []))
+                    {
+                        yield return target;
+                    }
+
+                    continue;
+                }
+
                 foreach (IMethodSymbol target in Targets(call, cancellation))
                 {
                     yield return target;
@@ -523,7 +945,7 @@ internal sealed class OwnerSummaries
                 bool scopedOnly = string.Equals(invocation.TargetMethod.Name, "RecycleScoped", StringComparison.Ordinal);
                 ends.UnionWith(places.Of(instance).Select(place => (place, scopedOnly)));
             }
-            else if (Call.Of(operation) is { } call)
+            else if (CallOf(operation) is { } call)
             {
                 ends.UnionWith(places.EndsOf(call));
             }

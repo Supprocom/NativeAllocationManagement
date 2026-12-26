@@ -596,13 +596,19 @@ internal static class LeaseViewFlow
                 return Symbols.IsRefLike(converted.Type) ? OperatorCarry(conversion, converted.Operand) : None;
             }
 
+            if (operation is IConversionOperation { OperatorMethod: null, Type.TypeKind: TypeKind.Pointer } pointerCast
+                && pointerCast.Operand.Type?.TypeKind != TypeKind.Pointer)
+            {
+                return Carry(pointerCast.Operand, byRef: IsLocation(pointerCast.Operand));
+            }
+
             IOperation op = Unwrap(operation);
             if (Symbols.IsLease(op.Type))
             {
                 return LeaseFacts(op);
             }
 
-            if (!byRef && !Symbols.IsRefLike(op.Type))
+            if (!byRef && !Symbols.IsTracked(op.Type))
             {
                 return None;
             }
@@ -615,11 +621,13 @@ internal static class LeaseViewFlow
                     return Read(capture.Id);
                 case IFieldReferenceOperation or IPropertyReferenceOperation when FieldOf(op) is { } field:
                     return CarryField(op, field);
+                case IAddressOfOperation addressOf:
+                    return Carry(addressOf.Reference, true);
                 case IArrayElementReferenceOperation or ILiteralOperation or IDefaultValueOperation
                     or ICollectionExpressionOperation:
                     return None;
                 case IInvocationOperation or IPropertyReferenceOperation or IObjectCreationOperation:
-                    return Symbols.IsRefLike(op.Type) || (byRef && ReturnsRef(op)) ? Inputs(op) : None;
+                    return Symbols.IsTracked(op.Type) || (byRef && ReturnsRef(op)) ? Inputs(op) : None;
                 case IBinaryOperation { OperatorMethod: { } binary } binaryOperation:
                     return OperatorCarry(binary, binaryOperation.LeftOperand, binaryOperation.RightOperand);
                 case IUnaryOperation { OperatorMethod: { } unary } unaryOperation:
@@ -633,7 +641,7 @@ internal static class LeaseViewFlow
                 case ISimpleAssignmentOperation assignment:
                     return Carry(assignment.Value, byRef);
                 default:
-                    return Union(op.ChildOperations.Where(child => byRef || Symbols.IsRefLike(child.Type)).Select(child => Carry(child, byRef)));
+                    return Union(op.ChildOperations.Where(child => byRef || Symbols.IsTracked(child.Type)).Select(child => Carry(child, byRef)));
             }
         }
 
@@ -954,6 +962,7 @@ internal static class LeaseViewFlow
                         compoundOperator.IsStatic
                             ? OperatorCarry(compoundOperator, compound.Target, compound.Value)
                             : Carry(compound.Target, false).Union(ArgumentCarry(compoundOperator, compoundOperator.Parameters[0], compound.Value)));
+                    ApplyCall(compound);
                     return;
                 case IIncrementOrDecrementOperation { OperatorMethod: { } stepOperator } step:
                     Visit(step.Target);
@@ -962,6 +971,7 @@ internal static class LeaseViewFlow
                         StoreResult(step.Target, OperatorCarry(stepOperator, step.Target));
                     }
 
+                    ApplyCall(step);
                     return;
                 case IIsPatternOperation isPattern:
                     // Every ref-like local a pattern declares may hold what was matched.
@@ -984,6 +994,7 @@ internal static class LeaseViewFlow
                     return;
                 case IDeconstructionAssignmentOperation deconstruction:
                     Visit(deconstruction.Value);
+                    ApplyCall(deconstruction);
                     foreach (IOperation part in deconstruction.Target.DescendantsAndSelf())
                     {
                         if (Symbols.IsRefLike(part.Type) && VariableOf(part) is { } deconstructed)
@@ -1014,6 +1025,14 @@ internal static class LeaseViewFlow
 
                     ApplyCall(getter);
                     return;
+                case IBinaryOperation or IUnaryOperation or IConversionOperation:
+                    foreach (IOperation child in operation.ChildOperations)
+                    {
+                        Visit(child);
+                    }
+
+                    ApplyCall(operation);
+                    return;
             }
 
             foreach (IOperation child in operation.ChildOperations)
@@ -1035,9 +1054,29 @@ internal static class LeaseViewFlow
             }
         }
 
+        private static bool IsPointerNullCheck(IOperation reference)
+        {
+            if (!Symbols.IsPointer(reference.Type))
+            {
+                return false;
+            }
+
+            IOperation current = reference;
+            while (current.Parent is IConversionOperation conversion && Symbols.IsPointer(conversion.Type))
+            {
+                current = conversion;
+            }
+
+            return current.Parent is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals } binary
+                && Unwrap(binary.LeftOperand == current ? binary.RightOperand : binary.LeftOperand) is ILiteralOperation { ConstantValue: { HasValue: true, Value: null } }
+                    or IDefaultValueOperation;
+        }
+
         private void Use(IOperation reference, object? variable, ImmutableArray<IFieldSymbol> path = default)
         {
-            if (variable is null || (reference is IFlowCaptureReferenceOperation capture && (_flow.IsTarget(capture.Id) || !Symbols.IsRefLike(capture.Type))))
+            if (variable is null
+                || IsPointerNullCheck(reference)
+                || (reference is IFlowCaptureReferenceOperation capture && (_flow.IsTarget(capture.Id) || !Symbols.IsTracked(capture.Type))))
             {
                 return;
             }
@@ -1125,13 +1164,13 @@ internal static class LeaseViewFlow
         {
             if (assignment.IsRef)
             {
-                Assign(variable, Carry(assignment.Value, true).Union(Symbols.IsRefLike(type) ? Carry(assignment.Value, false) : None));
+                Assign(variable, Carry(assignment.Value, true).Union(Symbols.IsTracked(type) ? Carry(assignment.Value, false) : None));
             }
             else if (refKind != RefKind.None)
             {
                 // `r = 5` writes through the reference: a use of r.
                 Use(target, variable);
-                if (Symbols.IsRefLike(type))
+                if (Symbols.IsTracked(type))
                 {
                     Assign(variable, Carry(assignment.Value, false), add: true);
                 }
@@ -1244,7 +1283,7 @@ internal static class LeaseViewFlow
         private void ApplyCall(IOperation operation)
         {
             if (!_state.Map.Values.Any(facts => facts.Any(fact => fact.EndedBy is null && fact.Owner is not null))
-                || Call.Of(operation) is not { } call)
+                || _flow.Symbols.Owners.CallOf(operation) is not { } call)
             {
                 return;
             }
@@ -1255,12 +1294,20 @@ internal static class LeaseViewFlow
                 return;
             }
 
-            string name = call.Method.MethodKind == MethodKind.Constructor
-                ? call.Method.ContainingType.Name
-                : call.Method.AssociatedSymbol?.Name ?? call.Method.Name;
-            string reason = call.Instance is null || Unwrap(call.Instance) is IInstanceReferenceOperation
-                ? name + "()"
-                : NameOf(call.Instance) + "." + name + "()";
+            string reason;
+            if (call.Method.MethodKind == MethodKind.DelegateInvoke && call.Instance is not null)
+            {
+                reason = NameOf(call.Instance) + "()";
+            }
+            else
+            {
+                string name = call.Method.MethodKind == MethodKind.Constructor
+                    ? call.Method.ContainingType.Name
+                    : call.Method.AssociatedSymbol?.Name ?? call.Method.Name;
+                reason = call.Instance is null || Unwrap(call.Instance) is IInstanceReferenceOperation
+                    ? name + "()"
+                    : NameOf(call.Instance) + "." + name + "()";
+            }
             End(
                 fact => fact.Owner is { } owner && ends.Any(end => (!end.ScopedOnly || fact.Scoped) && end.Place.Equals(owner)),
                 reason);
@@ -1433,6 +1480,10 @@ internal static class LeaseViewFlow
             SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, _pooled?.ContainingAssembly);
 
         internal static bool IsRefLike(ITypeSymbol? type) => type is { IsRefLikeType: true };
+
+        internal static bool IsPointer(ITypeSymbol? type) => type is { TypeKind: TypeKind.Pointer };
+
+        internal static bool IsTracked(ITypeSymbol? type) => IsRefLike(type) || IsPointer(type);
 
         internal bool IsAcquisition(IMethodSymbol method) =>
             method.Name is "Rent" or "TryRent" or "Scratch" or "ScratchScoped" or "TryScratch" or "TryScratchScoped" or "Lease"

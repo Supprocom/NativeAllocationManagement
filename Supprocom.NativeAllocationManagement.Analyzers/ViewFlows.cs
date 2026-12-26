@@ -78,6 +78,7 @@ internal sealed class ParameterFlows
     // Only a body whose signature can hand a view back is followed; for any other the signature rule stands.
     private bool HasFlows(IMethodSymbol method) =>
         method.MethodKind is MethodKind.Ordinary or MethodKind.LocalFunction or MethodKind.ExplicitInterfaceImplementation
+            or MethodKind.UserDefinedOperator or MethodKind.Conversion
         && CanPassOn(method)
         && _symbols.Owners.IsSource(method) && method.DeclaringSyntaxReferences.Length != 0;
 
