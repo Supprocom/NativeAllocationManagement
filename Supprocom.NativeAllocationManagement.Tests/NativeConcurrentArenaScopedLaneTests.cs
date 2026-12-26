@@ -24,7 +24,7 @@ public sealed class NativeConcurrentArenaScopedLaneTests
     public void AWorkersScopedRangeDoesNotOverlapTheOwnersLane()
     {
         using NativeConcurrentArena arena = new(preAllocateBytes: SegmentBytes);
-        int capacity = checked((int)arena.GetStatistics().UsableCapacityBytes);
+        int capacity = checked((int)arena.GetStatistics().RetainedBytes);
         Assert.True(capacity >= SegmentBytes);
 
         // The owner's first scratch makes the preallocated segment its lane.
@@ -80,7 +80,7 @@ public sealed class NativeConcurrentArenaScopedLaneTests
     public void AWorkersScopedGroupDoesNotOverlapTheOwnersLane()
     {
         using NativeConcurrentArena arena = new(preAllocateBytes: SegmentBytes);
-        int capacity = checked((int)arena.GetStatistics().UsableCapacityBytes);
+        int capacity = checked((int)arena.GetStatistics().RetainedBytes);
         Assert.True(capacity >= SegmentBytes);
         ConcurrentArenaLease<byte> first = arena.Scratch<byte>(1, static writer => writer.Fill(1));
         using ManualResetEventSlim workerPlacing = new(false);

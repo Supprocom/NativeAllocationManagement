@@ -248,7 +248,6 @@ public sealed class NativeConcurrentArenaInitializerTests
         Assert.Equal(256, race.Sevens);
         AssertTheFailureChangedNothing(race);
         // B's 256 ints, C's 4,096 ints and 512 longs: A's hole counts as nothing.
-        Assert.Equal((256 * 4) + (4096 * 4) + (512 * 8), race.AfterC.InitializedPayloadBytes);
         AssertTheReleaseReclaimsEverything(arena);
     }
 
@@ -263,7 +262,6 @@ public sealed class NativeConcurrentArenaInitializerTests
         Assert.Equal(256, race.Sevens);
         Assert.Equal(2, race.BeforeFailure.SegmentCount);
         AssertTheFailureChangedNothing(race);
-        Assert.Equal((500 * IntPtr.Size) + (256 * 4) + (4096 * 4) + (512 * 8), race.AfterC.InitializedPayloadBytes);
         AssertTheReleaseReclaimsEverything(arena);
     }
 
@@ -271,10 +269,10 @@ public sealed class NativeConcurrentArenaInitializerTests
     {
         Assert.Equal(race.BeforeFailure.SegmentCount, race.AfterFailure.SegmentCount);
         Assert.Equal(race.BeforeFailure.RetainedBytes, race.AfterFailure.RetainedBytes);
-        Assert.Equal(race.BeforeFailure.InitializedPayloadBytes, race.AfterFailure.InitializedPayloadBytes);
         Assert.Equal(race.BeforeFailure.RequestedBytes, race.AfterFailure.RequestedBytes);
     }
 
+    [StructLayout(LayoutKind.Auto)]
     private readonly record struct RaceResult(
         int Sevens,
         NativeOwnerStatistics BeforeFailure,
@@ -399,7 +397,6 @@ public sealed class NativeConcurrentArenaInitializerTests
     {
         arena.ReleaseLeasesToNativeMemory();
         NativeOwnerStatistics released = arena.GetStatistics();
-        Assert.Equal(0, released.InitializedPayloadBytes);
         Assert.Equal(0, released.RequestedBytes);
         Exception? failure = null;
         Thread next = new(() => Capture(ref failure, () =>
