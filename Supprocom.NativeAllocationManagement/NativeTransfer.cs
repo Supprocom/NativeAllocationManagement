@@ -1330,12 +1330,12 @@ internal partial class NativeTransferControl<T>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "An emergency finalizer must never let cleanup exceptions terminate the process.")]
     ~NativeTransferControl()
     {
+        // UGG override: UGG3106
+        // Why: This finalizer must not throw; storage not returned when an error occurs may stay allocated until the process exits.
         try
         {
             FinalizeLease();
         }
-        // UGG override: UGG3106
-        // Why: This finalizer must not throw; storage not returned when an error occurs may stay allocated until the process exits.
         catch
         {
         }

@@ -256,12 +256,12 @@ internal static unsafe class NativeLargeBlocks
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "MA0055", Justification = "The finalizer is the full-collection callback that trims the cache.")]
         ~Trimmer()
         {
+            // UGG override: UGG3106
+            // Why: A failed trim must not end the process from this finalizer; the trimmer registers again and retries later.
             try
             {
                 Trim();
             }
-            // UGG override: UGG3106
-            // Why: A failed trim must not end the process from this finalizer; the trimmer registers again and retries later.
             catch
             {
             }

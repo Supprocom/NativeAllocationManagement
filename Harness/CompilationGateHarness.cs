@@ -404,12 +404,12 @@ internal static class CompilationGateHarness
         }
         catch (OperationCanceledException exception)
         {
+            // UGG override: UGG3106
+            // Why: The process may already have ended when it is killed; a failed kill is ignored, and the TimeoutException below reports the overrun.
             try
             {
                 process.Kill(entireProcessTree: true);
             }
-            // UGG override: UGG3106
-            // Why: The process may already have ended when it is killed; a failed kill is ignored, and the TimeoutException below reports the overrun.
             catch
             {
             }

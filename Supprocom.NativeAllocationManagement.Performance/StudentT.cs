@@ -28,6 +28,8 @@ internal static class StudentT
     {
         if (degreesOfFreedom < Exact.Length)
         {
+            // UGG override: UGG1001
+            // Why: Direct tests pass negative degrees of freedom and expect positive infinity instead of an out-of-range index.
             return Exact[Math.Max(degreesOfFreedom, 0)];
         }
 

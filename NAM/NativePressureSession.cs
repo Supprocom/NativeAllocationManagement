@@ -591,9 +591,9 @@ internal sealed class NativePressureSession :
         }
     }
 
+    // UGG override: UGG3104, UGG7001
+    // Why: PopulateFaceRecords refuses a buffer of length zero, so a chunk without records still holds one slot.
     private static int RecordSlots(PressureChunkShape shape) =>
-        // UGG override: UGG7001
-        // Why: PopulateFaceRecords refuses a buffer of length zero, so a chunk without records still holds one slot.
         Math.Max(1, shape.RecordCount);
 
     private void RecordCompletedBatch(NativeProfileState state)

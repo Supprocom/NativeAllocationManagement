@@ -275,6 +275,8 @@ internal static unsafe class NativeBlockAllocator
 
         NativeMemory.AlignedFree((void*)block.Pointer);
         block.Budget?.Release(block.ByteLength, block.OwnerId, allocationOrdinal: 1);
+        // UGG override: UGG3106
+        // Why: The memory is already freed and only the accounting record remains, so its failure isn't thrown out of the free.
         try
         {
             NativeMemoryAccounting.RecordFree(
@@ -282,8 +284,6 @@ internal static unsafe class NativeBlockAllocator
                 detached: false,
                 block.MetricsEpoch);
         }
-        // UGG override: UGG3106
-        // Why: The memory is already freed and only the accounting record remains, so its failure isn't thrown out of the free.
         catch
         {
             // Diagnostics cannot restore storage after the physical free.

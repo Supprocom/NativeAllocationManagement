@@ -659,6 +659,8 @@ internal static class PressureMatrixHarness
             List<bool> exactParityByOrdinal = [];
             DockerWorker? worker = null;
             PressureWorkerLifecycle lifecycle = default;
+            // UGG override: UGG3106
+            // Why: A failure of one configuration is not lost: its type and message go into the report, and the diagnostic returns a failure code.
             try
             {
                 worker = await DockerWorker.StartAsync(
@@ -780,8 +782,6 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     }
                 }
             }
-            // UGG override: UGG3106
-            // Why: A failure of one configuration is not lost: its type and message go into the report, and the diagnostic returns a failure code.
             catch (Exception exception)
             {
                 failure =
@@ -1189,6 +1189,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
         MatrixCheckpointWriter checkpointWriter)
     {
         int expectedLifecycleCount = checked(completedPairCount * 2);
+        // UGG override: UGG7001
+        // Why: An unknown container absence counts as still active until proven removed.
         int activeWorkerCount = workerLifecycles.Count(
             static lifecycle =>
                 !lifecycle.DisposalCompleted
@@ -1874,8 +1876,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
         double? mean = sampleCount == 0 ? null : speedups.Average();
         double? lower = null;
         double? upper = null;
-        // UGG override: UGG1003
-        // Why: A profile with fewer than two usable pairs reaches this test and gets no confidence interval, because one value has no spread.
+        // UGG override: UGG1003, UGG7001
+        // Why: A profile with fewer than two usable pairs reaches this test and gets no confidence interval, because one value has no spread. A spread needs at least two usable pairs.
         if (sampleCount >= 2 && mean.HasValue)
         {
             double deviation = StandardDeviation(speedups);
@@ -2115,13 +2117,6 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
     private static double StandardDeviation(double[] values)
     {
-        // UGG override: UGG7001
-        // Why: A spread needs at least two samples.
-        if (values.Length < 2)
-        {
-            return 0;
-        }
-
         double mean = values.Average();
         double sum = values.Sum(value => (value - mean) * (value - mean));
         return Math.Sqrt(sum / (values.Length - 1));
@@ -2773,12 +2768,12 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 }
 
                 PressureEnvelope envelope;
+                // UGG override: UGG3106
+                // Why: The timeout is not lost: it is recorded as a deadline or harness failure, with a message that says which wait expired. A worker whose output ends is recorded as out of memory if its cgroup counted an OOM kill, and as a crash otherwise.
                 try
                 {
                     envelope = await ReadEnvelopeAsync(timeout).ConfigureAwait(false);
                 }
-                // UGG override: UGG3106
-                // Why: The timeout is not lost: it is recorded as a deadline or harness failure, with a message that says which wait expired.
                 catch (TimeoutException)
                 {
                     outcome = completionTick.HasValue
@@ -2796,8 +2791,6 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                             : "The worker did not enter its processing boundary.";
                     break;
                 }
-                // UGG override: UGG3106
-                // Why: A worker whose output ends is recorded as out of memory if its cgroup counted an OOM kill, and as a crash otherwise.
                 catch (EndOfStreamException exception)
                 {
                     CgroupMemorySnapshot endedCgroup = await ReadCgroupAsync().ConfigureAwait(false);
@@ -3060,6 +3053,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 _statsErrorReader = _statsProcess.StandardError.ReadToEndAsync();
                 _statsReader = Task.Run(async () =>
                 {
+                    // UGG override: UGG3106
+                    // Why: Stopping the statistics reader cancels its pending read, so this cancellation is the normal way for the reader to end. Host statistics are optional: a failed read or an unparsable line ends the sampling without failing the run.
                     try
                     {
                         while (true)
@@ -3077,13 +3072,9 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                             }
                         }
                     }
-                    // UGG override: UGG3106
-                    // Why: Stopping the statistics reader cancels its pending read, so this cancellation is the normal way for the reader to end.
                     catch (OperationCanceledException)
                     {
                     }
-                    // UGG override: UGG3106
-                    // Why: Host statistics are optional: a failed read or an unparsable line ends the sampling without failing the run.
                     catch
                     {
                     }
@@ -3105,6 +3096,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 return;
             }
 
+            // UGG override: UGG3106
+            // Why: Statistics are optional, and a failure while cleaning up their process must not fail the worker start.
             try
             {
                 if (!process.HasExited)
@@ -3115,8 +3108,6 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     process.WaitForExit(3_000);
                 }
             }
-            // UGG override: UGG3106
-            // Why: Statistics are optional, and a failure while cleaning up their process must not fail the worker start.
             catch
             {
             }
@@ -3136,6 +3127,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             }
 
             using JsonDocument? document = ParseStatsLine(line);
+            // UGG override: UGG4002
+            // Why: Non-object JSON lines are counted as unreadable stats lines and skipped.
             if (document is null || document.RootElement.ValueKind != JsonValueKind.Object)
             {
                 Interlocked.Increment(ref _unreadableStatsLines);
@@ -3382,6 +3375,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 return;
             }
 
+            // UGG override: UGG3106
+            // Why: A failed or timed-out docker kill is ignored, so that the worker's process tree is still killed below.
             try
             {
                 // UGG override: UGG7001
@@ -3391,8 +3386,6 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     ["kill", ContainerName],
                     TimeSpan.FromSeconds(3)).ConfigureAwait(false);
             }
-            // UGG override: UGG3106
-            // Why: A failed or timed-out docker kill is ignored, so that the worker's process tree is still killed below.
             catch
             {
             }
@@ -3439,6 +3432,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
             if (!_process.HasExited)
             {
+                // UGG override: UGG3106
+                // Why: A wait that times out is not lost: the next statement records whether the process has exited.
                 try
                 {
                     // UGG override: UGG7001
@@ -3447,8 +3442,6 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                         new(TimeSpan.FromSeconds(3));
                     await _process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
                 }
-                // UGG override: UGG3106
-                // Why: A wait that times out is not lost: the next statement records whether the process has exited.
                 catch
                 {
                 }
@@ -3519,12 +3512,12 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             }
             if (_statsProcess is { HasExited: false })
             {
+                // UGG override: UGG3106
+                // Why: A failure to kill the statistics process is ignored, so that the rest of the shutdown still runs.
                 try
                 {
                     _statsProcess.Kill(entireProcessTree: true);
                 }
-                // UGG override: UGG3106
-                // Why: A failure to kill the statistics process is ignored, so that the rest of the shutdown still runs.
                 catch
                 {
                 }
@@ -3532,6 +3525,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
             if (_statsProcess is not null)
             {
+                // UGG override: UGG3106
+                // Why: Statistics are optional, so a statistics process that has not exited in time does not fail the shutdown.
                 try
                 {
                     // UGG override: UGG7001
@@ -3541,8 +3536,6 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     await _statsProcess.WaitForExitAsync(
                         timeout.Token).ConfigureAwait(false);
                 }
-                // UGG override: UGG3106
-                // Why: Statistics are optional, so a statistics process that has not exited in time does not fail the shutdown.
                 catch
                 {
                 }
@@ -3550,12 +3543,12 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
             if (_statsReader is not null)
             {
+                // UGG override: UGG3106
+                // Why: A statistics reader that failed or has not finished after 250 milliseconds must not fail the shutdown.
                 try
                 {
                     await _statsReader.WaitAsync(TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);
                 }
-                // UGG override: UGG3106
-                // Why: A statistics reader that failed or has not finished after 250 milliseconds must not fail the shutdown.
                 catch
                 {
                 }
@@ -3563,12 +3556,12 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
             if (_statsErrorReader is not null)
             {
+                // UGG override: UGG3106
+                // Why: A statistics error reader that failed or has not finished after 250 milliseconds must not fail the shutdown.
                 try
                 {
                     await _statsErrorReader.WaitAsync(TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);
                 }
-                // UGG override: UGG3106
-                // Why: A statistics error reader that failed or has not finished after 250 milliseconds must not fail the shutdown.
                 catch
                 {
                 }

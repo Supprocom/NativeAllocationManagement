@@ -59,12 +59,12 @@ internal sealed class NativeFinalizationGuard
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "MA0055", Justification = "Emergency native-memory cleanup supplements mandatory deterministic disposal.")]
     ~NativeFinalizationGuard()
     {
+        // UGG override: UGG3106
+        // Why: An exception from this finalizer would end the process, so a failed emergency cleanup is not thrown.
         try
         {
             Target?.FinalizeNativeStorage();
         }
-        // UGG override: UGG3106
-        // Why: An exception from this finalizer would end the process, so a failed emergency cleanup is not thrown.
         catch
         {
         }

@@ -501,12 +501,12 @@ public sealed class NativeWorkspace<T> : IDisposable
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "An emergency finalizer must never let cleanup exceptions terminate the process.")]
     ~NativeWorkspace()
     {
+        // UGG override: UGG3106
+        // Why: This finalizer must not throw; a block not freed when an error occurs may stay allocated until the process exits.
         try
         {
             ReleaseCore();
         }
-        // UGG override: UGG3106
-        // Why: This finalizer must not throw; a block not freed when an error occurs may stay allocated until the process exits.
         catch
         {
         }

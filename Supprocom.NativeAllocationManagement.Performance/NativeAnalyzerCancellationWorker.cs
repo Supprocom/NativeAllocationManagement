@@ -55,9 +55,9 @@ internal static class NativeAnalyzerCancellationWorker
         catch (TimeoutException)
         {
             await cancellation.CancelAsync().ConfigureAwait(false);
-            try { _ = await analysis.ConfigureAwait(false); }
             // UGG override: UGG3106
             // Why: Cancellation was requested after a hang, so this exception is expected; the timeout is rethrown next.
+            try { _ = await analysis.ConfigureAwait(false); }
             catch (OperationCanceledException) { }
             throw;
         }

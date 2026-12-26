@@ -342,6 +342,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "MA0055", Justification = "The finalizer is the full-collection callback that trims the shared depots.")]
         ~Trimmer()
         {
+            // UGG override: UGG3106
+            // Why: A failed trim must not end the process from this finalizer; the trimmer registers again and retries later.
             try
             {
                 GCMemoryInfo memory = GC.GetGCMemoryInfo();
@@ -349,8 +351,6 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 // Why: From nine tenths of the runtime's high memory load threshold, a trim drops all shared kept blocks, not only unused ones.
                 TrimShared(highLoad: memory.MemoryLoadBytes >= memory.HighMemoryLoadThresholdBytes * 9 / 10);
             }
-            // UGG override: UGG3106
-            // Why: A failed trim must not end the process from this finalizer; the trimmer registers again and retries later.
             catch
             {
             }
@@ -1066,12 +1066,12 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             return;
         }
 
+        // UGG override: UGG3106
+        // Why: An exception from a finalizer would end the process, so a failure while freeing an abandoned block is not thrown.
         try
         {
             NativeBlockAllocator.Free(OwnedBlock);
         }
-        // UGG override: UGG3106
-        // Why: An exception from a finalizer would end the process, so a failure while freeing an abandoned block is not thrown.
         catch
         {
         }

@@ -404,12 +404,12 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "An emergency finalizer must never let cleanup exceptions terminate the process.")]
     ~NativePreparedPool()
     {
+        // UGG override: UGG3106
+        // Why: This runs from the finalizer, which must not throw; pages not yet freed when an error occurs may stay allocated until the process exits.
         try
         {
             FreeAllCore();
         }
-        // UGG override: UGG3106
-        // Why: This runs from the finalizer, which must not throw; pages not yet freed when an error occurs may stay allocated until the process exits.
         catch
         {
         }

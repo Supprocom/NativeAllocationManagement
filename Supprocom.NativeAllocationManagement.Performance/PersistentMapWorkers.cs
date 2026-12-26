@@ -166,9 +166,10 @@ internal sealed class PersistentMapWorkers : IDisposable
         foreach (ref readonly SemaphoreSlim start in _starts.AsSpan(0, _createdStarts))
         {
             // A queued phase wake already suffices: the next wake observes stop.
-            try { start.Release(); }
+
             // UGG override: UGG3106
             // Why: A full semaphore means that a wake-up is already pending, and the worker that takes it sees the stop flag.
+            try { start.Release(); }
             catch (SemaphoreFullException) { }
         }
         Volatile.Write(ref _wakeComplete, 1);

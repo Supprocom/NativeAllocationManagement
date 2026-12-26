@@ -1146,12 +1146,12 @@ internal sealed class NativeSegment
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "An emergency finalizer must never let cleanup exceptions terminate the process.")]
     ~NativeSegment()
     {
+        // UGG override: UGG3106
+        // Why: This finalizer must not throw, because that would end the process; storage not yet freed when an error occurs stays allocated until the process exits.
         try
         {
             FreeNow();
         }
-        // UGG override: UGG3106
-        // Why: This finalizer must not throw, because that would end the process; storage not yet freed when an error occurs stays allocated until the process exits.
         catch
         {
         }
@@ -3502,29 +3502,17 @@ internal ref struct NativeMultiOwnerOperationToken
                         first.GenerationNumber,
                         allocationIds[..allocationCount],
                         operation);
+                // UGG override: UGG7001
+                // Why: Each group number has its own token field, and at most eight groups can exist.
                 switch (_groupCount)
                 {
                     case 0: _group0 = token; break;
-                    // UGG override: UGG7001
-                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 1: _group1 = token; break;
-                    // UGG override: UGG7001
-                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 2: _group2 = token; break;
-                    // UGG override: UGG7001
-                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 3: _group3 = token; break;
-                    // UGG override: UGG7001
-                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 4: _group4 = token; break;
-                    // UGG override: UGG7001
-                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 5: _group5 = token; break;
-                    // UGG override: UGG7001
-                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 6: _group6 = token; break;
-                    // UGG override: UGG7001
-                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 7: _group7 = token; break;
                     default:
                         throw new ArgumentOutOfRangeException(
@@ -3572,29 +3560,17 @@ internal ref struct NativeMultiOwnerOperationToken
         while (_groupCount > 0)
         {
             _groupCount--;
+            // UGG override: UGG7001
+            // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
             switch (_groupCount)
             {
                 case 0: _group0.Dispose(); break;
-                // UGG override: UGG7001
-                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 1: _group1.Dispose(); break;
-                // UGG override: UGG7001
-                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 2: _group2.Dispose(); break;
-                // UGG override: UGG7001
-                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 3: _group3.Dispose(); break;
-                // UGG override: UGG7001
-                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 4: _group4.Dispose(); break;
-                // UGG override: UGG7001
-                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 5: _group5.Dispose(); break;
-                // UGG override: UGG7001
-                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 6: _group6.Dispose(); break;
-                // UGG override: UGG7001
-                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 7: _group7.Dispose(); break;
             }
         }
@@ -11812,6 +11788,8 @@ internal sealed partial class NativeOwnerKernel
             ReleaseCacheSlot();
         }
 
+        // UGG override: UGG3106
+        // Why: This runs from the finalizer, which must not throw; storage not yet released when an error occurs may stay allocated until the process exits.
         try
         {
             if (generation is not null && !generation.MemoryDetached)
@@ -11839,8 +11817,6 @@ internal sealed partial class NativeOwnerKernel
             }
 #pragma warning restore HLQ012
         }
-        // UGG override: UGG3106
-        // Why: This runs from the finalizer, which must not throw; storage not yet released when an error occurs may stay allocated until the process exits.
         catch
         {
         }

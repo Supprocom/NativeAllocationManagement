@@ -222,8 +222,8 @@ internal static class LeaseViewFlow
                     IRecursivePatternOperation recursive => recursive.DeclaredSymbol,
                     _ => null
                 };
-                // UGG override: UGG1003
-                // Why: Other patterns declare no symbol, so they arrive as null and the type test skips them.
+                // UGG override: UGG1003, UGG7001
+                // Why: Other patterns declare no symbol, so they arrive as null and the type test skips them. Only a single resolved source symbol identifies one variable to alias.
                 if (declared is ILocalSymbol local && Symbols.IsLease(local.Type) && !assigned.Contains(local)
                     && ResolveSymbols(test.Value) is { Length: 1 } sources
                     && sources[0] is ILocalSymbol or IParameterSymbol or IFieldSymbol && !assigned.Contains(sources[0]))

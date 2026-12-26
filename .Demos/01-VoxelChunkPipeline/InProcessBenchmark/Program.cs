@@ -18,17 +18,15 @@ const int WarmupRequests = 4;
 
 try
 {
+    // UGG override: UGG7001
+    // Why: The time command takes exactly the mode, the demand and the request count after its name; any other count prints the usage. The verify command needs the mode, the demand and at least one seed after its name; fewer arguments print the usage.
     switch (args.Length > 0 ? args[0] : string.Empty)
     {
         case "compare":
             return Compare(args);
-        // UGG override: UGG7001
-        // Why: The time command takes exactly the mode, the demand and the request count after its name; any other count prints the usage.
         case "time" when args.Length == 4:
             RunTime(args[1], ParseDemand(args[2]), int.Parse(args[3], CultureInfo.InvariantCulture));
             return 0;
-        // UGG override: UGG7001
-        // Why: The verify command needs the mode, the demand and at least one seed after its name; fewer arguments print the usage.
         case "verify" when args.Length >= 4:
             RunVerify(args[1], ParseDemand(args[2]), args[3..]);
             return 0;

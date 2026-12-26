@@ -104,6 +104,8 @@ internal sealed class NativeThreadState
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "Like the emergency finalizers this cleanup replaces, it must not fail the thread that runs it.")]
     internal void ReleaseStorageOfEndedThread()
     {
+        // UGG override: UGG3106
+        // Why: This cleanup of an ended thread must not fail the thread running it, so an error ends the cleanup without being rethrown.
         try
         {
             NativeRegionKernel.ReleaseRetained(this);
@@ -118,8 +120,6 @@ internal sealed class NativeThreadState
             SpareFinalizationGuard?.Disarm();
             SpareFinalizationGuard = null;
         }
-        // UGG override: UGG3106
-        // Why: This cleanup of an ended thread must not fail the thread running it, so an error ends the cleanup without being rethrown.
         catch
         {
         }
