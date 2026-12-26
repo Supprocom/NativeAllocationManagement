@@ -317,7 +317,8 @@ public readonly record struct PressureWorkerLifecycle(
     int RequestCount,
     bool DisposalCompleted,
     bool? ContainerAbsentAfterDisposal,
-    DateTime DisposedUtc);
+    DateTime DisposedUtc,
+    int UnreadableStatsLineCount = 0);
 
 public readonly record struct PressureProfilePair(
     int ProfilePercent,

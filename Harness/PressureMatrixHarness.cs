@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Supprocom.NativeAllocationManagement.Demos.VoxelChunkPipeline.SharedContract;
 
 namespace Supprocom.NativeAllocationManagement.Demos.VoxelChunkPipeline.Harness;
@@ -2396,6 +2397,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
         private Task<string>? _statsErrorReader;
         private Task<string>? _stderrReader;
         private long _requestOrdinal;
+        private int _unreadableStatsLines;
 
         private DockerWorker(
             string implementation,
@@ -3054,7 +3056,20 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
         private void RecordStatsLine(string line)
         {
-            using JsonDocument document = JsonDocument.Parse(line);
+            // docker stats puts terminal control sequences around the lines it streams.
+            line = Regex.Replace(line, "\u001b\\[[0-?]*[ -/]*[@-~]", string.Empty, RegexOptions.NonBacktracking);
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                return;
+            }
+
+            using JsonDocument? document = ParseStatsLine(line);
+            if (document is null || document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                Interlocked.Increment(ref _unreadableStatsLines);
+                return;
+            }
+
             JsonElement root = document.RootElement;
             long tick = Stopwatch.GetTimestamp();
             DateTime utc = DateTime.UtcNow;
@@ -3080,6 +3095,18 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
             string? GetText(string name) => root.TryGetProperty(name, out JsonElement value)
                 && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        }
+
+        private static JsonDocument? ParseStatsLine(string line)
+        {
+            try
+            {
+                return JsonDocument.Parse(line);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
         }
 
         private PressureHostSample[] SelectSamples(long startTick, long endTick)
@@ -3346,7 +3373,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 checked((int)stoppedRequestCount),
                 processStopped,
                 containerAbsent,
-                DateTime.UtcNow);
+                DateTime.UtcNow,
+                Volatile.Read(ref _unreadableStatsLines));
             lock (_lifecycles)
             {
                 _lifecycles.Add(lifecycle);
