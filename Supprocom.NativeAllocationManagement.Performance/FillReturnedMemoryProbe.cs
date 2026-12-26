@@ -302,7 +302,7 @@ internal static class FillReturnedMemoryProbe
 
     private static void VerifyLive(ReadOnlySpan<int> span)
     {
-        foreach (int value in span)
+        foreach (ref readonly int value in span)
         {
             if (value != InitialValue)
             {
