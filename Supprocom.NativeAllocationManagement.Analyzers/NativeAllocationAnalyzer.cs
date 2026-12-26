@@ -830,7 +830,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             FlowSnapshot initial = CaptureSnapshot();
             Dictionary<BasicBlock, FlowSnapshot> entryStates = new();
             Dictionary<BasicBlock, FlowSnapshot> exitStates = new();
-            Dictionary<BasicBlock, FlowSnapshot> throwingStates = new();
+            Dictionary<BasicBlock, List<FlowSnapshot>> throwingStates = new();
             (ControlFlowRegion Try, int Handler)[] handlers = HandlerEntries(graph).ToArray();
             Queue<BasicBlock> work = new([entry]);
 
@@ -969,12 +969,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         }
 
         // An exception can leave before any operation of a try block, never after the last one.
+        // Keep distinct states separate so inner finally blocks run on each before merging into handlers.
         private static void NoteThrowingStates(
             ControlFlowGraph graph,
             BasicBlock block,
             List<FlowSnapshot> operationStarts,
             (ControlFlowRegion Try, int Handler)[] handlers,
-            Dictionary<BasicBlock, FlowSnapshot> throwingStates,
+            Dictionary<BasicBlock, List<FlowSnapshot>> throwingStates,
             Queue<BasicBlock> work)
         {
             if (operationStarts.Count == 0)
@@ -982,14 +983,27 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            FlowSnapshot throwing = MergeSnapshotsForResult(operationStarts.ToArray());
-            if (throwingStates.TryGetValue(block, out FlowSnapshot? previous)
-                && SnapshotEquivalent(previous, throwing))
+            if (!throwingStates.TryGetValue(block, out List<FlowSnapshot>? recorded))
+            {
+                recorded = [];
+                throwingStates[block] = recorded;
+            }
+
+            bool added = false;
+            foreach (FlowSnapshot snapshot in operationStarts)
+            {
+                if (!recorded.Any(existing => SnapshotEquivalent(existing, snapshot)))
+                {
+                    recorded.Add(CloneSnapshot(snapshot));
+                    added = true;
+                }
+            }
+
+            if (!added)
             {
                 return;
             }
 
-            throwingStates[block] = throwing;
             foreach ((ControlFlowRegion _, int handler) in handlers.Where(handler => ContainsBlock(handler.Try, block.Ordinal)))
             {
                 work.Enqueue(graph.Blocks[handler]);
@@ -1001,31 +1015,36 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             ControlFlowGraph graph,
             BasicBlock handler,
             (ControlFlowRegion Try, int Handler)[] handlers,
-            Dictionary<BasicBlock, FlowSnapshot> throwingStates)
+            Dictionary<BasicBlock, List<FlowSnapshot>> throwingStates)
         {
             foreach ((ControlFlowRegion tryRegion, int _) in handlers.Where(candidate => candidate.Handler == handler.Ordinal))
             {
-                foreach (KeyValuePair<BasicBlock, FlowSnapshot> pair in throwingStates
+                foreach (KeyValuePair<BasicBlock, List<FlowSnapshot>> pair in throwingStates
                     .Where(pair => ContainsBlock(tryRegion, pair.Key.Ordinal))
                     .OrderBy(static pair => pair.Key.Ordinal))
                 {
-                    FlowSnapshot state = CloneSnapshot(pair.Value);
-                    foreach (ControlFlowRegion inner in FlattenRegions(tryRegion)
+                    ControlFlowRegion[] innerFinallies = FlattenRegions(tryRegion)
                         .Where(region => region.Kind == ControlFlowRegionKind.TryAndFinally
                             && region.NestedRegions.Any(nested => nested.Kind == ControlFlowRegionKind.Try
                                 && ContainsBlock(nested, pair.Key.Ordinal)))
-                        .OrderBy(static region => region.LastBlockOrdinal - region.FirstBlockOrdinal))
+                        .OrderBy(static region => region.LastBlockOrdinal - region.FirstBlockOrdinal)
+                        .ToArray();
+                    foreach (FlowSnapshot snapshot in pair.Value)
                     {
-                        state = AnalyzeFinallyRegion(graph, inner, state, emitDiagnostics: false);
-                    }
+                        FlowSnapshot state = CloneSnapshot(snapshot);
+                        foreach (ControlFlowRegion inner in innerFinallies)
+                        {
+                            state = AnalyzeFinallyRegion(graph, inner, state, emitDiagnostics: false);
+                        }
 
-                    yield return ApplyLexicalScopeExit(
-                        graph,
-                        pair.Key,
-                        handler,
-                        CloneSnapshot(state),
-                        emitDiagnostics: false,
-                        enteringFinally: false);
+                        yield return ApplyLexicalScopeExit(
+                            graph,
+                            pair.Key,
+                            handler,
+                            CloneSnapshot(state),
+                            emitDiagnostics: false,
+                            enteringFinally: false);
+                    }
                 }
             }
         }
