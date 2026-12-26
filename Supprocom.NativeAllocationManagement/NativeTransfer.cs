@@ -324,12 +324,10 @@ public sealed class NativeTransfer<T> : IDisposable
     private void EnterTransferOperation(string operation)
     {
         EnsureActive(operation);
-        if (!NativeOperationAdmission.TryEnter(
-            ref _operationAdmission))
+        int entered = Interlocked.Increment(ref _operationAdmission);
+        if (entered <= 0)
         {
-            ThrowInactive(
-                operation,
-                Volatile.Read(ref _state));
+            RefuseEntry(entered, operation);
         }
 
         int state = Volatile.Read(ref _state);
@@ -338,8 +336,27 @@ public sealed class NativeTransfer<T> : IDisposable
             return;
         }
 
-        NativeOperationAdmission.Exit(ref _operationAdmission);
+        // A move may have retired this transfer since the check above, and
+        // the last borrow to leave completes a retirement.
+        ExitTransferOperation();
         ThrowInactive(operation, state);
+    }
+
+    private void RefuseEntry(int entered, string operation)
+    {
+        int remaining = Interlocked.Decrement(ref _operationAdmission) & int.MaxValue;
+        if (entered == int.MinValue)
+        {
+            throw new InvalidOperationException(
+                "The native operation count reached its limit.");
+        }
+
+        if (remaining == 0 && Volatile.Read(ref _state) == Retiring)
+        {
+            CompleteRetirement();
+        }
+
+        ThrowInactive(operation, Volatile.Read(ref _state));
     }
 
     private void ExitTransferOperation()
@@ -349,9 +366,18 @@ public sealed class NativeTransfer<T> : IDisposable
         if (remaining == 0
             && Volatile.Read(ref _state) == Retiring)
         {
-            ReturnStorageFromFinalizer();
-            Volatile.Write(ref _state, Disposed);
+            CompleteRetirement();
         }
+    }
+
+    private void CompleteRetirement()
+    {
+        if (Interlocked.CompareExchange(ref _state, Disposed, Retiring) != Retiring)
+        {
+            return;
+        }
+
+        ReturnStorageFromFinalizer();
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA1816", Justification = "Moving native ownership disarms the source finalizer.")]
@@ -370,7 +396,15 @@ public sealed class NativeTransfer<T> : IDisposable
             NativeOperationAdmission.Close(ref _operationAdmission);
         if (activeOperations != 0)
         {
-            Volatile.Write(ref _state, Retiring);
+            // A full fence: the recheck below reads the borrow count only
+            // after every exit can see Retiring, so either it sees the last
+            // exit or that exit sees Retiring and completes the retirement.
+            Interlocked.Exchange(ref _state, Retiring);
+            if (NativeOperationAdmission.Count(ref _operationAdmission) == 0)
+            {
+                CompleteRetirement();
+            }
+
             throw new InvalidOperationException(
                 "NativeTransfer.Move found an active callback. The source will return after that callback ends.");
         }
