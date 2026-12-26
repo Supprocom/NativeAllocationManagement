@@ -49,12 +49,15 @@ internal sealed unsafe partial class NativeArenaKernel
         nuint preferred = previousCapacity > ceiling || previousCapacity == 0
             ? Math.Min(DefaultSegmentBytes, ceiling)
             : previousCapacity > ceiling / 2 ? ceiling : previousCapacity * 2;
-        return Math.Max(requiredCapacity, Math.Min(ceiling, Math.Max(Math.Min(DefaultSegmentBytes, ceiling), preferred)));
+        return Math.Max(requiredCapacity, Math.Max(Math.Min(DefaultSegmentBytes, ceiling), preferred));
     }
+
+    private bool IsOversized(ArenaSegmentHeader* segment) =>
+        segment->Capacity > _retentionPolicy.OrdinarySegmentCeilingBytes;
 
     private void RecordPolicyAcquisition(ArenaSegmentHeader* segment)
     {
-        if (_retentionEnabled && segment->Capacity > _retentionPolicy.OrdinarySegmentCeilingBytes)
+        if (_retentionEnabled && IsOversized(segment))
         {
             _oversizedRetainedBytes += checked((long)segment->AllocationBytes);
             _peakOversizedRetainedBytes = Math.Max(_peakOversizedRetainedBytes, _oversizedRetainedBytes);
@@ -63,7 +66,7 @@ internal sealed unsafe partial class NativeArenaKernel
 
     private void RecordPolicyRelease(ArenaSegmentHeader* segment)
     {
-        if (_retentionEnabled && segment->Capacity > _retentionPolicy.OrdinarySegmentCeilingBytes)
+        if (_retentionEnabled && IsOversized(segment))
         {
             _oversizedRetainedBytes -= checked((long)segment->AllocationBytes);
         }
@@ -147,7 +150,7 @@ internal sealed unsafe partial class NativeArenaKernel
         for (ArenaSegmentHeader* segment = firstIdle; segment != null;)
         {
             ArenaSegmentHeader* next = segment->Next;
-            bool oversized = segment->Capacity > _retentionPolicy.OrdinarySegmentCeilingBytes;
+            bool oversized = IsOversized(segment);
             long bytes = checked((long)segment->AllocationBytes);
             // Preserve the fitting ordinary prefix, sharing the allowance across both lanes.
 
@@ -160,7 +163,7 @@ internal sealed unsafe partial class NativeArenaKernel
                 else previous->Next = next;
                 if (lane.Tail == segment) lane.Tail = previous;
                 emptiedCurrent |= lane.Current == segment;
-                idleBytes -= checked((long)segment->AllocationBytes);
+                idleBytes -= bytes;
                 FreeSegment(segment, NativeMemoryTraceKind.Trimmed);
             }
             else

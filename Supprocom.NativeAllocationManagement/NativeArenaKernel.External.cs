@@ -57,13 +57,8 @@ internal sealed unsafe partial class NativeArenaKernel
         {
             long prospectiveBytes = checked((long)headerBytes);
             external = NativeSegment.Borrow(buffer, byteOffset, totalBytes, 0);
-            if (NativeMemoryTestHooks.ConsumeForcedFailure())
-            {
-                throw new NativeAllocationFailedException(headerBytes, OwnerKind,
-                    ReportedGeneration, "external preparation", _lifecycle);
-            }
-            headers = NativeMemory.AlignedAlloc(headerBytes, SegmentAlignment);
-            if (headers == null)
+            if (NativeMemoryTestHooks.ConsumeForcedFailure()
+                || (headers = NativeMemory.AlignedAlloc(headerBytes, SegmentAlignment)) == null)
             {
                 throw new NativeAllocationFailedException(headerBytes, OwnerKind,
                     ReportedGeneration, "external preparation", _lifecycle);
