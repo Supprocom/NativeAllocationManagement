@@ -246,7 +246,7 @@ internal static class NativeAllocationDiagnosticDescriptors
         PreparedAcquisitionGuard,
         AnalyzerMissing);
 
-    private static DiagnosticDescriptor Create(
+    internal static DiagnosticDescriptor Create(
         string id,
         string title,
         string message,

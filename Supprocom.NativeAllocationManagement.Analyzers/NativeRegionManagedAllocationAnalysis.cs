@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -23,10 +24,8 @@ internal sealed class NativeRegionManagedAllocationAnalysis
     private readonly INamedTypeSymbol? _leaseInitializer;
     private readonly HashSet<ISymbol> _canonicalAllocations = new(
         SymbolEqualityComparer.Default);
-    private readonly object _scopeGate = new();
-    private readonly Dictionary<SyntaxTree, ImmutableArray<RegionScope>> _scopeCache = [];
-    private readonly object _summaryGate = new();
-    private readonly Dictionary<ISymbol, ImmutableArray<AllocationFinding>> _summaryCache = new(
+    private readonly ConcurrentDictionary<SyntaxTree, ImmutableArray<RegionScope>> _scopeCache = new();
+    private readonly ConcurrentDictionary<ISymbol, ImmutableArray<AllocationFinding>> _summaryCache = new(
         SymbolEqualityComparer.Default);
 
     internal NativeRegionManagedAllocationAnalysis(
@@ -47,16 +46,18 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             _runtimeAssembly)
                 ? leaseInitializer
                 : null;
-        AddCanonicalAllocations(symbols.Region, symbols.Local);
-        AddCanonicalAllocations(symbols.Arena, symbols.ArenaLease);
-        AddCanonicalAllocations(
-            symbols.ConcurrentArena,
-            symbols.ConcurrentArenaLease);
-        AddCanonicalAllocations(symbols.Pool, symbols.Pooled);
-        AddCanonicalAllocations(symbols.PreparedPool, symbols.PreparedPooled);
-        AddCanonicalAllocations(
-            symbols.ConcurrentPool,
-            symbols.ConcurrentPooled);
+        foreach ((INamedTypeSymbol? ownerType, INamedTypeSymbol? resultType) in new[]
+        {
+            (symbols.Region, symbols.Local),
+            (symbols.Arena, symbols.ArenaLease),
+            (symbols.ConcurrentArena, symbols.ConcurrentArenaLease),
+            (symbols.Pool, symbols.Pooled),
+            (symbols.PreparedPool, symbols.PreparedPooled),
+            (symbols.ConcurrentPool, symbols.ConcurrentPooled)
+        })
+        {
+            AddCanonicalAllocations(ownerType, resultType);
+        }
     }
 
     internal void Register(CompilationStartAnalysisContext context)
@@ -98,15 +99,11 @@ internal sealed class NativeRegionManagedAllocationAnalysis
     {
         context.CancellationToken.ThrowIfCancellationRequested();
         IOperation operation = context.Operation;
-        if (IsDeferredOperation(operation.Syntax, declarationSyntax: null))
-        {
-            return;
-        }
-
         if (!TryGetActiveRegion(
             operation.Syntax,
             context.CancellationToken,
-            out RegionScope region))
+            out RegionScope region)
+            || IsDeferredOperation(operation.Syntax, declarationSyntax: null))
         {
             return;
         }
@@ -147,21 +144,19 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         ImmutableArray<IMethodSymbol> sourceMethods = ResolveSourceMethods(
             invocation,
             context.CancellationToken);
-        HashSet<string> stateMachines = new(StringComparer.Ordinal);
+        bool reportedAsync = false;
+        bool reportedIterator = false;
         HashSet<AllocationFinding> findings = [];
         foreach (IMethodSymbol sourceMethod in sourceMethods)
         {
-            if (!SymbolEqualityComparer.Default.Equals(
-                    sourceMethod.ContainingAssembly,
-                    _compilation.Assembly)
-                || sourceMethod.DeclaringSyntaxReferences.Length == 0)
+            if (!IsSourceMethod(sourceMethod))
             {
                 continue;
             }
 
-            if (sourceMethod.IsAsync
-                && stateMachines.Add("async state-machine creation"))
+            if (sourceMethod.IsAsync && !reportedAsync)
             {
+                reportedAsync = true;
                 Report(
                     context,
                     invocation.Syntax,
@@ -171,8 +166,9 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             }
 
             if (IsIterator(sourceMethod, context.CancellationToken)
-                && stateMachines.Add("iterator state-machine creation"))
+                && !reportedIterator)
             {
+                reportedIterator = true;
                 Report(
                     context,
                     invocation.Syntax,
@@ -225,10 +221,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
                 context.CancellationToken);
             foreach (IMethodSymbol sourceMethod in sourceMethods)
             {
-                if (!SymbolEqualityComparer.Default.Equals(
-                        sourceMethod.ContainingAssembly,
-                        _compilation.Assembly)
-                    || sourceMethod.DeclaringSyntaxReferences.Length == 0)
+                if (!IsSourceMethod(sourceMethod))
                 {
                     continue;
                 }
@@ -263,6 +256,12 @@ internal sealed class NativeRegionManagedAllocationAnalysis
 , "Supprocom.NativeAllocationManagement", StringComparison.Ordinal);
     }
 
+    private bool IsSourceMethod(IMethodSymbol method) =>
+        SymbolEqualityComparer.Default.Equals(
+            method.ContainingAssembly,
+            _compilation.Assembly)
+        && method.DeclaringSyntaxReferences.Length != 0;
+
     private bool IsCanonicalAllocation(IMethodSymbol method)
     {
         return _canonicalAllocations.Contains(method.OriginalDefinition);
@@ -289,22 +288,13 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         CancellationToken cancellationToken,
         HashSet<ISymbol>? activeResolutions = null)
     {
-        IOperation? value = Unwrap(operation);
-        if (value is IDelegateCreationOperation delegateCreation)
+        ImmutableArray<IMethodSymbol> direct = GetDirectDelegateSources(operation);
+        if (!direct.IsDefaultOrEmpty)
         {
-            return ToMethodArray(GetDelegateTargetMethod(
-                delegateCreation.Target));
+            return direct;
         }
 
-        IMethodSymbol? directMethod = value is null
-            ? null
-            : GetDelegateTargetMethod(value);
-        if (directMethod is not null)
-        {
-            return [directMethod];
-        }
-
-        if (value is ILocalReferenceOperation localReference)
+        if (Unwrap(operation) is ILocalReferenceOperation localReference)
         {
             activeResolutions ??= new HashSet<ISymbol>(
                 SymbolEqualityComparer.Default);
@@ -539,7 +529,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
                     break;
 
                 case ISimpleAssignmentOperation assignment
-                    when IsExactLocalReference(
+                    when IsExactSymbolReference(
                         assignment.Target,
                         local):
                     ReplaceWithAssignedSource(
@@ -573,24 +563,13 @@ internal sealed class NativeRegionManagedAllocationAnalysis
     {
         return operation switch
         {
-            ISimpleAssignmentOperation assignment =>
-                ReferencesLocal(assignment.Target, local)
-                || assignment.IsRef
-                    && ReferencesLocal(assignment.Value, local),
-            ICompoundAssignmentOperation assignment =>
-                ReferencesLocal(assignment.Target, local),
-            IDeconstructionAssignmentOperation assignment =>
-                ReferencesLocal(assignment.Target, local),
             IVariableDeclaratorOperation declarator =>
                 SymbolEqualityComparer.Default.Equals(
                     declarator.Symbol,
                     local)
                 && declarator.Initializer is not null,
-            IArgumentOperation argument =>
-                IsWritableReference(argument.Parameter)
-                && ReferencesLocal(argument.Value, local),
             IInvocationOperation => true,
-            _ => false
+            _ => IsSymbolMutation(operation, local)
         };
     }
 
@@ -619,7 +598,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             {
                 if (argument.Parameter is not IParameterSymbol parameter
                     || !IsWritableReference(parameter)
-                    || !ReferencesLocal(argument.Value, local)
+                    || !ReferencesSymbol(argument.Value, local)
                     || parameter.Ordinal < 0
                     || parameter.Ordinal >= sourceMethod.Parameters.Length)
                 {
@@ -892,27 +871,6 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             && expressionStatement.Expression.Span.Equals(mutation.Span);
     }
 
-    private static bool IsExactLocalReference(
-        IOperation operation,
-        ILocalSymbol local)
-    {
-        return Unwrap(operation) is ILocalReferenceOperation reference
-            && SymbolEqualityComparer.Default.Equals(
-                reference.Local,
-                local);
-    }
-
-    private static bool ReferencesLocal(
-        IOperation operation,
-        ILocalSymbol local)
-    {
-        return operation.DescendantsAndSelf()
-            .OfType<ILocalReferenceOperation>()
-            .Any(reference => SymbolEqualityComparer.Default.Equals(
-                reference.Local,
-                local));
-    }
-
     private static IOperation? GetOriginalAssignedValue(
         ISimpleAssignmentOperation assignment,
         ILocalSymbol local,
@@ -955,16 +913,9 @@ internal sealed class NativeRegionManagedAllocationAnalysis
     private static ImmutableArray<IMethodSymbol> GetDirectDelegateSources(
         IOperation? operation)
     {
-        IOperation? value = Unwrap(operation);
-        if (value is IDelegateCreationOperation delegateCreation)
-        {
-            return ToMethodArray(GetDelegateTargetMethod(
-                delegateCreation.Target));
-        }
-
-        return value is null
+        return operation is null
             ? []
-            : ToMethodArray(GetDelegateTargetMethod(value));
+            : ToMethodArray(GetDelegateTargetMethod(operation));
     }
 
     private static ImmutableArray<IMethodSymbol> ToMethodArray(
@@ -988,6 +939,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         IOperation? value = Unwrap(target);
         return value switch
         {
+            IDelegateCreationOperation delegateCreation => GetDelegateTargetMethod(delegateCreation.Target),
             IAnonymousFunctionOperation anonymous => anonymous.Symbol,
             IMethodReferenceOperation methodReference => methodReference.Method,
             _ => null
@@ -998,12 +950,9 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         IMethodSymbol method,
         CancellationToken cancellationToken)
     {
-        lock (_summaryGate)
+        if (_summaryCache.TryGetValue(method, out ImmutableArray<AllocationFinding> cached))
         {
-            if (_summaryCache.TryGetValue(method, out ImmutableArray<AllocationFinding> cached))
-            {
-                return cached;
-            }
+            return cached;
         }
 
         ImmutableArray<AllocationFinding>.Builder findings = ImmutableArray.CreateBuilder<AllocationFinding>();
@@ -1038,11 +987,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         ImmutableArray<AllocationFinding> result = findings
             .Distinct()
             .ToImmutableArray();
-        lock (_summaryGate)
-        {
-            _summaryCache[method] = result;
-        }
-
+        _summaryCache[method] = result;
         return result;
     }
 
@@ -1354,12 +1299,9 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         SyntaxTree tree,
         CancellationToken cancellationToken)
     {
-        lock (_scopeGate)
+        if (_scopeCache.TryGetValue(tree, out ImmutableArray<RegionScope> cached))
         {
-            if (_scopeCache.TryGetValue(tree, out ImmutableArray<RegionScope> cached))
-            {
-                return cached;
-            }
+            return cached;
         }
 
         SyntaxNode root = tree.GetRoot(cancellationToken);
@@ -1404,11 +1346,7 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         ImmutableArray<RegionScope> result = scopes
             .OrderBy(scope => scope.Start)
             .ToImmutableArray();
-        lock (_scopeGate)
-        {
-            _scopeCache[tree] = result;
-        }
-
+        _scopeCache[tree] = result;
         return result;
     }
 
@@ -1446,23 +1384,15 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             StatementSyntax? siteStatement = site.AncestorsAndSelf()
                 .OfType<StatementSyntax>()
                 .FirstOrDefault(statement => ReferenceEquals(statement.Parent, block));
-            if (siteStatement is null)
+            if (siteStatement is not null
+                && HasEarlierDispose(
+                    block.Statements,
+                    siteStatement,
+                    scope,
+                    model,
+                    cancellationToken))
             {
-                continue;
-            }
-
-            foreach (ExpressionStatementSyntax statement in block.Statements
-                .OfType<ExpressionStatementSyntax>()
-                .Where(statement => statement.SpanStart >= scope.Start
-                    && statement.SpanStart < siteStatement.SpanStart))
-            {
-                if (model.GetOperation(
-                    statement.Expression,
-                    cancellationToken) is IInvocationOperation invocation
-                    && IsRegionDispose(invocation, scope.Symbol))
-                {
-                    return true;
-                }
+                return true;
             }
         }
 
@@ -1520,9 +1450,16 @@ internal sealed class NativeRegionManagedAllocationAnalysis
             .Where(statement => statement.SpanStart >= scope.Start
                 && statement.SpanStart < siteStatement.SpanStart))
         {
-            if (model.GetOperation(
-                statement.Expression,
-                cancellationToken) is IInvocationOperation invocation
+            if (statement.Expression is InvocationExpressionSyntax
+                {
+                    Expression: MemberAccessExpressionSyntax
+                    {
+                        Name.Identifier.ValueText: "Dispose"
+                    }
+                }
+                && model.GetOperation(
+                    statement.Expression,
+                    cancellationToken) is IInvocationOperation invocation
                 && IsRegionDispose(invocation, scope.Symbol))
             {
                 return true;
@@ -1579,23 +1516,10 @@ internal sealed class NativeRegionManagedAllocationAnalysis
 
     private static bool IsIterator(
         IMethodSymbol method,
-        CancellationToken cancellationToken)
-    {
-        foreach (SyntaxReference reference in method.DeclaringSyntaxReferences)
-        {
-            SyntaxNode declaration = reference.GetSyntax(cancellationToken);
-            foreach (YieldStatementSyntax yield in declaration.DescendantNodes()
-                .OfType<YieldStatementSyntax>())
-            {
-                if (!IsDeferredOperation(yield, declaration))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
+        CancellationToken cancellationToken) =>
+        method.DeclaringSyntaxReferences.Any(reference =>
+            NativeAnalyzerHelpers.HasDirectYield(
+                reference.GetSyntax(cancellationToken)));
 
     private static IOperation? Unwrap(IOperation? operation)
     {
