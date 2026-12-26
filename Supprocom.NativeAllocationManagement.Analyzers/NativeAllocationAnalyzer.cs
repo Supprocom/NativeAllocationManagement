@@ -149,42 +149,40 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             Pool = compilation.GetTypeByMetadataName(
                 Namespace + "NativePool`1");
             IAssemblySymbol? runtimeAssembly = Pool?.ContainingAssembly;
-            if (runtimeAssembly is null)
+            if (runtimeAssembly is not null)
             {
-                return;
+                INamedTypeSymbol? Type(string name) =>
+                    runtimeAssembly.GetTypeByMetadataName(Namespace + name);
+
+                Region = Type("NativeRegion");
+                ConcurrentPool = Type("NativeConcurrentPool`1");
+                Arena = Type("NativeArena");
+                ConcurrentArena = Type("NativeConcurrentArena");
+                Pooled = Type("Pooled`1");
+                PreparedPool = Type("NativePreparedPool`1");
+                PreparedPooled = Type("PreparedPooled`1");
+                ConcurrentPooled = Type("ConcurrentPooled`1");
+                Local = Type("Local`1");
+                ArenaLease = Type("ArenaLease`1");
+                ConcurrentArenaLease = Type("ConcurrentArenaLease`1");
+                Transfer = Type("NativeTransfer`1");
+                Reservation = Type("NativeMemoryReservation`1");
+                MemoryBudget = Type("NativeMemoryBudget");
+                Layout = Type("NativeLayout");
+                LayoutOwner = Type("NativeLayoutOwner");
+                LayoutReservation = Type("NativeLayoutReservation");
+                LayoutView = Type("NativeLayoutView");
+                LayoutWriter = Type("NativeLayoutWriter");
+                Shared = Type("NativeShared`1");
+                Weak = Type("NativeWeak`1");
+                ReadOnlyLeaseView = Type("NativeReadOnlyLeaseView`1");
+                Builder = Type("NativeBuilder`1");
+                BuilderPairBorrowAction = Type("NativeBuilderPairBorrowAction`1");
+                Workspace = Type("NativeWorkspace`1");
+                LeaseView = Type("NativeLeaseView`1");
+                PoolPreparation = Type("NativePoolPreparation");
+                LeaseOperations = Type("NativeLeaseOperations");
             }
-
-            INamedTypeSymbol? Type(string name) =>
-                runtimeAssembly.GetTypeByMetadataName(Namespace + name);
-
-            Region = Type("NativeRegion");
-            ConcurrentPool = Type("NativeConcurrentPool`1");
-            Arena = Type("NativeArena");
-            ConcurrentArena = Type("NativeConcurrentArena");
-            Pooled = Type("Pooled`1");
-            PreparedPool = Type("NativePreparedPool`1");
-            PreparedPooled = Type("PreparedPooled`1");
-            ConcurrentPooled = Type("ConcurrentPooled`1");
-            Local = Type("Local`1");
-            ArenaLease = Type("ArenaLease`1");
-            ConcurrentArenaLease = Type("ConcurrentArenaLease`1");
-            Transfer = Type("NativeTransfer`1");
-            Reservation = Type("NativeMemoryReservation`1");
-            MemoryBudget = Type("NativeMemoryBudget");
-            Layout = Type("NativeLayout");
-            LayoutOwner = Type("NativeLayoutOwner");
-            LayoutReservation = Type("NativeLayoutReservation");
-            LayoutView = Type("NativeLayoutView");
-            LayoutWriter = Type("NativeLayoutWriter");
-            Shared = Type("NativeShared`1");
-            Weak = Type("NativeWeak`1");
-            ReadOnlyLeaseView = Type("NativeReadOnlyLeaseView`1");
-            Builder = Type("NativeBuilder`1");
-            BuilderPairBorrowAction = Type("NativeBuilderPairBorrowAction`1");
-            Workspace = Type("NativeWorkspace`1");
-            LeaseView = Type("NativeLeaseView`1");
-            PoolPreparation = Type("NativePoolPreparation");
-            LeaseOperations = Type("NativeLeaseOperations");
         }
 
         internal INamedTypeSymbol Disposable { get; }
@@ -5487,23 +5485,21 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     syntax,
                     "copy")
             };
-            if (!active)
+            if (active)
             {
-                return;
+                Report(
+                    transfer.Kind switch
+                    {
+                        OwnershipKind.Builder =>
+                            NativeAllocationDiagnosticDescriptors.BuilderAlias,
+                        OwnershipKind.Workspace or OwnershipKind.WorkspaceBorrow =>
+                            NativeAllocationDiagnosticDescriptors.WorkspaceAlias,
+                        _ => NativeAllocationDiagnosticDescriptors.TransferAlias
+                    },
+                    syntax,
+                    transfer.DisplayName,
+                    destination);
             }
-
-            Report(
-                transfer.Kind switch
-                {
-                    OwnershipKind.Builder =>
-                        NativeAllocationDiagnosticDescriptors.BuilderAlias,
-                    OwnershipKind.Workspace or OwnershipKind.WorkspaceBorrow =>
-                        NativeAllocationDiagnosticDescriptors.WorkspaceAlias,
-                    _ => NativeAllocationDiagnosticDescriptors.TransferAlias
-                },
-                syntax,
-                transfer.DisplayName,
-                destination);
         }
 
         private void ReportUnknownCopy(

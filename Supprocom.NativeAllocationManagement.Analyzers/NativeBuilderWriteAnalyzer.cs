@@ -1261,29 +1261,25 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         public override void VisitAnonymousFunction(
             IAnonymousFunctionOperation operation)
         {
-            if (ReportCaptured(
+            if (!ReportCaptured(
                 operation.Syntax,
                 operation.Body,
                 "a nested callback"))
             {
-                return;
+                base.VisitAnonymousFunction(operation);
             }
-
-            base.VisitAnonymousFunction(operation);
         }
 
         public override void VisitLocalFunction(
             ILocalFunctionOperation operation)
         {
-            if (ReportCaptured(
+            if (!ReportCaptured(
                 operation.Syntax,
                 operation.Body,
                 "a nested local function"))
             {
-                return;
+                base.VisitLocalFunction(operation);
             }
-
-            base.VisitLocalFunction(operation);
         }
 
         protected abstract bool ReportCaptured(
