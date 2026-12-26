@@ -46,6 +46,8 @@ public readonly ref struct NativeLeaseView<T>
             nint address = allocation.CachedAddress;
             if (address != 0)
             {
+                // UGG override: UGG4002
+                // Why: The cached record holds its storage address as an integer; this makes a typed span over it.
                 values = new Span<T>((void*)address, allocation.Length);
             }
             else

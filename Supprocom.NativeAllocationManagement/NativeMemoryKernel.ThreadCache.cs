@@ -754,9 +754,10 @@ internal sealed partial class NativeOwnerKernel
     }
 
     // The storage of a cached lease, which holds values without references.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+
     // UGG override: UGG4002
     // Why: The cached record holds its storage address as an integer; this makes a typed span over it.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static unsafe Span<T> CachedSpan<T>(NativeAllocation allocation, int length) =>
         new((void*)allocation.CachedAddress, length);
 

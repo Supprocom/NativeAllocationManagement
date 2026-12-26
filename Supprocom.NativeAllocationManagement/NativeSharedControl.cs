@@ -429,9 +429,10 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
     }
 
     // Any slot maps into the stripes, so no bounds check reads the array header.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+
     // UGG override: UGG4003
     // Why: The state tested before this statement is set together with this field.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref int ReaderCount(int slot) =>
         ref _readerMask == 0
             ? ref _activeReads

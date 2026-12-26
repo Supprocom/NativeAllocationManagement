@@ -170,8 +170,6 @@ public readonly struct NativeTransfer<T> : IDisposable
 internal partial class NativeTransferControl<T>
     where T : unmanaged
 {
-    // UGG override: UGG7001
-    // Why: A state value; it only has to differ from the other states.
     private protected const int Active = 1;
     private protected const int Moving = 2;
     private const int Moved = 3;
@@ -183,6 +181,9 @@ internal partial class NativeTransferControl<T>
 
     // The authority version and the state share one word, so a claim is one
     // compare-and-swap for one version and a stale copy never writes here.
+
+    // UGG override: UGG7001
+    // Why: The state values fit in four bits beside the authority version in one word.
     private protected const int StateBits = 4;
     private const long StateMask = (1L << StateBits) - 1;
     internal const long MaxAuthorityVersion = long.MaxValue >> StateBits;

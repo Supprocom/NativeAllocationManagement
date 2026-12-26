@@ -270,6 +270,9 @@ internal sealed class NativePoolThreadCache
     // An entry of FreeEntries. Callers pass an index below FreeCount, which is
     // never above FreeCapacity: every AddFree is preceded by a FreeCount <
     // FreeCapacity test (or a spill that makes room).
+
+    // UGG override: UGG4002
+    // Why: Each inline entry stores one 64-bit word holding capacity and slot; reinterpreting the inline buffer reads that element without a bounds check.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref long FreeAt(int index) =>
         ref Unsafe.Add(ref Unsafe.As<FreeEntryArray, long>(ref FreeEntries), index);

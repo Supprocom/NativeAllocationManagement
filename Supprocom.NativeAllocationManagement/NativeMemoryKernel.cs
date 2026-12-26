@@ -11758,7 +11758,9 @@ internal sealed partial class NativeOwnerKernel
             operation,
             activeOperationCount,
             allocationId,
-            _lifecycle);
+            _lifecycle,
+            0,
+            0);
 
     private NativeAllocationStateException CreateStateException(string operation, string reason, long allocationId) =>
         new(
