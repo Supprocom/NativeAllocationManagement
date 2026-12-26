@@ -178,6 +178,8 @@ public ref struct NativeSequentialLeaseWriter<T>
         _initializedLength = destination + 1;
     }
 
+    // UGG override: UGG4003
+    // Why: Only element types with references reach this, through writers made with an allocation record; a default writer refuses first.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private T GetValue(int index) =>
         _allocation!.GetValue<T>(index);
@@ -185,12 +187,16 @@ public ref struct NativeSequentialLeaseWriter<T>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void SetInitialValue(int index, T value)
     {
+        // UGG override: UGG4003
+        // Why: Only element types with references reach this, through writers made with an allocation record; a default writer refuses first.
         _allocation!.SetInitialValue(index, value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void SetValue(int index, T value)
     {
+        // UGG override: UGG4003
+        // Why: Only element types with references reach this, through writers made with an allocation record; a default writer refuses first.
         _allocation!.SetValue(index, value);
     }
 }

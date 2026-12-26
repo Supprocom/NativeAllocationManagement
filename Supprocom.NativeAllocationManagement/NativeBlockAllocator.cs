@@ -13,6 +13,8 @@ internal static unsafe class NativeBlockAllocator
 
     // Callers own their checked typed extent. The physical acquisition and
     // rollback have one body, without a generic forwarding call in Tier0.
+    // UGG override: UGG7002
+    // Why: With zero, an owner number is taken before memory is acquired.
     internal static NativeBlock Allocate(
         nuint byteLength,
         string ownerKind,
@@ -99,7 +101,7 @@ internal static unsafe class NativeBlockAllocator
         bool throwOnBudgetFailure,
         out NativeBlock replacement,
         out int capacity,
-        long ownerId = 0)
+        long ownerId)
         where T : unmanaged
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minimumCapacity);
@@ -263,6 +265,8 @@ internal static unsafe class NativeBlockAllocator
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "This boundary captures any failure to preserve cleanup and report the original error.")]
     internal static void Free(NativeBlock block)
     {
+        // UGG override: UGG3105
+        // Why: A block that never received memory has nothing to free.
         if (block.Pointer == IntPtr.Zero)
         {
             return;
@@ -277,6 +281,8 @@ internal static unsafe class NativeBlockAllocator
                 detached: false,
                 block.MetricsEpoch);
         }
+        // UGG override: UGG3106
+        // Why: The memory is already freed and only the accounting record remains, so its failure isn't thrown out of the free.
         catch
         {
             // Diagnostics cannot restore storage after the physical free.
@@ -307,6 +313,8 @@ internal static unsafe class NativeBlockAllocator
     }
 }
 
+// UGG override: UGG7002
+// Why: Zero is the owner number of an empty block that was given none.
 [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
 internal readonly record struct NativeBlock(
     IntPtr Pointer,

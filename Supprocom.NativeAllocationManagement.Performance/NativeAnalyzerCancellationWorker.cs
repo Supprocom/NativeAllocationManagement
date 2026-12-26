@@ -56,6 +56,8 @@ internal static class NativeAnalyzerCancellationWorker
         {
             await cancellation.CancelAsync().ConfigureAwait(false);
             try { _ = await analysis.ConfigureAwait(false); }
+            // UGG override: UGG3106
+            // Why: Cancellation was requested after a hang, so this exception is expected; the timeout is rethrown next.
             catch (OperationCanceledException) { }
             throw;
         }
@@ -75,6 +77,8 @@ internal static class NativeAnalyzerCancellationWorker
         ImmutableArray<Diagnostic> followUp = await compilation.WithAnalyzers(
             ImmutableArray.Create<DiagnosticAnalyzer>(new NativeAllocationAnalyzer(), new NativeBuilderWriteAnalyzer()))
             .GetAnalyzerDiagnosticsAsync(CancellationToken.None).ConfigureAwait(false);
+        // UGG override: UGG4003
+        // Why: The name of a loaded compiler assembly always carries a version.
         return new(typeof(CSharpCompilation).Assembly.GetName().Version!.ToString(),
             compilation.SyntaxTrees.Length, probe.NativeOperationBlocks,
             operation, true, cancelled, latency,
@@ -106,6 +110,8 @@ internal static class NativeAnalyzerCancellationWorker
 #pragma warning disable RS1012 // The private entry observer requests cancellation; it intentionally registers no diagnostic/end action and performs no artificial no-op work.
             context.RegisterOperationBlockStartAction(observation =>
             {
+                // UGG override: UGG3105
+                // Why: Only an operation block that uses a library type may trigger the cancellation that is measured here.
                 if (!observation.OperationBlocks.Any(ContainsNativeType)) return;
                 Interlocked.Increment(ref _nativeOperationBlocks);
                 if (Interlocked.CompareExchange(ref _triggerClaimed, 1, 0) != 0) return;

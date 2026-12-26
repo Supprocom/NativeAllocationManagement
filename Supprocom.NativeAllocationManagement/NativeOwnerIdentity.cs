@@ -4,6 +4,8 @@ namespace Supprocom.NativeAllocationManagement;
 
 internal static class NativeOwnerIdentity
 {
+    // UGG override: UGG7001
+    // Why: A thread reserves identities in blocks so that it rarely touches the shared counter.
     private const long BlockSize = 1024;
     private static long _claimedIds;
 

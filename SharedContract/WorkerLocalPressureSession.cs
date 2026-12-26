@@ -4,6 +4,8 @@ namespace Supprocom.NativeAllocationManagement.Demos.VoxelChunkPipeline.SharedCo
 
 public sealed class WorkerLocalPressureSession : IPressureProfileSession
 {
+    // UGG override: UGG7001
+    // Why: This is the most workers a session uses when the constructor's caller names no other maximum.
     private const int DefaultMaximumWorkerCount = 4;
     private readonly WorkerSlot[] _workers;
     private PressureChunkPlanEntry[] _canonicalPlan = [];
@@ -13,6 +15,8 @@ public sealed class WorkerLocalPressureSession : IPressureProfileSession
     private int _planSeed;
     private int _disposed;
 
+    // UGG override: UGG7002
+    // Why: A caller that names no maximum gets at most four workers, and never more than the processor count.
     public WorkerLocalPressureSession(
         string implementation,
         Func<IPressureProfileSession> workerFactory,
@@ -24,6 +28,8 @@ public sealed class WorkerLocalPressureSession : IPressureProfileSession
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(
             maximumWorkerCount);
         Implementation = implementation;
+        // UGG override: UGG3104, UGG7001
+        // Why: The session creates no more workers than the machine has processors, and no more than the caller's maximum. One is the floor for the processor count, so the session always has at least one worker.
         int workerCount = Math.Min(
             maximumWorkerCount,
             Math.Max(1, Environment.ProcessorCount));
@@ -225,6 +231,8 @@ public sealed class WorkerLocalPressureSession : IPressureProfileSession
                 "The worker set requires a warmup capacity plan.");
         }
 
+        // UGG override: UGG7001
+        // Why: At least 16 MiB, or an eighth of the memory cap if larger, is kept back from the workers for the process.
         long processReserve = Math.Max(
             16L * 1024 * 1024,
             request.CgroupCapBytes / 8);
@@ -243,6 +251,8 @@ public sealed class WorkerLocalPressureSession : IPressureProfileSession
             _workers.Length,
             plan.Length);
         for (int candidate = maximumCount;
+            // UGG override: UGG7001
+            // Why: At least one worker must be tried.
             candidate >= 1;
             candidate--)
         {
@@ -383,6 +393,8 @@ public sealed class WorkerLocalPressureSession : IPressureProfileSession
         long workerBudgetBytes,
         int workerIndex)
     {
+        // UGG override: UGG7001
+        // Why: Each worker keeps a retention depth of at least one, even when there are more workers than the depth.
         int workerRetentionDepth = Math.Max(
             1,
             (request.RetentionDepth
@@ -502,6 +514,8 @@ public sealed class WorkerLocalPressureSession : IPressureProfileSession
             executions.FirstOrDefault(
                 static execution =>
                     execution.Failure is not null);
+        // UGG override: UGG4003
+        // Why: The filter just before keeps only executions with a result, and a result once set is never cleared.
         PressureProfileResult[] results = executions
             .Where(
                 static execution =>
@@ -728,6 +742,8 @@ public sealed class WorkerLocalPressureSession : IPressureProfileSession
                     "A partition produced more than one worker diagnostic.");
             }
 
+            // UGG override: UGG7001
+            // Why: Each partition has at most one diagnostic.
             PressureWorkerDiagnostic inner = workerDiagnostics is { Count: 1 }
                 ? workerDiagnostics[0]
                 : default;

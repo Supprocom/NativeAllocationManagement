@@ -280,6 +280,8 @@ public static partial class NativeLeaseOperations
         }
     }
 
+    // UGG override: UGG7002
+    // Why: Zero when no source in the target arena has to be checked again.
     private static void InitializeScopedCore<
         TSource,
         TFirst,
@@ -328,6 +330,8 @@ public static partial class NativeLeaseOperations
                 NativeTypeLayout.StorageSize<TFourth>(),
                 NativeTypeLayout.Alignment<TFourth>(),
                 NativeTypeLayout.ContainsReferences<TFourth>(),
+                continueExistingGroup: false,
+                useSingleInitializationAdmission: true,
                 sourceGeneration: sourceGeneration,
                 sourceAllocation: sourceAllocation,
                 sourceGenerationNumber: sourceGenerationNumber,
@@ -482,6 +486,8 @@ public static partial class NativeLeaseOperations
         }
     }
 
+    // UGG override: UGG7002
+    // Why: Zero when no source in the target arena has to be checked again.
     private static void InitializeScopedSpanCore<
         TSource,
         TFirst,
@@ -534,6 +540,8 @@ public static partial class NativeLeaseOperations
                 NativeTypeLayout.StorageSize<TFourth>(),
                 NativeTypeLayout.Alignment<TFourth>(),
                 fourthContainsReferences: false,
+                continueExistingGroup: false,
+                useSingleInitializationAdmission: true,
                 sourceGeneration: sourceGeneration,
                 sourceAllocation: sourceAllocation,
                 sourceGenerationNumber: sourceGenerationNumber,
@@ -699,6 +707,8 @@ public static partial class NativeLeaseOperations
         }
     }
 
+    // UGG override: UGG7002
+    // Why: Zero when no source in the target arena has to be checked again.
     private static void InitializeScopedOctupleSpanCore<
         TSource,
         TFirst,

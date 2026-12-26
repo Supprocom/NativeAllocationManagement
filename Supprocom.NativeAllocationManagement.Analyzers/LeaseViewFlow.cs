@@ -152,6 +152,8 @@ internal static class LeaseViewFlow
         // A capture that is also read as a value is a copy (`t with { F = v }` assigns into one): it stands for itself.
         // A capture of an assignment target or `out` argument (capturing is no use), or of a `ref` argument or mutable
         // ref struct receiver (capturing is a use), stands for the variable it captured.
+        // UGG override: UGG7001
+        // Why: A capture is replaced only when exactly one value was captured; with more there is no single variable to stand for it.
         internal IOperation? Substitute(CaptureId id) =>
             (_targets.Contains(id) || _aliases.Contains(id)) && !_copies.Contains(id) && CapturedValues(id).Length == 1
             && Unwrap(CapturedValues(id)[0]) is ILocalReferenceOperation or IParameterReferenceOperation or IDeclarationExpressionOperation
@@ -219,6 +221,8 @@ internal static class LeaseViewFlow
                     IRecursivePatternOperation recursive => recursive.DeclaredSymbol,
                     _ => null
                 };
+                // UGG override: UGG1003
+                // Why: Other patterns declare no symbol, so they arrive as null and the type test skips them.
                 if (declared is ILocalSymbol local && Symbols.IsLease(local.Type) && !assigned.Contains(local)
                     && ResolveSymbols(test.Value) is { Length: 1 } sources
                     && sources[0] is ILocalSymbol or IParameterSymbol or IFieldSymbol && !assigned.Contains(sources[0]))
@@ -309,6 +313,8 @@ internal static class LeaseViewFlow
                     continue;
                 }
 
+                // UGG override: UGG4003
+                // Why: A try region is always nested in a try-and-catch or try-and-finally region, which is its enclosing region.
                 foreach (ControlFlowRegion handler in tryRegion.EnclosingRegion!.NestedRegions)
                 {
                     if (handler.Kind == ControlFlowRegionKind.Finally)
@@ -468,6 +474,8 @@ internal static class LeaseViewFlow
         private void ProcessBlock(Scope scope, int ordinal)
         {
             BasicBlock block = _graph.Blocks[ordinal];
+            // UGG override: UGG4003
+            // Why: A block is queued only after its entry state is stored, and a stored entry state is never cleared.
             FlowState state = scope.Entry[ordinal - scope.First]!.Clone();
             Walker walker = new(this, state);
             walker.VisitBlock(block);
@@ -513,6 +521,8 @@ internal static class LeaseViewFlow
         {
             First = first;
             Last = last;
+            // UGG override: UGG7001
+            // Why: The range includes both ends.
             Entry = new FlowState?[last - first + 1];
         }
 
@@ -616,6 +626,8 @@ internal static class LeaseViewFlow
             switch (op)
             {
                 case ILocalReferenceOperation or IParameterReferenceOperation or IInstanceReferenceOperation:
+                    // UGG override: UGG4002
+                    // Why: VariableOf gives null for a lease or for anything that names no variable, and then nothing is read.
                     return VariableOf(op) is { } variable && (!byRef || IsRefVariable(variable)) ? Read(variable) : None;
                 case IFlowCaptureReferenceOperation capture:
                     return Read(capture.Id);
@@ -627,7 +639,7 @@ internal static class LeaseViewFlow
                     or ICollectionExpressionOperation:
                     return None;
                 case IInvocationOperation or IPropertyReferenceOperation or IObjectCreationOperation:
-                    return Symbols.IsTracked(op.Type) || (byRef && ReturnsRef(op)) ? Inputs(op) : None;
+                    return Symbols.IsTracked(op.Type) || (byRef && ReturnsRef(op)) ? Inputs(op, ParameterFlows.Result) : None;
                 case IBinaryOperation { OperatorMethod: { } binary } binaryOperation:
                     return OperatorCarry(binary, binaryOperation.LeftOperand, binaryOperation.RightOperand);
                 case IUnaryOperation { OperatorMethod: { } unary } unaryOperation:
@@ -657,7 +669,7 @@ internal static class LeaseViewFlow
 
         // The compiler's rule: what can a call's output point into? A method of this compilation passes on only what
         // its body lets reach that output.
-        private ImmutableHashSet<SpanFact> Inputs(IOperation call, int output = ParameterFlows.Result)
+        private ImmutableHashSet<SpanFact> Inputs(IOperation call, int output)
         {
             IOperation? instance = null;
             ImmutableArray<IArgumentOperation> arguments = [];
@@ -808,6 +820,8 @@ internal static class LeaseViewFlow
             member.GetAttributes().Concat((member as IPropertySymbol)?.GetMethod?.GetAttributes() ?? [])
                 .Any(attribute => string.Equals(attribute.AttributeClass?.Name, "UnscopedRefAttribute", StringComparison.Ordinal));
 
+        // UGG override: UGG4002
+        // Why: A variable is a symbol, a capture id or a marker object, which share no type but object; this test tells them apart.
         private static bool IsRefVariable(object variable) =>
             variable == Flow.This || variable is ILocalSymbol { RefKind: not RefKind.None } or IParameterSymbol { RefKind: not RefKind.None };
 
@@ -843,6 +857,8 @@ internal static class LeaseViewFlow
                 return (inner.Variable, inner.Path.Add(field), inner.Root);
             }
 
+            // UGG override: UGG4002
+            // Why: VariableOf gives null when the expression names no variable, and then there is no path to return.
             return VariableOf(op) is { } variable ? (variable, ImmutableArray<IFieldSymbol>.Empty, op.Type) : null;
         }
 
@@ -866,6 +882,8 @@ internal static class LeaseViewFlow
         }
 
         // What a store into this variable of a traced body hands to the caller.
+        // UGG override: UGG4002
+        // Why: A variable is a symbol, a capture id or a marker object, which share no type but object; this test tells them apart.
         private static int? OutputOf(object variable, IMethodSymbol traced) =>
             variable == Flow.This ? ParameterFlows.This
             : variable is IParameterSymbol { RefKind: RefKind.Ref or RefKind.Out } parameter
@@ -875,6 +893,8 @@ internal static class LeaseViewFlow
         private ImmutableHashSet<SpanFact> Entry(object variable, ImmutableArray<IFieldSymbol> path) =>
             _state.Map.TryGetValue(new Key(variable, path), out ImmutableHashSet<SpanFact>? facts) ? facts : None;
 
+        // UGG override: UGG4002
+        // Why: A variable is a symbol, a capture id or a marker object, which share no type but object; this test tells them apart.
         private IEnumerable<object> Members(object variable) =>
             variable is ISymbol symbol && _flow.GroupOf(symbol) is { } group ? group.Cast<object>() : [variable];
 
@@ -883,6 +903,8 @@ internal static class LeaseViewFlow
         private void Write(object variable, ImmutableArray<IFieldSymbol> path, ITypeSymbol? root, ImmutableHashSet<SpanFact> facts, bool add = false)
         {
             path = Key.Normal(path);
+            // UGG override: UGG4002
+            // Why: A variable is a symbol, a capture id or a marker object, which share no type but object; this test tells them apart.
             bool grouped = variable is ISymbol symbol && _flow.GroupOf(symbol) is not null;
             foreach (object member in Members(variable))
             {
@@ -997,6 +1019,8 @@ internal static class LeaseViewFlow
                     ApplyCall(deconstruction);
                     foreach (IOperation part in deconstruction.Target.DescendantsAndSelf())
                     {
+                        // UGG override: UGG4002
+                        // Why: VariableOf gives null for a lease or for a part that names no variable, and such a part is not assigned.
                         if (Symbols.IsRefLike(part.Type) && VariableOf(part) is { } deconstructed)
                         {
                             Assign(deconstructed, Carry(deconstruction.Value, false));
@@ -1074,6 +1098,8 @@ internal static class LeaseViewFlow
 
         private void Use(IOperation reference, object? variable, ImmutableArray<IFieldSymbol> path = default)
         {
+            // UGG override: UGG4002
+            // Why: A missing variable, a pointer null check, or a flow capture that is an assignment target or does not hold a ref struct or pointer is not checked as a use.
             if (variable is null
                 || IsPointerNullCheck(reference)
                 || (reference is IFlowCaptureReferenceOperation capture && (_flow.IsTarget(capture.Id) || !Symbols.IsTracked(capture.Type))))
@@ -1087,11 +1113,17 @@ internal static class LeaseViewFlow
                 .FirstOrDefault();
             if (ended is not null)
             {
+                // UGG override: UGG4002, UGG7001
+                // Why: A capture has no name of its own, so a capture of exactly one value borrows that value's name. Only a capture holding exactly one value names one thing; otherwise the message uses the reference's own source text.
                 ImmutableArray<ISymbol> captured = variable is CaptureId id && _flow.CapturedValues(id).Length == 1
                     ? _flow.ResolveSymbols(_flow.CapturedValues(id)[0])
                     : [];
+                // UGG override: UGG4002
+                // Why: A variable is a symbol, a capture id or a marker object, which share no type but object; this test tells them apart.
                 string name = variable is ISymbol symbol ? symbol.Name
                     : captured.IsEmpty ? reference.Syntax.ToString() : captured[0].Name;
+                // UGG override: UGG4003
+                // Why: The filter above keeps only facts that have an end reason, and that reason cannot change.
                 _flow.Report(reference.Syntax, name, ended.EndedBy!);
             }
         }
@@ -1114,9 +1146,14 @@ internal static class LeaseViewFlow
                         // `h.R = 5` writes through the ref field: a use of h.R.
                         Use(target, path.Variable, path.Path);
                     }
-                    else if (Carries(field) && InstanceOf(target)!.Type is { IsRefLikeType: true })
+                    else
                     {
-                        Write(path.Variable, path.Path, path.Root, Carry(assignment.Value, assignment.IsRef).Union(Carry(assignment.Value, false)));
+                        // UGG override: UGG4003
+                        // Why: A path was just found for this field or property, which happens only when the reference has an instance.
+                        if (Carries(field) && InstanceOf(target)!.Type is { IsRefLikeType: true })
+                        {
+                            Write(path.Variable, path.Path, path.Root, Carry(assignment.Value, assignment.IsRef).Union(Carry(assignment.Value, false)));
+                        }
                     }
 
                     break;
@@ -1129,6 +1166,8 @@ internal static class LeaseViewFlow
                     }
 
                     break;
+                // UGG override: UGG4002
+                // Why: The pattern only skips a null, which means this instance is not tracked as a variable.
                 case IInstanceReferenceOperation when VariableOf(target) is { } self:
                     Assign(self, Carry(assignment.Value, false));
                     break;
@@ -1140,6 +1179,8 @@ internal static class LeaseViewFlow
                     }
 
                     // A setter on a mutable ref struct may store the value.
+                    // UGG override: UGG4002, UGG4003
+                    // Why: The pattern only checks that the receiver is a tracked variable; any other receiver yields null. A variable was just found for the property's instance, and a missing instance gives no variable.
                     if (VariableOf(property.Instance) is { } receiver
                         && property.Instance!.Type is { IsRefLikeType: true }
                         && property.Property.SetMethod is { IsReadOnly: false })
@@ -1384,6 +1425,8 @@ internal static class LeaseViewFlow
 
         internal static ImmutableArray<IFieldSymbol> Normal(ImmutableArray<IFieldSymbol> path) => path.IsDefault ? [] : path;
 
+        // UGG override: UGG4002
+        // Why: A variable is a symbol, a capture id or a marker object, which share no type but object; this test tells them apart.
         internal static bool SameVariable(object a, object b) =>
             a is ISymbol x && b is ISymbol y ? SymbolEqualityComparer.Default.Equals(x, y) : a.Equals(b);
 
@@ -1392,6 +1435,8 @@ internal static class LeaseViewFlow
 
         public override bool Equals(object? obj) => Equals(obj as Key);
 
+        // UGG override: UGG4002
+        // Why: A variable is a symbol, a capture id or a marker object, which share no type but object; this test tells them apart.
         public override int GetHashCode() =>
             Path.Aggregate(
                 (Variable is ISymbol symbol ? SymbolEqualityComparer.Default.GetHashCode(symbol) : Variable.GetHashCode()) * 31,

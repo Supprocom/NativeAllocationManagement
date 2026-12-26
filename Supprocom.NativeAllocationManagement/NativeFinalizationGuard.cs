@@ -63,6 +63,8 @@ internal sealed class NativeFinalizationGuard
         {
             Target?.FinalizeNativeStorage();
         }
+        // UGG override: UGG3106
+        // Why: An exception from this finalizer would end the process, so a failed emergency cleanup is not thrown.
         catch
         {
         }

@@ -5,6 +5,8 @@ namespace Supprocom.NativeAllocationManagement;
 
 internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INativeKeptKernel
 {
+    // UGG override: UGG7001
+    // Why: A first segment size; preAllocateBytes sets another.
     private const nuint DefaultSegmentBytes = 4_096;
     private const string OwnerKind = "NativeRegion";
     private static readonly nuint HeaderBytes = AlignUp(
@@ -16,6 +18,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     // segment within the limit, so a region that grew starts the next one at
     // that size. A larger segment would be mapped fresh, page by page, for
     // every region that needs it.
+    // UGG override: UGG7001
+    // Why: A disposed owner keeps memory up to this size for the next one on its thread; larger memory is not kept there.
     internal const long ReuseLimitBytes = 1024 * 1024;
 
     private readonly NativeMemoryReturn _returnMemoryOnDispose;
@@ -61,7 +65,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         {
             AppendSegment(
                 preAllocateBytes,
-                "declaration reservation");
+                "declaration reservation",
+                minimumCapacity: 0);
         }
     }
 
@@ -173,6 +178,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     void INativeKeptKernel.ReleaseKept() => ReleaseSegments();
 
     // A nested scope: the slot is in use, so a region behind it serves.
+    // UGG override: UGG4003
+    // Why: The only caller checks that this thread's stack of kept regions exists before calling this method.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static NativeRegionKernel? TakeMoreReusable(NativeThreadState thread) =>
         thread.MoreReusableRegions!.Pop();
@@ -183,6 +190,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     private bool TryReactivateKept(NativeThreadState thread, nuint preAllocateBytes)
     {
         RegionSegmentHeader* segment = _firstSegment;
+        // UGG override: UGG3105
+        // Why: False only declines this shortcut; the caller then takes the full reuse path, which handles these cases.
         if (segment == null
             || _retainEpoch != thread.ReuseEpoch
             || segment->MetricsEpoch != NativeMemoryAccounting.CurrentMetricsEpoch
@@ -285,6 +294,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         }
         else
         {
+            // UGG override: UGG4003
+            // Why: The first slot holds another region here, so the room check above has created this thread's stack.
             thread.MoreReusableRegions!.Push(this, keptBytes);
         }
 
@@ -306,6 +317,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     // handles end here: none can reach storage another thread may free.
     private bool TryKeepBudgeted(NativeThreadState thread)
     {
+        // UGG override: UGG4003
+        // Why: This path is taken only by an owner that was created with a budget.
         if (_budget!.TraceEnabled || _generation >= int.MaxValue - 1)
         {
             return false;
@@ -405,6 +418,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         long requestedBytes = RequestedAfter(byteLength);
         RegionReservation reservation = Reserve(byteLength, CalculateAlignment<T>());
         // An unmanaged fill runs no user code: no initializer admission or rollback.
+        // UGG override: UGG4002
+        // Why: The reservation is untyped native memory, so it is viewed as the element type to fill it before the local is returned.
         new Span<T>((void*)reservation.Pointer, length).Fill(value);
         _requestedBytes = requestedBytes;
         return new Local<T>(this, reservation.Pointer, length, _generation);
@@ -484,6 +499,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ValidateLeaseAdmission(string operation)
     {
+        // UGG override: UGG4002
+        // Why: The state flags are read as one word to test several of them with one branch.
         if ((Unsafe.As<RegionState, ulong>(ref _state) & RegionState.LeaseRefusedMask) != 0)
         {
             ThrowLeaseRefused(operation);
@@ -542,6 +559,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         {
             usableCapacityBytes = checked(usableCapacityBytes + (long)segment->Capacity);
         }
+        // UGG override: UGG7001
+        // Why: A region keeps no cumulative history that could saturate, and its segment count is a checked int.
         return new NativeOwnerStatistics(
             _state.Lifecycle,
             Generation: 0,
@@ -586,6 +605,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
             }
             index = checked(index + 1);
         }
+        // UGG override: UGG7001
+        // Why: A region keeps no cumulative history that could saturate, and its segment count is a checked int.
         NativeOwnerDiagnosticSnapshot snapshot = new(
             _state.Lifecycle, 0, 0, NativeMemoryAccounting.CurrentMetricsEpoch,
             0, 0, 0, currentIndex, -1, _firstSegment == null ? 0 : _segmentCount,
@@ -624,6 +645,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     internal void Dispose()
     {
         NativeThreadState thread = _ownerThread;
+        // UGG override: UGG4002
+        // Why: The state flags are read as one word to test all of them with one branch.
         if (Unsafe.As<RegionState, long>(ref _state) == 0
             && ReferenceEquals(thread.ReusableRegion, this))
         {
@@ -773,7 +796,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     private RegionSegmentHeader* AppendSegment(
         nuint capacity,
         string operation,
-        nuint minimumCapacity = 0)
+        nuint minimumCapacity)
     {
         // A lexical bank only appends. The existing count therefore supplies
         // its lifetime backing ordinal; exhaustion must precede admission.
@@ -816,7 +839,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         nuint capacity,
         string operation,
         int allocationOrdinal,
-        nuint minimumCapacity = 0)
+        nuint minimumCapacity)
     {
         nuint allocationBytes = NativeAlignedAllocation.GetBackingByteLength(checked(HeaderBytes + capacity));
         if (_budget is not null)
@@ -874,6 +897,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
             }
 
             _peakRetainedBytes = Math.Max(_peakRetainedBytes, prospectiveBytes);
+            // UGG override: UGG4002
+            // Why: The block, newly allocated or taken from kept blocks, is untyped memory, and its start is used as the segment header.
             RegionSegmentHeader* segment =
                 (RegionSegmentHeader*)memory;
             *segment = default;
@@ -1043,7 +1068,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         throw new NativeAllocationInUseException(
             "NativeRegion cannot initialize recursively or dispose during an entered initializer or bounded callback.",
             OwnerKind, generation: 0, currentGeneration: 0, operation,
-            activeOperationCount: ActiveOperationCount, allocationId: 0, _state.Lifecycle);
+            activeOperationCount: ActiveOperationCount, allocationId: 0, _state.Lifecycle,
+            ownerWideLeaseReturnCount: 0, ownerWideBusyGenerationCount: 0);
 
     private int ActiveOperationCount =>
         (_state.Borrows & int.MaxValue) + (_state.Borrows < 0 ? 1 : 0);
@@ -1053,6 +1079,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         where T : unmanaged
     {
         uint elementSize = (uint)Unsafe.SizeOf<T>();
+        // UGG override: UGG7001
+        // Why: Only in a 32-bit process can this product exceed the native size, so it is checked there.
         if (IntPtr.Size == 4)
         {
             ulong byteLength = (ulong)(uint)length * elementSize;
@@ -1080,6 +1108,8 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
             return (nuint)IntPtr.Size;
         }
 
+        // UGG override: UGG7001
+        // Why: An element smaller than a pointer is aligned to the largest of four, two or one that does not exceed its size.
         return size >= 4
             ? 4u
             : size >= 2

@@ -44,7 +44,11 @@ public readonly ref struct Pooled<T>
     public static Pooled<T> Move(scoped ref Pooled<T> source)
     {
         NativePool<T> kernel = source.GetKernel(nameof(Move));
+        // UGG override: UGG4003
+        // Why: A lease carries its slab from creation, and a default lease is refused before this point.
         long token = kernel.Move(source._slab!, source._token);
+        // UGG override: UGG4003
+        // Why: A lease carries its slab from creation, and a default lease is refused before this point.
         Pooled<T> destination = new(kernel, source._slab!, token,
             source._length, source._capacity);
         source = default;
@@ -59,12 +63,16 @@ public readonly ref struct Pooled<T>
     /// Declare a later-assigned span local as <c>scoped Span&lt;T&gt; s = default;</c>.
     /// The bundled analyzer reports later use.
     /// </remarks>
+    // UGG override: UGG4002, UGG4003
+    // Why: Leased memory is an address until the lease that knows its element type refers to it. A lease carries its slab from creation, and a default lease is refused before this point.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [System.Diagnostics.CodeAnalysis.UnscopedRef]
     public unsafe Span<T> AsSpan() =>
         new((void*)GetKernel(nameof(AsSpan)).GetLeasePointer(_slab!, _token, nameof(AsSpan)), _length);
 
     /// <summary>Clears the logical range after validating this lease.</summary>
+    // UGG override: UGG4003
+    // Why: A lease carries its slab from creation, and a default lease is refused before this point.
     public void Clear() => GetKernel(nameof(Clear)).Clear(_slab!, _token, _length);
 
     /// <summary>Copies one exact source after validating this lease.</summary>
@@ -77,6 +85,8 @@ public readonly ref struct Pooled<T>
                 nameof(source));
         }
 
+        // UGG override: UGG4003
+        // Why: A lease carries its slab from creation, and a default lease is refused before this point.
         GetKernel(nameof(CopyFrom)).CopyFrom(_slab!, _token, source);
     }
 
@@ -90,6 +100,8 @@ public readonly ref struct Pooled<T>
                 nameof(destination));
         }
 
+        // UGG override: UGG4003
+        // Why: A lease carries its slab from creation, and a default lease is refused before this point.
         GetKernel(nameof(CopyTo)).CopyTo(_slab!, _token, _length, destination);
     }
 
@@ -132,6 +144,8 @@ public readonly ref struct Pooled<T>
         ArgumentNullException.ThrowIfNull(processor);
         ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)logicalLength, (uint)_length, nameof(logicalLength));
         NativePool<T> kernel = GetKernel(nameof(Process));
+        // UGG override: UGG4003
+        // Why: A lease carries its slab from creation, and a default lease is refused before this point.
         IntPtr pointer = kernel.EnterBorrow(
             _slab!,
             _token,
@@ -140,6 +154,8 @@ public readonly ref struct Pooled<T>
         {
             unsafe
             {
+                // UGG override: UGG4002
+                // Why: Leased memory is an address until the lease that knows its element type refers to it.
                 return processor(
                     new Span<T>((void*)pointer, logicalLength),
                     state);
@@ -147,6 +163,8 @@ public readonly ref struct Pooled<T>
         }
         finally
         {
+            // UGG override: UGG4003
+            // Why: A lease carries its slab from creation, and a default lease is refused before this point.
             kernel.ExitBorrow(_slab!);
         }
     }
@@ -163,6 +181,8 @@ public readonly ref struct Pooled<T>
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)logicalLength, (uint)_length, nameof(logicalLength));
         NativePool<T> kernel = GetKernel(nameof(Process));
+        // UGG override: UGG4003
+        // Why: A lease carries its slab from creation, and a default lease is refused before this point.
         IntPtr pointer = kernel.EnterBorrow(
             _slab!,
             _token,
@@ -171,6 +191,8 @@ public readonly ref struct Pooled<T>
         {
             unsafe
             {
+                // UGG override: UGG4002
+                // Why: The leased memory is only an address here, so a span of the lease's element type is made over it.
                 return TProcessor.Invoke(
                     new Span<T>((void*)pointer, logicalLength),
                     in state);
@@ -178,11 +200,15 @@ public readonly ref struct Pooled<T>
         }
         finally
         {
+            // UGG override: UGG4003
+            // Why: A lease carries its slab from creation, and a default lease is refused before this point.
             kernel.ExitBorrow(_slab!);
         }
     }
 
     /// <summary>Returns this slab exactly once.</summary>
+    // UGG override: UGG4003
+    // Why: A lease carries its slab from creation, and a default lease is refused before this point.
     public void Dispose() => GetKernel(nameof(Dispose)).Return(
         _slab!,
         _token,
@@ -192,10 +218,14 @@ public readonly ref struct Pooled<T>
     internal PooledBorrow<T> EnterBorrow(string operation)
     {
         NativePool<T> kernel = GetKernel(operation);
+        // UGG override: UGG4003
+        // Why: A lease carries its slab from creation, and a default lease is refused before this point.
         IntPtr pointer = kernel.EnterBorrow(
             _slab!,
             _token,
             operation);
+        // UGG override: UGG4003
+        // Why: A lease carries its slab from creation, and a default lease is refused before this point.
         return new PooledBorrow<T>(
             kernel,
             _slab!,

@@ -8,11 +8,23 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 // Same useful work, measured through the actual public ownership boundaries.
 internal static class NativeOwnershipFullCostMeasurement
 {
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int PayloadBytes = 4_096;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int SliceBytes = 16;
+    // UGG override: UGG7001
+    // Why: A fixed number of ownership moves in each lifecycle; the accounting check is based on this count.
     internal const int Moves = 16;
+    // UGG override: UGG7001
+    // Why: A fixed number of reads in each lifecycle; the expected checksum and share count depend on it.
     internal const int Reads = 32;
+    // UGG override: UGG7001
+    // Why: A fixed number of upgrades in each weak-sharing lifecycle; the accounting check expects exactly this many.
     internal const int Upgrades = 8;
+    // UGG override: UGG7001
+    // Why: The warm-up lifecycle count used when the command line gives none; changing it changes what default runs measure.
     internal const int WarmupCycles = 32;
     private static readonly NativeLeaseInitializer<byte> Fill = static writer => writer.Fill(7);
     private static readonly NativeLeaseFunc<byte, long> UniqueRead = static view => Verify(view.AsSpan(), PayloadBytes);
@@ -41,6 +53,8 @@ internal static class NativeOwnershipFullCostMeasurement
         return report.ExactOutput && report.ExactCleanup && report.ExactNativeAccounting ? 0 : 3;
     }
 
+    // UGG override: UGG7002
+    // Why: A caller that gives no warm-up count gets the workload's fixed number of warm-up cycles.
     internal static OwnershipFullCostReport Run(OwnershipFullCostImplementation implementation, OwnershipFullCostContract contract, int cycles,
         int warmupCycles = WarmupCycles)
     {
@@ -53,6 +67,8 @@ internal static class NativeOwnershipFullCostMeasurement
         _ = Fill; _ = UniqueRead; _ = SharedRead; _ = DetachedRead;
         long[] ticks = new long[cycles];
         long[] warmupTicks = new long[warmupCycles];
+        // UGG override: UGG7001
+        // Why: A run records exactly five timed phases: preparation, first use, warm-up, measured lifecycles and terminal diagnostics.
         OwnershipFullCostPhase[] phases = new OwnershipFullCostPhase[5];
         using Process process = Process.GetCurrentProcess();
         OwnershipRuntimeConfiguration runtimeConfiguration = OwnershipRuntimeConfiguration.Capture();
@@ -108,6 +124,8 @@ internal static class NativeOwnershipFullCostMeasurement
                 OwnedBackingBytes: 0, InitializedPayloadBytes: 0, ManagedBankBytes: 0, Expired: true, PayloadReleased: true
             }
                 && detached is { OwnedBackingBytes: 0, HasReturnObligation: false });
+        // UGG override: UGG7001
+        // Why: At most the root and one share, upgrade or slice are alive together, so the strong-binding peak must be two. Each shared lifecycle detaches one copy from its slice, so the last one must count exactly one detach. The shared payload of the last lifecycle must have been returned exactly once.
         bool accounting = !native || terminalBudget is { } actual && actual.AllocationCount == expectedAcquisitions
             && actual.FreeCount == expectedAcquisitions && actual.PeakAdmittedBytes == peakBytes
             && actual.RejectedAllocationCount == 0 && actual.FailedAllocationCount == 0
@@ -141,6 +159,8 @@ internal static class NativeOwnershipFullCostMeasurement
         out NativeTransfer<byte>? unique, out NativeShared<byte>? shared, out NativeTransfer<byte>? detached)
     {
         unique = null; shared = null; detached = null;
+        // UGG override: UGG4003
+        // Why: The only caller creates the budget when the implementation is native, which this condition tests.
         return implementation == OwnershipFullCostImplementation.Native
             ? VisitNative(contract, budget!, out unique, out shared, out detached) : VisitManaged(contract);
     }
@@ -230,6 +250,8 @@ internal static class NativeOwnershipFullCostMeasurement
         moving.AsSpan().Fill(7);
         for (int move = 0; move < Moves; move++)
         {
+            // UGG override: UGG4003
+            // Why: The array is allocated above, and every pass of this loop puts it back after clearing the variable.
             byte[] next = moving!;
             moving = null;
             moving = next;
@@ -241,6 +263,8 @@ internal static class NativeOwnershipFullCostMeasurement
             moving = null;
             return result;
         }
+        // UGG override: UGG4003
+        // Why: The array survives the move loop, and only the unique branch, which returns above, clears it.
         ManagedPayload root = new(moving!);
         moving = null;
         bool rootReleased = false;

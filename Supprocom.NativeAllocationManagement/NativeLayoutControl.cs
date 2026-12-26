@@ -60,6 +60,8 @@ internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
         nuint mask = (nuint)(_layout.Alignment - 1);
         _payloadOffset = OwnedBlock.Pointer == IntPtr.Zero ? 0 : (int)(unchecked(0 - (nuint)OwnedBlock.Pointer) & mask);
         _layoutPrepared = true;
+        // UGG override: UGG4003
+        // Why: This control is constructed with a budget, and the backing committed to it carries the same budget.
         NativeMemoryBudget budget = OwnedBlock.Budget!;
         if (budget.TraceEnabled)
             budget.RecordOwnershipTransition(NativeMemoryTraceKind.LayoutPrepared, Id, _layout.Id, (nuint)_layout.ExtentBytes,
@@ -106,6 +108,8 @@ internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
         }
         ClearPadding(backing);
         _initializationCompleted = true;
+        // UGG override: UGG4003
+        // Why: This control is constructed with a budget, and the backing committed to it carries the same budget.
         NativeMemoryBudget budget = OwnedBlock.Budget!;
         if (budget.TraceEnabled)
             budget.RecordOwnershipTransition(NativeMemoryTraceKind.LayoutInitialized, Id, _layout.Id, (nuint)_layout.LogicalBytes,
@@ -127,6 +131,8 @@ internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
 
     private static void ClearRange(scoped Span<byte> bytes)
     {
+        // UGG override: UGG3105
+        // Why: An empty range has no bytes to clear or count.
         if (bytes.IsEmpty) return;
         bytes.Clear();
         NativeMemoryAccounting.RecordStorageClear((nuint)bytes.Length, writtenBytes: 0);
@@ -173,11 +179,17 @@ internal sealed class NativeLayoutControl : NativeMemoryReservationControl<byte>
                     context.Source.RecordLayoutHistory(ref context.Source._copiedBytes, (long)context.Values.Length * Unsafe.SizeOf<T>());
                     NativeMemoryTestHooks.CheckManagedPublicationBoundary("NativeLayoutOwner.DetachField", 8, "field copy observation after actual copy and before publication");
                 };
+                // UGG override: UGG4002, UGG4003
+                // Why: A plain typed reservation is always built on this reservation control type, so the cast succeeds. A successful reservation is constructed with its control, so the permission returned above holds one.
                 var control = (NativeMemoryReservationControl<T>)permission.Value.ControlForTest!;
                 permission = null;
+                // UGG override: UGG4002
+                // Why: The block is a raw address; this makes a read-only typed span over the region to copy from.
                 ReadOnlySpan<T> source = new((byte*)OwnedBlock.Pointer + _payloadOffset + region.Offset, region.Length);
                 long destinationVersion = control.ActivateWithState(1, copyInitializer, new CopyState<T>(this, source), cancellationToken);
                 RecordLayoutHistory(ref _detachedOwners, 1);
+                // UGG override: UGG4003
+                // Why: This control is constructed with a budget, and the backing committed to it carries the same budget.
                 NativeMemoryBudget sourceBudget = OwnedBlock.Budget!;
                 if (sourceBudget.TraceEnabled)
                     sourceBudget.RecordOwnershipTransition(NativeMemoryTraceKind.Detached, Id, control.Id, (nuint)region.Bytes,

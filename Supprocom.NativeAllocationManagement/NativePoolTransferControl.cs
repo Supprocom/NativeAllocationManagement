@@ -10,6 +10,8 @@ namespace Supprocom.NativeAllocationManagement;
 internal sealed class NativePoolTransferControl<T> : NativeTransferControl<T>
     where T : unmanaged
 {
+    // UGG override: UGG7001
+    // Why: A thread keeps this many idle controls of one element type; more would keep more memory for each thread.
     private const int ParkCapacity = 8;
     private static readonly int s_parkedSlot = NativeThreadState.AllocateTypedSlot();
 
@@ -125,6 +127,8 @@ internal sealed class NativePoolTransferControl<T> : NativeTransferControl<T>
 
         internal NativePoolTransferControl<T> Pop()
         {
+            // UGG override: UGG4003
+            // Why: Slots below the count hold an object; it is cleared only after the count has moved below it.
             NativePoolTransferControl<T> control = _items[--Count]!;
             _items[Count] = null;
             return control;

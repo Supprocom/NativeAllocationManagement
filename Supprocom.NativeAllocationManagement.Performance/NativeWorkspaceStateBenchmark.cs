@@ -10,20 +10,42 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class NativeWorkspaceStateBenchmark
 {
+    // UGG override: UGG7001
+    // Why: The gate passes only a run with the default options, and this is their map count.
     internal const int RequiredMapCount = 729;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int RequiredMapSize = 160;
     internal const int RequiredValueCount =
         RequiredMapSize * RequiredMapSize;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int RequiredWorkspaceLength =
         RequiredValueCount * 2;
+    // UGG override: UGG7001
+    // Why: The gate passes only a run with the default options, and this is their worker count.
     internal const int RequiredWorkerCount = 24;
+    // UGG override: UGG7001
+    // Why: The gate passes only a run with the default options, and this is their fixed seed for the input data.
     internal const long RequiredSeed = 123_456;
+    // UGG override: UGG7001
+    // Why: The gate passes only a run with the default options, and this is their sample count.
     internal const int RequiredSampleCount = 6;
+    // UGG override: UGG7001
+    // Why: The gate passes only a run with the default options, and this is their warm-up count.
     internal const int RequiredWarmupCount = 2;
+    // UGG override: UGG7001
+    // Why: The gate passes only a run with the default options, and this is their number of measurement passes.
     internal const int RequiredMeasurementPassCount = 12;
+    // UGG override: UGG7001
+    // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double RequiredConfidenceLower95 = 0.98d;
 
+    // UGG override: UGG7001
+    // Why: A published constant of the FNV-1a hash.
     private const ulong FnvOffset = 14_695_981_039_346_656_037UL;
+    // UGG override: UGG7001
+    // Why: A published constant of the FNV-1a hash.
     private const ulong FnvPrime = 1_099_511_628_211UL;
     private static readonly JsonSerializerOptions CompactJson = new();
     private static readonly JsonSerializerOptions IndentedJson = new()
@@ -157,6 +179,8 @@ internal static class NativeWorkspaceStateBenchmark
         NativeWorkspaceStateBinaryIdentity benchmarkIdentity =
             CreateBinaryIdentity(
                 typeof(NativeWorkspaceStateBenchmark).Assembly);
+        // UGG override: UGG7001
+        // Why: A full Git commit id has forty characters.
         bool binaryIdentity = string.Equals(runtimeIdentity.SourceCommit
 , benchmarkIdentity.SourceCommit, StringComparison.Ordinal) && runtimeIdentity.SourceCommit.Length == 40;
         double[] managedSpeedups = pairs
@@ -441,6 +465,8 @@ internal static class NativeWorkspaceStateBenchmark
                 passIndex < options.MeasurementPassCount;
                 passIndex++)
             {
+                // UGG override: UGG7001
+                // Why: The first two entries of the order are the managed and explicit-state implementations; the capturing one is measured afterwards.
                 foreach (ref readonly NativeWorkspaceStateImplementation implementation in order.AsSpan(0, 2))
                 {
                     MeasureSharedPass(
@@ -605,6 +631,8 @@ internal static class NativeWorkspaceStateBenchmark
                 NativeWorkspaceStateImplementation.CapturingWorkspace
             ];
 
+    // UGG override: UGG7001
+    // Why: One means equal speed, so the mean speedup of explicit state over the managed array must not be below it. One means equal speed, so the speedup over total times must not fall below the managed array.
     internal static bool EvaluateGate(
         bool exactParity,
         bool balancedOrder,
@@ -701,6 +729,8 @@ internal static class NativeWorkspaceStateBenchmark
         Task<string> errorTask =
             process.StandardError.ReadToEndAsync();
         Task exitTask = process.WaitForExitAsync();
+        // UGG override: UGG7001
+        // Why: A limit on waiting for another process; a run that reaches it is reported as failed.
         if (await Task.WhenAny(
                 exitTask,
                 Task.Delay(WorkerDeadline.Hang)).ConfigureAwait(false) != exitTask)
@@ -780,6 +810,8 @@ internal static class NativeWorkspaceStateBenchmark
     {
         const float scale = 0.001f;
         int mapSize = state.MapSize;
+        // UGG override: UGG7001
+        // Why: Only the low sixteen bits of the seed enter the wave phase, which keeps that offset small.
         float seedPhase = (float)(state.Seed & 0xffff) * 0.000_001f;
         for (int x = 0; x < mapSize; x++)
         {
@@ -1046,6 +1078,8 @@ internal static class NativeWorkspaceStateBenchmark
             RunCommand(WorkspaceWorkerCommand.Stop);
             foreach (WorkspaceWorker worker in _workers)
             {
+                // UGG override: UGG7001
+                // Why: A limit on waiting for a worker thread; a run that reaches it is reported as failed.
                 if (!worker.Join(WorkerDeadline.Hang))
                 {
                     throw new TimeoutException(

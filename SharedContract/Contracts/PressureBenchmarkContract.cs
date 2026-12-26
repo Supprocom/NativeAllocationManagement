@@ -25,6 +25,8 @@ public readonly record struct PressureHostSample(
     long? BlockReadBytes,
     long? BlockWriteBytes);
 
+// UGG override: UGG7002
+// Why: Zero stands when the creator of this isolation record names no container process identifier.
 public readonly record struct PressureEffectiveIsolation(
     string ContainerName,
     string ImageId,
@@ -43,6 +45,8 @@ public readonly record struct PressureEffectiveIsolation(
     string CgroupIdentity = "",
     PressureRuntimeSnapshot StartupRuntime = default);
 
+// UGG override: UGG7002
+// Why: Zero says that no external CPU sample was counted for this observation.
 public readonly record struct PressureImplementationObservation(
     string Implementation,
     int ProfilePercent,
@@ -129,6 +133,8 @@ public static class PressureSamplePolicy
                 == observations.Count / 2;
     }
 
+    // UGG override: UGG7001
+    // Why: A speedup of one means equal speed, so the lower confidence bound must exceed one for the result to count as faster.
     public static bool StressConfidencePassed(
         int sampleCount,
         int requiredSampleCount,
@@ -245,6 +251,8 @@ public static class PressureOutcomePolicy
                 static outcome =>
                     outcome == PressureProfileOutcome.Completed
                     || IsResourceFailure(outcome));
+        // UGG override: UGG7001
+        // Why: Only from 200 percent memory pressure up can a resource failure of the managed side count as a decisive result for the native side.
         bool decisiveNam = profilePercent >= 200
             && namCompleted
             && !completedPairOutputMismatch
@@ -289,6 +297,8 @@ public readonly record struct PressureProfileInitialization(
     long WarmupCumulativeDemandBytes,
     PressureMeasurementPreparation? MeasurementPreparation = null);
 
+// UGG override: UGG7002
+// Why: A preparation whose creator names no attempt count requires one attempt. Zero stands when no request ordinal is recorded for the native side's timed request. Zero stands when no request ordinal is recorded for the managed side's timed request.
 public readonly record struct PressureMeasurementPreparation(
     int ProfilePercent,
     long RequestedCumulativeDemandBytes,

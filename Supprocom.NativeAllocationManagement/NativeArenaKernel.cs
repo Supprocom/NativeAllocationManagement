@@ -6,6 +6,8 @@ namespace Supprocom.NativeAllocationManagement;
 
 internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarget, INativeKeptKernel
 {
+    // UGG override: UGG7001
+    // Why: A segment added as the arena grows has at least this many bytes, unless a retention policy sets a lower ceiling.
     private const nuint DefaultSegmentBytes = 4_096;
     private const nuint SegmentAlignment = 64;
     private const string OwnerKind = "NativeArena";
@@ -41,6 +43,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     // thread creates, with its one segment if it had one: an arena made for
     // one scope then allocates no native memory and no kernel, only the small
     // public object. A larger segment goes to NativeLargeBlocks instead.
+    // UGG override: UGG7001
+    // Why: A disposed arena that waits for reuse keeps at most one segment, the largest whose capacity is within this limit.
     private const long ReuseLimitBytes = 1024 * 1024;
 
     // Each NativeArena binds one lifetime of its kernel; a reused kernel starts
@@ -155,6 +159,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     }
 
     // A nested scope: the slot is in use, so a kernel behind it serves.
+    // UGG override: UGG4003
+    // Why: The only caller checks that this thread's stack of kept arenas exists before calling this method.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static NativeArenaKernel? TakeMoreReusable(NativeThreadState thread) =>
         thread.MoreReusableArenas!.Pop();
@@ -326,6 +332,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         // writer or rollback; publication follows the complete write.
         if (fill)
         {
+            // UGG override: UGG4002
+            // Why: The reservation is a raw address; a typed span over it lets the fill write the value to every element.
             new Span<T>((void*)reservation.Pointer, length).Fill(value);
         }
 
@@ -654,6 +662,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         {
             next = segment->Next;
             nuint allocationBytes = segment->AllocationBytes;
+            // UGG override: UGG7001
+            // Why: Zero marks a segment that the arena allocated itself.
             if (segment->External == 0 && NativeLargeBlocks.TryKeep(segment, allocationBytes, segment->MetricsEpoch))
             {
                 _retainedBytes -= checked((long)allocationBytes);
@@ -727,6 +737,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         }
         else
         {
+            // UGG override: UGG4003
+            // Why: The first slot holds another arena here, so the room check above has created this thread's stack.
             thread.MoreReusableArenas!.Push(this, keptBytes);
         }
 
@@ -741,6 +753,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     // for its arena and leases.
     private bool TryKeepBudgeted(NativeThreadState thread)
     {
+        // UGG override: UGG4003
+        // Why: This path is taken only by an owner that was created with a budget.
         if (_budget!.TraceEnabled || Lifetime >= int.MaxValue - 1)
         {
             return false;
@@ -1011,6 +1025,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         ArenaSegmentHeader* segment = AllocateSegment(
             capacity,
             operation,
+            minimumCapacity: 0,
             alreadyReserved: alreadyReserved);
         if (lane.Tail == null)
         {
@@ -1033,7 +1048,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     private ArenaSegmentHeader* AllocateSegment(
         nuint capacity,
         string operation,
-        nuint minimumCapacity = 0,
+        nuint minimumCapacity,
         bool alreadyReserved = false)
     {
         long allocationOrdinal = checked(_nextAllocationOrdinal + 1);
@@ -1094,6 +1109,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             }
 
             _peakRetainedBytes = Math.Max(_peakRetainedBytes, prospectiveBytes);
+            // UGG override: UGG4002
+            // Why: The allocation is new untyped memory, and this is where it gets its type.
             ArenaSegmentHeader* segment =
                 (ArenaSegmentHeader*)memory;
             *segment = default;
@@ -1298,6 +1315,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
 
     private void FreeSegment(ArenaSegmentHeader* segment, NativeMemoryTraceKind traceKind = NativeMemoryTraceKind.Released)
     {
+        // UGG override: UGG7001
+        // Why: Zero marks a segment that the arena allocated itself.
         if (segment->External != 0)
         {
             FreeExternalSegment(segment, traceKind);
@@ -1339,7 +1358,9 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             operation,
             _activeBorrowCount + _initializerActive,
             0,
-            _lifecycle);
+            _lifecycle,
+            ownerWideLeaseReturnCount: 0,
+            ownerWideBusyGenerationCount: 0);
 
     [DoesNotReturn]
     private void ThrowDisposed(string operation) =>
@@ -1409,6 +1430,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         where T : unmanaged
     {
         uint elementSize = (uint)Unsafe.SizeOf<T>();
+        // UGG override: UGG7001
+        // Why: A 32-bit process can overflow the byte count, so only there is the product checked before use.
         if (IntPtr.Size == 4)
         {
             ulong bytes = (ulong)(uint)length * elementSize;
@@ -1431,6 +1454,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         where T : unmanaged
     {
         int size = Unsafe.SizeOf<T>();
+        // UGG override: UGG7001
+        // Why: An element of four bytes or more, but smaller than a pointer, is aligned to four bytes. Below four bytes, an element of at least two bytes is aligned to two bytes and a smaller one to one.
         return size >= IntPtr.Size
             ? (nuint)IntPtr.Size
             : size >= 4

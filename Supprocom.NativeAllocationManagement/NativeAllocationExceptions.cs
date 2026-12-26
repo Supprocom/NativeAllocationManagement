@@ -6,6 +6,8 @@ namespace Supprocom.NativeAllocationManagement;
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1032", Justification = "Only the runtime may create lifecycle exceptions; each requires exact ownership metadata.")]
 public class NativeAllocationException : InvalidOperationException
 {
+    // UGG override: UGG7002
+    // Why: A refusal without a count for the whole owner leaves this at zero.
     internal NativeAllocationException(
         string message,
         string ownerKind,
@@ -126,8 +128,8 @@ public sealed class NativeAllocationInUseException : NativeAllocationException
         int activeOperationCount,
         long allocationId,
         NativeOwnerLifecycle currentLifecycle,
-        int ownerWideLeaseReturnCount = 0,
-        int ownerWideBusyGenerationCount = 0)
+        int ownerWideLeaseReturnCount,
+        int ownerWideBusyGenerationCount)
         : base(
             message,
             ownerKind,

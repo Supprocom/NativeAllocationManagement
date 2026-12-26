@@ -74,16 +74,16 @@ public sealed class NativeMemoryBudgetTests
     public void GrowthPreferenceFallsBackWithoutInventingRejectedAllocations()
     {
         NativeMemoryBudget budget = new(64);
-        budget.Reserve(16);
-        budget.Commit(16);
-        Assert.True(budget.TryReservePreferred(80, 48, out nuint admitted, out long available));
+        budget.Reserve(16, ownerId: 0);
+        budget.Commit(16, ownerId: 0);
+        Assert.True(budget.TryReservePreferred(80, 48, out nuint admitted, out long available, ownerId: 0));
         Assert.Equal((nuint)48, admitted);
         Assert.Equal(48, available);
         Assert.Equal(0, budget.CaptureStatistics().RejectedAllocationCount);
-        budget.CommitReallocation(admitted, previousByteLength: 16);
+        budget.CommitReallocation(admitted, previousByteLength: 16, ownerId: 0, allocationOrdinal: 0);
         Assert.Equal(48, budget.CaptureStatistics().CommittedBytes);
         Assert.Equal(64, budget.CaptureStatistics().PeakAdmittedBytes);
-        budget.Release(48);
+        budget.Release(48, ownerId: 0);
     }
 
     [Fact]
@@ -245,18 +245,18 @@ public sealed class NativeMemoryBudgetTests
     {
         NativeMemoryBudget budget = new(128);
         Assert.True(budget.Id > 0);
-        Assert.True(budget.TryReserve(80, out long available));
+        Assert.True(budget.TryReserve(80, out long available, ownerId: 0));
         Assert.Equal(128, available);
         NativeMemoryBudgetStatistics admitted = budget.CaptureStatistics();
         Assert.Equal(0, admitted.CommittedBytes);
         Assert.Equal(80, admitted.ReservedBytes);
         Assert.Equal(0, admitted.PeakCommittedBytes);
         Assert.Equal(80, admitted.PeakAdmittedBytes);
-        budget.Commit(80);
-        Assert.False(budget.TryReserve(49, out available));
+        budget.Commit(80, ownerId: 0);
+        Assert.False(budget.TryReserve(49, out available, ownerId: 0));
         Assert.Equal(48, available);
-        budget.Reserve(48);
-        budget.Commit(48);
+        budget.Reserve(48, ownerId: 0);
+        budget.Commit(48, ownerId: 0);
         NativeMemoryBudgetStatistics full = budget.CaptureStatistics();
         Assert.Equal(budget.Id, full.Id);
         Assert.Equal(128, full.CapacityBytes);
@@ -270,8 +270,8 @@ public sealed class NativeMemoryBudgetTests
         Assert.Equal(0, full.ReallocationCount);
         Assert.Equal(0, full.FreeCount);
         Assert.Equal(0, full.FailedAllocationCount);
-        budget.Release(80);
-        budget.Release(48);
+        budget.Release(80, ownerId: 0);
+        budget.Release(48, ownerId: 0);
         NativeMemoryBudgetStatistics released = budget.CaptureStatistics();
         Assert.Equal(0, released.CommittedBytes);
         Assert.Equal(0, released.ActiveAllocationCount);
@@ -285,12 +285,12 @@ public sealed class NativeMemoryBudgetTests
     public void FailedAdmissionIsNonAllocatingAndDoesNotConsumeCapacity()
     {
         NativeMemoryBudget budget = new(0);
-        _ = budget.TryReserve(1, out _);
+        _ = budget.TryReserve(1, out _, ownerId: 0);
         _ = budget.CaptureStatistics();
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int attempt = 0; attempt < 1_024; attempt++)
         {
-            Assert.False(budget.TryReserve(1, out _));
+            Assert.False(budget.TryReserve(1, out _, ownerId: 0));
         }
 
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
@@ -308,14 +308,14 @@ public sealed class NativeMemoryBudgetTests
     public void ThrowingRejectionContainsTheActualAdmissionDecision()
     {
         NativeMemoryBudget budget = new(32);
-        budget.Reserve(24);
+        budget.Reserve(24, ownerId: 0);
         NativeMemoryBudgetExceededException exception = Assert.Throws<NativeMemoryBudgetExceededException>(
-            () => budget.Reserve(9));
+            () => budget.Reserve(9, ownerId: 0));
         Assert.Equal(budget.Id, exception.BudgetId);
         Assert.Equal(32, exception.CapacityBytes);
         Assert.Equal((nuint)9, exception.RequestedBytes);
         Assert.Equal(8, exception.AvailableBytes);
-        budget.Cancel(24);
+        budget.Cancel(24, ownerId: 0);
         NativeMemoryBudgetStatistics snapshot = budget.CaptureStatistics();
         Assert.Equal(0, snapshot.ReservedBytes);
         Assert.Equal(0, snapshot.CommittedBytes);
@@ -328,11 +328,11 @@ public sealed class NativeMemoryBudgetTests
     public void GrowthAdmitsFullOverlapWithoutInventingReallocPhysicalPeaks()
     {
         NativeMemoryBudget budget = new(96);
-        budget.Reserve(32);
-        budget.Commit(32);
-        Assert.False(budget.TryReserve(65, out _));
-        budget.Reserve(64);
-        budget.CommitReallocation(64, previousByteLength: 32);
+        budget.Reserve(32, ownerId: 0);
+        budget.Commit(32, ownerId: 0);
+        Assert.False(budget.TryReserve(65, out _, ownerId: 0));
+        budget.Reserve(64, ownerId: 0);
+        budget.CommitReallocation(64, previousByteLength: 32, ownerId: 0, allocationOrdinal: 0);
         NativeMemoryBudgetStatistics snapshot = budget.CaptureStatistics();
         Assert.Equal(64, snapshot.CommittedBytes);
         Assert.Equal(0, snapshot.ReservedBytes);
@@ -342,7 +342,7 @@ public sealed class NativeMemoryBudgetTests
         Assert.Equal(1, snapshot.ReallocationCount);
         Assert.Equal(1, snapshot.ActiveAllocationCount);
         Assert.Equal(0, snapshot.FreeCount);
-        budget.Release(64);
+        budget.Release(64, ownerId: 0);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 
@@ -350,10 +350,10 @@ public sealed class NativeMemoryBudgetTests
     public void ReallocationFromNullAndFailedGrowthKeepHonestEventCounts()
     {
         NativeMemoryBudget budget = new(96);
-        budget.Reserve(32);
-        budget.CommitReallocation(32, previousByteLength: 0);
-        budget.Reserve(64);
-        budget.Cancel(64);
+        budget.Reserve(32, ownerId: 0);
+        budget.CommitReallocation(32, previousByteLength: 0, ownerId: 0, allocationOrdinal: 0);
+        budget.Reserve(64, ownerId: 0);
+        budget.Cancel(64, ownerId: 0);
         NativeMemoryBudgetStatistics snapshot = budget.CaptureStatistics();
         Assert.Equal(32, snapshot.CommittedBytes);
         Assert.Equal(0, snapshot.ReservedBytes);
@@ -361,7 +361,7 @@ public sealed class NativeMemoryBudgetTests
         Assert.Equal(1, snapshot.AllocationCount);
         Assert.Equal(1, snapshot.ReallocationCount);
         Assert.Equal(1, snapshot.FailedAllocationCount);
-        budget.Release(32);
+        budget.Release(32, ownerId: 0);
     }
 
     [Fact]
@@ -370,12 +370,12 @@ public sealed class NativeMemoryBudgetTests
         long maximumBytes = IntPtr.Size == 8 ? long.MaxValue : uint.MaxValue;
         NativeMemoryBudget budget = new(maximumBytes);
         nuint maximum = checked((nuint)maximumBytes);
-        budget.Reserve(maximum);
-        Assert.False(budget.TryReserve(1, out long available));
+        budget.Reserve(maximum, ownerId: 0);
+        Assert.False(budget.TryReserve(1, out long available, ownerId: 0));
         Assert.Equal(0, available);
-        budget.Commit(maximum);
+        budget.Commit(maximum, ownerId: 0);
         Assert.Equal(maximumBytes, budget.CaptureStatistics().CommittedBytes);
-        budget.Release(maximum);
+        budget.Release(maximum, ownerId: 0);
         Assert.Equal(0, budget.CaptureStatistics().CommittedBytes);
     }
 
@@ -383,10 +383,10 @@ public sealed class NativeMemoryBudgetTests
     public void ZeroLengthDoesNotFabricateBackingEvents()
     {
         NativeMemoryBudget budget = new(0);
-        budget.Reserve(0);
-        budget.Commit(0);
-        budget.Cancel(0);
-        budget.Release(0);
+        budget.Reserve(0, ownerId: 0);
+        budget.Commit(0, ownerId: 0);
+        budget.Cancel(0, ownerId: 0);
+        budget.Release(0, ownerId: 0);
         NativeMemoryBudgetStatistics snapshot = budget.CaptureStatistics();
         Assert.Equal(0, snapshot.AllocationCount);
         Assert.Equal(0, snapshot.FreeCount);
@@ -405,15 +405,15 @@ public sealed class NativeMemoryBudgetTests
             {
                 for (int attempt = 0; attempt < 2_048; attempt++)
                 {
-                    if (!budget.TryReserve(1, out _))
+                    if (!budget.TryReserve(1, out _, ownerId: 0))
                     {
                         continue;
                     }
 
-                    budget.Commit(1);
+                    budget.Commit(1, ownerId: 0);
                     NativeMemoryBudgetStatistics current = budget.CaptureStatistics();
                     Assert.InRange(current.CommittedBytes + current.ReservedBytes, 1, 3);
-                    budget.Release(1);
+                    budget.Release(1, ownerId: 0);
                 }
             });
         }

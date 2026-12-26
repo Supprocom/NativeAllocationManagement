@@ -48,12 +48,18 @@ internal static class NativeCompilerCostWorker
         // MSBuild exports one argument per line. Passing those exact arguments
         // at top level preserves /noconfig instead of having Csc ignore it with
         // CS2023 merely because the observation stream was written as a file.
+        // UGG override: UGG4001
+        // Why: The SDK compiler is loaded from a path given at run time and this host references no Roslyn, so reflection invokes its entry point.
         object? result = entry.Invoke(null, [File.ReadAllLines(response)]);
         long elapsed = Stopwatch.GetTimestamp() - started;
         long allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
         process.Refresh();
         double cpuMilliseconds = (process.TotalProcessorTime - cpuBefore).TotalMilliseconds;
+        // UGG override: UGG4002, UGG4003
+        // Why: The entry point's return type was checked to be int before the call, so the boxed result is a non-null int. The entry point was checked to return Int32, so invoking it gives back a boxed number.
         int exitCode = (int)result!;
+        // UGG override: UGG4003
+        // Why: An assembly loaded from a file always has a full name. The text form of a reflected method is never null.
         NativeCompilerCostEvidence evidence = new(compilerIdentity, responseIdentity,
             assembly.FullName!, entry.ToString()!, Environment.Version.ToString(),
             Environment.CurrentDirectory,

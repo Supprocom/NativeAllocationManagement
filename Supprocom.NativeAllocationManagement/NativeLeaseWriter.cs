@@ -47,6 +47,8 @@ public readonly ref struct NativeLeaseWriter<T>
         _initializedLength = ref initializedLength;
         if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
         {
+            // UGG override: UGG4002
+            // Why: The block is a raw address; for elements without references the writer takes a typed span to write through.
             _directValues = new Span<T>((void*)pointer, length);
         }
 
@@ -366,6 +368,8 @@ public readonly ref struct NativeLeaseWriter<T>
         }
     }
 
+    // UGG override: UGG4003
+    // Why: Only element types with references reach this, and their writer is always built on a lease record.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private T GetValue(int index) =>
         _allocation!.GetValue<T>(index);
@@ -373,12 +377,16 @@ public readonly ref struct NativeLeaseWriter<T>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void SetInitialValue(int index, T value)
     {
+        // UGG override: UGG4003
+        // Why: Only element types with references reach this, and their writer is always built on a lease record.
         _allocation!.SetInitialValue(index, value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void SetValue(int index, T value)
     {
+        // UGG override: UGG4003
+        // Why: Only element types with references reach this, and their writer is always built on a lease record.
         _allocation!.SetValue(index, value);
     }
 }

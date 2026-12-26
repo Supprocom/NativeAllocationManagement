@@ -161,7 +161,7 @@ internal readonly struct NativeBumpInitialization
         bool cursorCaptured,
         bool scoped,
         bool startedScope,
-        int initializingThread = 0)
+        int initializingThread)
     {
         Allocation = allocation;
         CreatedSegment = createdSegment;
@@ -242,12 +242,12 @@ internal readonly record struct NativeMemoryTestMetrics(
     long RetiredNativeBytes,
     long BumpTraversalVisitCount,
     long ReusedNativeSegmentCount,
-    long ReclaimedRangeReuseCount = 0,
-    long ReclaimedRangeReuseBytes = 0,
-    long StorageClearCount = 0,
-    long StorageClearBytes = 0,
-    long WrittenClearBytes = 0,
-    long ReallocationCount = 0)
+    long ReclaimedRangeReuseCount,
+    long ReclaimedRangeReuseBytes,
+    long StorageClearCount,
+    long StorageClearBytes,
+    long WrittenClearBytes,
+    long ReallocationCount)
 {
     internal bool HistoryOverflowed { get; init; }
     internal long MetricsEpoch { get; init; }
@@ -270,6 +270,8 @@ internal readonly record struct NativeMemoryTestMetrics(
 /// <param name="ReusedNativeSegmentCount">Completed reuse events for existing native segments in this measurement epoch; not a fresh backend acquisition count.</param>
 /// <param name="ReclaimedRangeReuseCount">Completed bump reservations satisfied from reclaimed tail ranges in this measurement epoch.</param>
 /// <param name="ReclaimedRangeReuseBytes">Storage bytes actually intersecting previously reclaimed scoped ranges in completed reservations in this measurement epoch; not total requested demand or geometric capacity.</param>
+// UGG override: UGG7002
+// Why: The default is part of the documented public signature: a snapshot built without reuse counts reports none.
 [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
 public readonly record struct NativeMemoryStatistics(
     long OutstandingNativeBytes,
@@ -844,6 +846,8 @@ internal static class NativeStorageClear
 {
     internal static void Clear(IntPtr pointer, nuint byteLength)
     {
+        // UGG override: UGG3105
+        // Why: An empty range has nothing to clear.
         if (byteLength == 0)
         {
             return;
@@ -865,7 +869,11 @@ internal static class NativeStorageClear
 // about a nanosecond and would pay the extra check on every lease.
 internal static class NativeVectorAlignment
 {
+    // UGG override: UGG7001
+    // Why: Ranges of at least this many bytes get the wider start; smaller ones would gain too little to justify the extra check.
     internal const nuint MinimumBytes = 1024;
+    // UGG override: UGG7001
+    // Why: Large ranges start on a 32-byte boundary, so that 32-byte vector loops over them don't split stores across cache lines.
     internal const nuint Alignment = 32;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -875,6 +883,8 @@ internal static class NativeVectorAlignment
 
 internal sealed class NativeSegment
 {
+    // UGG override: UGG7001
+    // Why: Native segments start on a 64-byte boundary, a common cache line size, which also covers the wider vector alignment.
     internal const nuint Alignment = 64;
     private IntPtr _pointer;
     private SafeBuffer? _externalBuffer;
@@ -890,10 +900,10 @@ internal sealed class NativeSegment
         nuint byteLength,
         long metricsEpoch,
         bool ownsNativeMemory,
-        SafeBuffer? externalBuffer = null,
-        NativeMemoryBudget? budget = null,
-        long allocationOrdinal = 0,
-        NativeOwnerBackingHistory? backingHistory = null)
+        SafeBuffer? externalBuffer,
+        NativeMemoryBudget? budget,
+        long allocationOrdinal,
+        NativeOwnerBackingHistory? backingHistory)
     {
         _pointer = pointer;
         ByteLength = byteLength;
@@ -929,6 +939,8 @@ internal sealed class NativeSegment
         return true;
     }
 
+    // UGG override: UGG7002
+    // Why: A caller that has no allocation number to record leaves this at zero. Zero means that no smaller segment will do: the budget has to grant the full size.
     internal static NativeSegment Allocate(
         nuint byteLength,
         string ownerKind,
@@ -946,6 +958,8 @@ internal sealed class NativeSegment
             throw new ArgumentOutOfRangeException(nameof(byteLength), "A native segment must contain at least one byte.");
         }
 
+        // UGG override: UGG7001
+        // Why: Zero means no owner, which the trace reports as null.
         long ownerId = backingHistory?.OwnerId ?? 0;
         nuint allocationBytes = NativeAlignedAllocation.GetBackingByteLength(byteLength);
         if (budget is not null)
@@ -974,8 +988,8 @@ internal sealed class NativeSegment
             // Allocate the control before payload. Its finalizer has no native
             // authority until admission, acquisition and accounting succeed.
             NativeSegment segment = new(IntPtr.Zero, byteLength, metricsEpoch: 0,
-                ownsNativeMemory: true, budget: budget, allocationOrdinal: allocationOrdinal,
-                backingHistory: backingHistory);
+                ownsNativeMemory: true, externalBuffer: null, budget: budget,
+                allocationOrdinal: allocationOrdinal, backingHistory: backingHistory);
             if (NativeMemoryTestHooks.ConsumeForcedFailure())
             {
                 throw new NativeAllocationFailedException(allocationBytes, ownerKind, generation, operation, currentLifecycle);
@@ -1040,7 +1054,7 @@ internal sealed class NativeSegment
         SafeBuffer buffer,
         nuint byteOffset,
         nuint byteLength,
-        long allocationOrdinal = 0)
+        long allocationOrdinal)
     {
         ArgumentNullException.ThrowIfNull(buffer);
         ArgumentOutOfRangeException.ThrowIfZero(byteLength);
@@ -1085,7 +1099,9 @@ internal sealed class NativeSegment
                 metricsEpoch: 0,
                 ownsNativeMemory: false,
                 externalBuffer: buffer,
-                allocationOrdinal: allocationOrdinal);
+                budget: null,
+                allocationOrdinal: allocationOrdinal,
+                backingHistory: null);
         }
         catch
         {
@@ -1134,6 +1150,8 @@ internal sealed class NativeSegment
         {
             FreeNow();
         }
+        // UGG override: UGG3106
+        // Why: This finalizer must not throw, because that would end the process; storage not yet freed when an error occurs stays allocated until the process exits.
         catch
         {
         }
@@ -1186,6 +1204,8 @@ internal sealed class NativeReferenceRootTable
     internal void ReserveForClear(int slotCount)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(slotCount);
+        // UGG override: UGG3105
+        // Why: Clearing no slots returns no ids, so no room has to be reserved.
         if (slotCount == 0)
         {
             return;
@@ -1284,6 +1304,8 @@ internal sealed class NativeReferenceRootTable
             nuint rawId = ReadSlot(segment, offsetBytes);
             if (rawId == 0)
             {
+                // UGG override: UGG4003
+                // Why: A zero slot holds no value, so it reads as the default of the element type, which is null for a reference type.
                 return default!;
             }
 
@@ -1293,6 +1315,8 @@ internal sealed class NativeReferenceRootTable
                 throw new InvalidOperationException("The native reference slot has no owner-held root.");
             }
 
+            // UGG override: UGG4002, UGG4003
+            // Why: A stored null is returned as the element type's default, which is null for a reference type. The root table stores values as objects, so the cast restores the element type the caller asks for; an incompatible object throws.
             return value is null ? default! : (T)value;
         }
     }
@@ -1393,6 +1417,8 @@ internal sealed class NativeReferenceRootTable
         unsafe
         {
             byte* pointer = (byte*)segment.Pointer + checked((nint)offsetBytes);
+            // UGG override: UGG4002
+            // Why: The slot holds a root table id as a native-sized number, so those untyped bytes are read as nuint.
             return Unsafe.Read<nuint>(pointer);
         }
     }
@@ -1704,12 +1730,16 @@ internal sealed class NativeAllocation
 
         if (Length == 0 || Segment is null)
         {
+            // UGG override: UGG4003
+            // Why: An allocation without elements or storage has nothing to read, so the element type's default is returned.
             return default!;
         }
 
         unsafe
         {
             byte* pointer = (byte*)Segment.Pointer + checked((nint)OffsetBytes);
+            // UGG override: UGG4002
+            // Why: The allocation is untyped native memory, so the element is read from its address as the type the caller asks for.
             return Unsafe.Read<T>(pointer + checked(index * Unsafe.SizeOf<T>()));
         }
     }
@@ -1729,6 +1759,8 @@ internal sealed class NativeAllocation
         NativeSegment segment = Segment ?? throw new InvalidOperationException("The allocation has no native segment.");
         unsafe
         {
+            // UGG override: UGG4002
+            // Why: The allocation records only an address, so it is viewed here as the element type the caller asks for.
             ref T first = ref Unsafe.AsRef<T>((void*)((byte*)segment.Pointer + checked((nint)OffsetBytes)));
             return MemoryMarshal.CreateSpan(ref first, Length);
         }
@@ -1752,6 +1784,8 @@ internal sealed class NativeAllocation
                 "The allocation has no native segment.");
         unsafe
         {
+            // UGG override: UGG4002
+            // Why: The allocation records only an address, so it is viewed here as the element type the caller asks for.
             ref T first = ref Unsafe.AsRef<T>(
                 (void*)((byte*)segment.Pointer
                     + checked((nint)OffsetBytes)));
@@ -1773,6 +1807,8 @@ internal sealed class NativeAllocation
             return;
         }
 
+        // UGG override: UGG3105
+        // Why: An allocation without elements or storage has nowhere to write, so the value is not stored.
         if (Length == 0 || Segment is null)
         {
             return;
@@ -1880,6 +1916,8 @@ internal sealed class NativeAllocation
         int start,
         ReadOnlySpan<T> source)
     {
+        // UGG override: UGG3105
+        // Why: An empty source copies nothing, so the storage is left untouched.
         if (source.IsEmpty)
         {
             return;
@@ -2371,6 +2409,8 @@ internal sealed class NativeArenaTransferBatchState
         uint packedVersion = authority == 0
             ? 0
             : unchecked((uint)((ulong)authority >> 32));
+        // UGG override: UGG7001
+        // Why: The lower 31 bits hold the version.
         int currentVersion = unchecked(
             (int)(packedVersion & 0x7FFFFFFFU));
         int version = checked(currentVersion + 1);
@@ -2557,6 +2597,8 @@ internal sealed class NativeAllocationTable :
     private NativeAllocation? _singleValue;
     private Dictionary<long, NativeAllocation>? _many;
 
+    // UGG override: UGG7001
+    // Why: A single value is kept without a dictionary, so the count is then zero or one.
     internal int Count => _many?.Count
         ?? (_singleValue is null ? 0 : 1);
 
@@ -2571,6 +2613,8 @@ internal sealed class NativeAllocationTable :
             return;
         }
 
+        // UGG override: UGG7001
+        // Why: One value fits in the single fields, so a capacity of zero or one needs no dictionary.
         if (capacity <= 1)
         {
             return;
@@ -2613,6 +2657,8 @@ internal sealed class NativeAllocationTable :
         }
 
         EnsureCapacity(2);
+        // UGG override: UGG4003
+        // Why: Ensuring room for two entries just above creates the dictionary when it is missing.
         _many!.Add(key, value);
     }
 
@@ -2625,6 +2671,8 @@ internal sealed class NativeAllocationTable :
             bool found = _many.TryGetValue(
                 key,
                 out NativeAllocation? foundValue);
+            // UGG override: UGG4003
+            // Why: This value is null whenever the key is missing, so no exception may be thrown here.
             value = foundValue!;
             return found;
         }
@@ -2636,6 +2684,8 @@ internal sealed class NativeAllocationTable :
             return true;
         }
 
+        // UGG override: UGG4003
+        // Why: The key was not found, so the method returns false and the output value must not be used.
         value = null!;
         return false;
     }
@@ -2661,6 +2711,8 @@ internal sealed class NativeAllocationTable :
             return false;
         }
 
+        // UGG override: UGG7001
+        // Why: With more than one value left the dictionary stays; otherwise the single fields take over.
         if (_many.Count > 1)
         {
             return true;
@@ -2713,6 +2765,8 @@ internal sealed class NativeAllocationTable :
             _many = many?.GetEnumerator() ?? default;
             _hasMany = many is not null;
             _singleRead = false;
+            // UGG override: UGG4003
+            // Why: The enumerator has no current value before the first MoveNext call.
             Current = null!;
         }
 
@@ -2726,6 +2780,8 @@ internal sealed class NativeAllocationTable :
             {
                 if (!_many.MoveNext())
                 {
+                    // UGG override: UGG4003
+                    // Why: The enumeration has ended, so there is no current value to keep referenced.
                     Current = null!;
                     return false;
                 }
@@ -2736,6 +2792,8 @@ internal sealed class NativeAllocationTable :
 
             if (_singleRead || _single is null)
             {
+                // UGG override: UGG4003
+                // Why: The enumeration has ended, so there is no current value to keep referenced.
                 Current = null!;
                 return false;
             }
@@ -2888,6 +2946,8 @@ internal sealed class NativeGeneration
 
     internal void RemoveLockedInitializer(int thread)
     {
+        // UGG override: UGG4003
+        // Why: A reservation names a thread only after that thread was added to the list, and the list is never cleared to null.
         List<(int Thread, bool Scoped)> initializers = _lockedInitializers!;
         for (int index = 0; index < initializers.Count; index++)
         {
@@ -3247,12 +3307,16 @@ internal ref struct NativeArenaOperationToken
         }
         else if (_localOperation)
         {
+            // UGG override: UGG4003
+            // Why: A token that has a generation was built by a constructor that also stores the operation name.
             kernel.ExitArenaFastLocalOperation(
                 generation,
                 _operation!);
         }
         else
         {
+            // UGG override: UGG4003
+            // Why: A token that has a generation was built by a constructor that also stores the operation name.
             kernel.ExitArenaFastOperation(
                 generation,
                 _operation!);
@@ -3265,6 +3329,8 @@ internal ref struct NativeArenaOperationToken
 [InlineArray(8)]
 internal struct NativeCompositeAllocationBuffer
 {
+    // UGG override: UGG7001
+    // Why: The buffer has eight elements, as its attribute above says.
     internal const int Capacity = 8;
     private NativeAllocation? _element0;
 }
@@ -3379,6 +3445,8 @@ internal ref struct NativeMultiOwnerOperationToken
                 NativeCompositeAllocationBuffer.Capacity];
         try
         {
+            // UGG override: UGG7001
+            // Why: One bit for each entry; the loop ends when every entry has been placed in a group.
             while (assignedMask != (1 << count) - 1)
             {
                 int firstIndex = 0;
@@ -3437,12 +3505,26 @@ internal ref struct NativeMultiOwnerOperationToken
                 switch (_groupCount)
                 {
                     case 0: _group0 = token; break;
+                    // UGG override: UGG7001
+                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 1: _group1 = token; break;
+                    // UGG override: UGG7001
+                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 2: _group2 = token; break;
+                    // UGG override: UGG7001
+                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 3: _group3 = token; break;
+                    // UGG override: UGG7001
+                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 4: _group4 = token; break;
+                    // UGG override: UGG7001
+                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 5: _group5 = token; break;
+                    // UGG override: UGG7001
+                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 6: _group6 = token; break;
+                    // UGG override: UGG7001
+                    // Why: Each group number has its own token field, and at most eight groups can exist.
                     case 7: _group7 = token; break;
                     default:
                         throw new ArgumentOutOfRangeException(
@@ -3468,6 +3550,8 @@ internal ref struct NativeMultiOwnerOperationToken
         }
 
         int allocationIndex = _indexByEntry[entryIndex];
+        // UGG override: UGG7001
+        // Why: The entry's group number picks the token field that entered that group.
         return _groupByEntry[entryIndex] switch
         {
             0 => _group0.GetView<T>(allocationIndex),
@@ -3491,12 +3575,26 @@ internal ref struct NativeMultiOwnerOperationToken
             switch (_groupCount)
             {
                 case 0: _group0.Dispose(); break;
+                // UGG override: UGG7001
+                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 1: _group1.Dispose(); break;
+                // UGG override: UGG7001
+                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 2: _group2.Dispose(); break;
+                // UGG override: UGG7001
+                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 3: _group3.Dispose(); break;
+                // UGG override: UGG7001
+                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 4: _group4.Dispose(); break;
+                // UGG override: UGG7001
+                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 5: _group5.Dispose(); break;
+                // UGG override: UGG7001
+                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 6: _group6.Dispose(); break;
+                // UGG override: UGG7001
+                // Why: Each group number has its own token field, which is disposed when the countdown reaches that number.
                 case 7: _group7.Dispose(); break;
             }
         }
@@ -3530,6 +3628,8 @@ internal sealed partial class NativeOwnerKernel
         NativeOwnerKind.Region => NativeOwnerModel.SynchronizedRegion,
         _ => NativeOwnerModel.SynchronizedArena
     };
+    // UGG override: UGG7001
+    // Why: The smallest size of a new bump segment; growth usually doubles the last segment's size, and larger requests get more.
     private const nuint DefaultBumpSegmentBytes = 4096;
     private readonly Lock _gate = new();
     private readonly NativeOwnerKind _kind;
@@ -3576,6 +3676,8 @@ internal sealed partial class NativeOwnerKernel
     // in, or NoArenaFastHazard: a number, so entering stores no reference and
     // runs no write barrier.
     private long _arenaFastHazardNumber = NoArenaFastHazard;
+    // UGG override: UGG7001
+    // Why: A marker for no generation; generation numbers are never negative.
     private const long NoArenaFastHazard = -1;
     private NativeBumpSegment? _arenaTransferCentralSegment;
     private long _arenaTransferSlowPathCount;
@@ -4117,7 +4219,7 @@ internal sealed partial class NativeOwnerKernel
         lock (_gate)
         {
             RevokeThreadCachesLocked();
-            NativeGeneration generation = EnsureActiveLocked("SetScopeEpochForTest");
+            NativeGeneration generation = EnsureActiveLocked("SetScopeEpochForTest", 0, 0);
             generation.ScopeEpoch = value;
             foreach (NativeAllocation allocation in generation.Allocations.Values)
             {
@@ -4462,6 +4564,8 @@ internal sealed partial class NativeOwnerKernel
             {
                 if (TakeCachedForRent(length, out NativePoolThreadCache? cache) is NativeAllocation cached)
                 {
+                    // UGG override: UGG4003
+                    // Why: A record is returned only when this thread's cache was found or created, and that cache is handed back.
                     return InitializeCached(cache!, cached, initializer, transferable);
                 }
             }
@@ -4510,7 +4614,7 @@ internal sealed partial class NativeOwnerKernel
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         lock (_gate)
         {
-            NativeGeneration generation = EnsureActiveLocked(scoped ? "LeaseScoped" : "Rent");
+            NativeGeneration generation = EnsureActiveLocked(scoped ? "LeaseScoped" : "Rent", 0, 0);
             if (_kind != NativeOwnerKind.Pool)
             {
                 throw CreateStateException("Rent", "This owner does not expose typed pool leases.", 0);
@@ -4713,6 +4817,8 @@ internal sealed partial class NativeOwnerKernel
 
     private void RecordInitialization(NativeGeneration generation, long payloadBytes, bool scoped)
     {
+        // UGG override: UGG3105
+        // Why: A lease without payload bytes changes neither the initialized payload counters nor their peak.
         if (payloadBytes == 0)
         {
             return;
@@ -4738,6 +4844,8 @@ internal sealed partial class NativeOwnerKernel
 
     internal static void RecordPayloadReturn(NativeGeneration generation, long payloadBytes, bool scoped)
     {
+        // UGG override: UGG3105
+        // Why: A lease without payload bytes has nothing to subtract from the payload counters.
         if (payloadBytes == 0)
         {
             return;
@@ -4772,6 +4880,8 @@ internal sealed partial class NativeOwnerKernel
             else
             {
                 generation.ReusableAllocations.Add(allocation);
+                // UGG override: UGG7001
+                // Why: A count of one means this record is the only reusable one, so it can be kept for the next lease's quick path.
                 generation.HotPoolAllocation =
                     generation.ReusableAllocations.Count == 1
                     && generation.AvailableSlabs.Count == 0
@@ -4834,6 +4944,8 @@ internal sealed partial class NativeOwnerKernel
             _ = checked(Volatile.Read(ref generation.InitializedPayloadBytes) + checked((long)byteLength));
             if (fill)
             {
+                // UGG override: UGG4002
+                // Why: The reserved range is untyped native memory, so it is viewed as the element type here to fill it.
                 new Span<T>((void*)allocation.Pointer, length).Fill(value);
             }
 
@@ -5103,7 +5215,7 @@ internal sealed partial class NativeOwnerKernel
         {
             NativeOwnerHistory.Increment(ref _arenaFastSlowPathCount, ref _historyOverflowed);
             NativeGeneration generation = EnsureActiveLocked(
-                operation);
+                operation, 0, 0);
             if (_kind != NativeOwnerKind.Arena)
             {
                 throw CreateStateException(
@@ -5193,6 +5305,8 @@ internal sealed partial class NativeOwnerKernel
                 segment.HighCursor,
                 byteLength,
                 alignment);
+        // UGG override: UGG1003
+        // Why: A lane without a segment, or without room for the aligned range, needs a new segment.
         if (segment is null
             || aligned > segment.HighCursor
             || byteLength
@@ -5531,6 +5645,8 @@ internal sealed partial class NativeOwnerKernel
         NativeGeneration generation,
         NativeArenaAllocation allocation)
     {
+        // UGG override: UGG3105
+        // Why: Nothing was reserved, so there is nothing to roll back.
         if (allocation.Pointer == IntPtr.Zero)
         {
             return;
@@ -5539,6 +5655,8 @@ internal sealed partial class NativeOwnerKernel
         if (_arenaFastRollbackCreatedSegment is null)
         {
             _arenaFastCursor = allocation.OriginalCursor;
+            // UGG override: UGG4003
+            // Why: A reservation with a pointer leaves its segment here, and trimming is refused while the initializer runs.
             _arenaFastSegment!.LowCursor =
                 allocation.OriginalCursor;
             return;
@@ -5569,6 +5687,8 @@ internal sealed partial class NativeOwnerKernel
             _arenaFastScopedRollbackCreatedSegment;
         if (_arenaFastScopedRollbackStartedSegment)
         {
+            // UGG override: UGG4003
+            // Why: This flag is set only after a range was placed in the scoped segment, which stays set while the initializer runs.
             NativeBumpSegment segment =
                 _arenaFastScopedSegment!;
             int lastIndex =
@@ -5601,6 +5721,8 @@ internal sealed partial class NativeOwnerKernel
         }
         else if (allocation.Pointer != IntPtr.Zero)
         {
+            // UGG override: UGG4003
+            // Why: A reservation with a pointer leaves its segment here, and trimming is refused while the initializer runs.
             _arenaFastScopedSegment!.HighCursor =
                 allocation.OriginalCursor;
         }
@@ -5646,6 +5768,8 @@ internal sealed partial class NativeOwnerKernel
     {
         uint unsignedLength = (uint)length;
         uint unsignedElementSize = (uint)elementSize;
+        // UGG override: UGG7001
+        // Why: Only in a 32-bit process can this product exceed the native size, so it is checked there.
         if (IntPtr.Size == 4)
         {
             ulong byteLength =
@@ -5702,7 +5826,7 @@ internal sealed partial class NativeOwnerKernel
         lock (_gate)
         {
             NativeGeneration generation =
-                EnsureActiveLocked(operation);
+                EnsureActiveLocked(operation, 0, 0);
             throw CreateInUseException(
                 operation,
                 generation.Number,
@@ -5751,7 +5875,7 @@ internal sealed partial class NativeOwnerKernel
         lock (_gate)
         {
             NativeGeneration generation = EnsureActiveLocked(
-                "CreateTransferBatch");
+                "CreateTransferBatch", 0, 0);
             if (_kind != NativeOwnerKind.Arena)
             {
                 throw CreateStateException(
@@ -5811,6 +5935,8 @@ internal sealed partial class NativeOwnerKernel
                         out batchOffset);
                 }
 
+                // UGG override: UGG4003
+                // Why: A positive byte total reserved this segment just above, and only a positive total reads its address.
                 IntPtr basePointer = totalBytes == 0
                     ? IntPtr.Zero
                     : AddPointer(
@@ -6132,6 +6258,8 @@ internal sealed partial class NativeOwnerKernel
     {
         _ = batch.ExitOperation(slotIndex);
         NativeGeneration generation = batch.Generation;
+        // UGG override: UGG3105
+        // Why: Only a detached or retired generation is drained here; otherwise it is still current and its memory stays with the owner until retirement or disposal.
         if (!generation.MemoryDetached
             && ReferenceEquals(
                 Volatile.Read(ref _current),
@@ -6289,7 +6417,7 @@ internal sealed partial class NativeOwnerKernel
             _arenaTransferSlowPathCount = checked(
                 _arenaTransferSlowPathCount + 1);
             NativeGeneration generation = EnsureActiveLocked(
-                "TransferBatch.Initialize");
+                "TransferBatch.Initialize", 0, 0);
             if (_kind != NativeOwnerKind.Arena)
             {
                 throw CreateStateException(
@@ -6377,12 +6505,12 @@ internal sealed partial class NativeOwnerKernel
         int fourthElementSize,
         nuint fourthAlignment,
         bool fourthContainsReferences,
-        bool continueExistingGroup = false,
-        bool useSingleInitializationAdmission = true,
-        NativeGeneration? sourceGeneration = null,
-        NativeAllocation? sourceAllocation = null,
-        long sourceGenerationNumber = 0,
-        long sourceAllocationId = 0)
+        bool continueExistingGroup,
+        bool useSingleInitializationAdmission,
+        NativeGeneration? sourceGeneration,
+        NativeAllocation? sourceAllocation,
+        long sourceGenerationNumber,
+        long sourceAllocationId)
     {
         NativeBumpBatchRequestBuffer requests = default;
         requests[0] = CreateBumpBatchRequest(
@@ -6493,13 +6621,15 @@ internal sealed partial class NativeOwnerKernel
             long sourceAllocationId)
     {
         NativeGeneration generation =
-            EnsureActiveLocked("InitializeScoped");
+            EnsureActiveLocked("InitializeScoped", 0, 0);
         ValidateInitializationSourceLocked(
             generation,
             sourceGeneration,
             sourceAllocation,
             sourceGenerationNumber,
             sourceAllocationId);
+        // UGG override: UGG7001
+        // Why: This group initializes four ranges, so all four are tried as one batch.
         if (useSingleInitializationAdmission
             && !continueExistingGroup
             && TryBeginBumpInitializationBatchLocked(
@@ -6682,10 +6812,10 @@ internal sealed partial class NativeOwnerKernel
         int eighthElementSize,
         nuint eighthAlignment,
         bool eighthContainsReferences,
-        NativeGeneration? sourceGeneration = null,
-        NativeAllocation? sourceAllocation = null,
-        long sourceGenerationNumber = 0,
-        long sourceAllocationId = 0)
+        NativeGeneration? sourceGeneration,
+        NativeAllocation? sourceAllocation,
+        long sourceGenerationNumber,
+        long sourceAllocationId)
     {
         NativeBumpBatchRequestBuffer requests = default;
         requests[0] = CreateBumpBatchRequest(
@@ -6742,6 +6872,8 @@ internal sealed partial class NativeOwnerKernel
                 sourceGenerationNumber,
                 sourceAllocationId);
 
+            // UGG override: UGG7001
+            // Why: This group initializes eight ranges, so all eight are tried as one batch.
             if (TryBeginBumpInitializationBatchLocked(
                     current,
                     ref requests,
@@ -6923,7 +7055,8 @@ internal sealed partial class NativeOwnerKernel
                         cursorCaptured: true,
                         scoped: true,
                         startedScope:
-                            startedScope && index == 0);
+                            startedScope && index == 0,
+                        initializingThread: 0);
                 initializedCount++;
             }
 
@@ -6983,6 +7116,8 @@ internal sealed partial class NativeOwnerKernel
             return null;
         }
 
+        // UGG override: UGG7001
+        // Why: The last index of a list is one below its count.
         int start = Math.Min(
             Math.Max(generation.ScopedBumpTraversalIndex, 0),
             generation.BumpSegments.Count - 1);
@@ -7098,7 +7233,7 @@ internal sealed partial class NativeOwnerKernel
         nuint byteLength)
     {
         NativeGeneration generation = EnsureActiveLocked(
-            scoped ? "LeaseScoped" : "Lease");
+            scoped ? "LeaseScoped" : "Lease", 0, 0);
         if (_kind is not (NativeOwnerKind.Region or NativeOwnerKind.Arena))
         {
             throw CreateStateException("Lease", "This owner does not expose heterogeneous allocations.", 0);
@@ -7356,6 +7491,8 @@ internal sealed partial class NativeOwnerKernel
             {
                 ValidateBumpInitializationLocked(
                     reservations[0]);
+                // UGG override: UGG7001
+                // Why: This overload publishes a group of four reservations.
                 PublishFastBumpInitializationBatchLocked(
                     ref reservations[0],
                     4);
@@ -7421,6 +7558,8 @@ internal sealed partial class NativeOwnerKernel
             {
                 ValidateBumpInitializationLocked(
                     reservations[0]);
+                // UGG override: UGG7001
+                // Why: This overload publishes a group of eight reservations.
                 PublishFastBumpInitializationBatchLocked(
                     ref reservations[0],
                     8);
@@ -7700,6 +7839,8 @@ internal sealed partial class NativeOwnerKernel
         {
             NativeGeneration generation = reservation.Generation;
             NativeAllocation allocation = reservation.Allocation;
+            // UGG override: UGG3105
+            // Why: The range is no longer initializing, so it has already been dealt with and must not be rolled back again.
             if (allocation.Lifecycle
                 != NativeAllocationLifecycle.Initializing)
             {
@@ -7970,6 +8111,8 @@ internal sealed partial class NativeOwnerKernel
         int depth = _arenaFastOperationDepth;
         if (depth != 0)
         {
+            // UGG override: UGG3105
+            // Why: False only declines this fast entry; the caller then tries another way in or throws the reason.
             if (_arenaFastHazardNumber != generation.Number
                 || !IsArenaFastHandleActive(allocation))
             {
@@ -8599,6 +8742,8 @@ internal sealed partial class NativeOwnerKernel
                 index < allocationIds.Length;
                 index++)
             {
+                // UGG override: UGG4003
+                // Why: Every caller fills one slot with a lease record for each identifier it passes.
                 if (!IsDirectHandleActive(
                         generation,
                         allocations[index]!,
@@ -8719,6 +8864,8 @@ internal sealed partial class NativeOwnerKernel
                     index < allocationIds.Length;
                     index++)
                 {
+                    // UGG override: UGG4003
+                    // Why: The loop above threw for any empty slot, and this buffer is not shared with other calls.
                     NativeAllocation allocation =
                         allocations[index]!;
                     if (!allocation.TryEnterOperation())
@@ -8752,6 +8899,8 @@ internal sealed partial class NativeOwnerKernel
     {
         for (int index = enteredCount - 1; index >= 0; index--)
         {
+            // UGG override: UGG4003
+            // Why: Only slots that were just used to enter their allocations are visited here.
             allocations[index]!.ExitOperation();
         }
 
@@ -8845,17 +8994,25 @@ internal sealed partial class NativeOwnerKernel
     {
         lock (_gate)
         {
+            // UGG override: UGG3105
+            // Why: The owner has no live generation, so this lease is already invalid and there is nothing to return.
             if (_lifecycle is NativeOwnerLifecycle.Disposed or NativeOwnerLifecycle.Returned or NativeOwnerLifecycle.Unleased)
             {
                 return;
             }
 
+            // UGG override: UGG3105
+            // Why: A transition that invalidates the current leases is under way, so it takes this lease back itself.
             if (_lifecycle is NativeOwnerLifecycle.Returning or NativeOwnerLifecycle.RollingOver)
             {
                 return;
             }
 
+            // UGG override: UGG4003
+            // Why: Every lifecycle state except active returned just above, and an active owner has a current generation.
             NativeGeneration generation = _current!;
+            // UGG override: UGG3105
+            // Why: The lease belongs to a generation that has ended and was taken back with it.
             if (generation.Number != generationNumber)
             {
                 return;
@@ -8881,6 +9038,8 @@ internal sealed partial class NativeOwnerKernel
                 return;
             }
 
+            // UGG override: UGG3105
+            // Why: The scope has ended and took this lease back with it.
             if (allocation.IsScoped
                 && allocation.ScopeEpoch != generation.ScopeEpoch)
             {
@@ -8936,6 +9095,8 @@ internal sealed partial class NativeOwnerKernel
                 if (!allocation.IsScoped)
                 {
                     generation.ReusableAllocations.Add(allocation);
+                    // UGG override: UGG7001
+                    // Why: The next lease's quick path is set up only when exactly one free slab is beside that record. One reusable record means it is the one just returned, so the next lease may try it first.
                     generation.HotPoolAllocation =
                         generation.ReusableAllocations.Count == 1
                         && generation.AvailableSlabs.Count == 1
@@ -9037,7 +9198,7 @@ internal sealed partial class NativeOwnerKernel
         lock (_gate)
         {
             RevokeThreadCachesLocked();
-            NativeGeneration generation = EnsureActiveLocked("RecycleScoped");
+            NativeGeneration generation = EnsureActiveLocked("RecycleScoped", 0, 0);
             if (generation.ScopedRecordCount == 0
                 && !generation.FastArenaScopedActive
                 && generation.ScopedTouchedSegments.Count == 0)
@@ -9236,6 +9397,8 @@ internal sealed partial class NativeOwnerKernel
                     0);
             }
 
+            // UGG override: UGG4003
+            // Why: The check above lets only an active owner continue, and an active owner has a current generation.
             NativeGeneration generation = _current!;
             if (!TryCloseForMaintenanceLocked(generation))
             {
@@ -9294,6 +9457,8 @@ internal sealed partial class NativeOwnerKernel
                     0);
             }
 
+            // UGG override: UGG4003
+            // Why: The check above lets only an active owner continue, and an active owner has a current generation.
             NativeGeneration generation = _current!;
             if (!TryCloseForMaintenanceLocked(generation))
             {
@@ -9347,6 +9512,8 @@ internal sealed partial class NativeOwnerKernel
                 return 0;
             }
 
+            // UGG override: UGG4003
+            // Why: The check above lets only an active owner continue, and an active owner has a current generation.
             NativeGeneration generation = _current!;
             if (!TryCloseForMaintenanceLocked(generation))
             {
@@ -9383,6 +9550,8 @@ internal sealed partial class NativeOwnerKernel
                 return 0;
             }
 
+            // UGG override: UGG4003
+            // Why: The check above lets only an active owner continue, and an active owner has a current generation.
             NativeGeneration generation = _current!;
             if (!TryCloseForMaintenanceLocked(generation))
             {
@@ -9420,6 +9589,8 @@ internal sealed partial class NativeOwnerKernel
                 return 0;
             }
 
+            // UGG override: UGG4003
+            // Why: The check above lets only an active owner continue, and an active owner has a current generation.
             NativeGeneration generation = _current!;
             if (!TryCloseForMaintenanceLocked(generation))
             {
@@ -9652,6 +9823,8 @@ internal sealed partial class NativeOwnerKernel
     {
         ArgumentOutOfRangeException.ThrowIfZero(byteLength);
         nuint usableElements = byteLength / (nuint)_storageElementSize;
+        // UGG override: UGG3104
+        // Why: Capacity is an int element count, so it stops at the int maximum; the reservation keeps its full byte size.
         int capacity = usableElements > int.MaxValue
             ? int.MaxValue
             : (int)usableElements;
@@ -9719,6 +9892,8 @@ internal sealed partial class NativeOwnerKernel
         NativeAllocation? allocation =
             generation.HotPoolAllocation;
         generation.HotPoolAllocation = null;
+        // UGG override: UGG7001
+        // Why: The quick path applies only when exactly one slab is free; otherwise the normal search runs. The quick path applies only when exactly one reusable record is kept; otherwise the normal search runs.
         if (allocation?.Slab is not NativeSlab slab
             || slab.Capacity < length
             || allocation.Lifecycle
@@ -9756,6 +9931,8 @@ internal sealed partial class NativeOwnerKernel
 
         if (scoped)
         {
+            // UGG override: UGG7001
+            // Why: The last index of a list is one below its count.
             int start = Math.Min(
                 Math.Max(generation.ScopedBumpTraversalIndex, 0),
                 generation.BumpSegments.Count - 1);
@@ -9781,6 +9958,8 @@ internal sealed partial class NativeOwnerKernel
         }
         else
         {
+            // UGG override: UGG7001
+            // Why: The last index of a list is one below its count.
             int start = Math.Min(
                 Math.Max(generation.OrdinaryBumpTraversalIndex, 0),
                 generation.BumpSegments.Count - 1);
@@ -9897,6 +10076,8 @@ internal sealed partial class NativeOwnerKernel
             }
 
             bool tolerant = policy == NativeMemoryReturn.Reuse;
+            // UGG override: UGG4003
+            // Why: The checks above throw for every lifecycle state except active, and an active owner has a current generation.
             NativeGeneration generation = _current!;
             BeginArenaFastBoundary();
             generation.CloseOperationAdmission();
@@ -10003,7 +10184,7 @@ internal sealed partial class NativeOwnerKernel
                 throw CreateStateException(operation, "NativeRegion has one lexical generation and does not release leases.", 0);
             }
 
-            NativeGeneration current = EnsureActiveLocked(operation);
+            NativeGeneration current = EnsureActiveLocked(operation, 0, 0);
             BeginArenaFastBoundary();
             current.CloseOperationAdmission();
             bool completed = false;
@@ -10235,9 +10416,13 @@ internal sealed partial class NativeOwnerKernel
             {
                 failedSegmentOrdinal = slab.AllocationOrdinal;
                 failedBoundary = "slab transfer";
+                // UGG override: UGG4003
+                // Why: This point is reached only when rejoining is possible, which requires a current generation.
                 TransferSegmentLocked(generation, current!, slab.Segment);
                 generation.Slabs.Remove(slab);
                 generation.AvailableSlabs.Remove(slab);
+                // UGG override: UGG4003
+                // Why: This point is reached only when rejoining is possible, which requires a current generation.
                 current!.AddSlabOrdered(slab);
                 current.AddAvailableSlabOrdered(slab);
                 NativeMemoryTestHooks.CheckPostCommitBoundary(operation, "slab transfer");
@@ -10251,14 +10436,20 @@ internal sealed partial class NativeOwnerKernel
                 bump.HighCursor = bump.Segment.ByteLength;
                 bump.IsArenaFastSegment = false;
                 bump.IsArenaTransferSegment = false;
+                // UGG override: UGG4003
+                // Why: This point is reached only when rejoining is possible, which requires a current generation.
                 TransferSegmentLocked(generation, current!, bump.Segment);
                 generation.BumpSegments.Remove(bump);
+                // UGG override: UGG4003
+                // Why: This point is reached only when rejoining is possible, which requires a current generation.
                 current!.AddBumpOrdered(bump);
                 NativeMemoryTestHooks.CheckPostCommitBoundary(operation, "bump transfer");
             }
 
             generation.AvailableSlabs.Clear();
             generation.BumpSegments.Clear();
+            // UGG override: UGG4003
+            // Why: This point is reached only when rejoining is possible, which requires a current generation.
             ResetBumpTraversal(current!);
             _retiredGenerations.Remove(generation);
             if (generation.RetiredNativeBytes != 0)
@@ -10451,7 +10642,7 @@ internal sealed partial class NativeOwnerKernel
         ClearScopedRangesLocked(generation);
     }
 
-    private NativeGeneration EnsureActiveLocked(string operation, long generationNumber = 0, long allocationId = 0)
+    private NativeGeneration EnsureActiveLocked(string operation, long generationNumber, long allocationId)
     {
         EnsureNotDisposedLocked(operation, allocationId);
         if (_lifecycle == NativeOwnerLifecycle.Returned)
@@ -11048,6 +11239,8 @@ internal sealed partial class NativeOwnerKernel
         nuint released = 0;
         if (_kind == NativeOwnerKind.Pool)
         {
+            // UGG override: UGG4003
+            // Why: Every caller first confirms under the lock that the owner is active, and an active owner has a current generation.
             NativeGeneration current = _current!;
             for (int index = current.Slabs.Count - 1;
                 index >= 0 && (requestedBytes is null || released < requestedBytes.Value);
@@ -11076,6 +11269,8 @@ internal sealed partial class NativeOwnerKernel
             return released;
         }
 
+        // UGG override: UGG4003
+        // Why: Every caller first confirms under the lock that the owner is active, and an active owner has a current generation.
         NativeGeneration generation = _current!;
         for (int index = generation.BumpSegments.Count - 1; index >= 0; index--)
         {
@@ -11505,6 +11700,8 @@ internal sealed partial class NativeOwnerKernel
             leaseReturnsInProgress
             + generation.LeaseReturnsInProgress
             + generation.InitializationsInProgress);
+        // UGG override: UGG3105
+        // Why: A generation with no running operation, return or initialization is not counted as busy.
         if (generationOperations == 0
             && generation.LeaseReturnsInProgress == 0
             && generation.InitializationsInProgress == 0)
@@ -11642,6 +11839,8 @@ internal sealed partial class NativeOwnerKernel
             }
 #pragma warning restore HLQ012
         }
+        // UGG override: UGG3106
+        // Why: This runs from the finalizer, which must not throw; storage not yet released when an error occurs may stay allocated until the process exits.
         catch
         {
         }

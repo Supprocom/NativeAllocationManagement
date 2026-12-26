@@ -116,6 +116,8 @@ internal static class VoxelHandoffBenchmark
             == options.SampleCount / 2
             && pairs.Count(pair => pair.FirstImplementation == VoxelHandoffImplementation.Native)
                 == options.SampleCount / 2;
+        // UGG override: UGG7001
+        // Why: A speedup of one means equal time, so acceptance needs both the mean speedup and its lower 95% confidence bound above one.
         return new VoxelHandoffBenchmarkReport(
             options,
             pairs,
@@ -160,6 +162,8 @@ internal static class VoxelHandoffBenchmark
         if (implementation == VoxelHandoffImplementation.Native)
         {
             initializer = new TransferInitializer(source);
+            // UGG override: UGG4003
+            // Why: This branch runs only for the native implementation, for which the pool was created above.
             using NativeTransfer<uint> verification = pool!.RentTransferable(
                 options.WordCount,
                 initializer.Action);
@@ -173,11 +177,15 @@ internal static class VoxelHandoffBenchmark
 
         if (pool is not null)
         {
+            // UGG override: UGG4003
+            // Why: The pool exists only for the native implementation, and the branch above then created the initializer.
             PrepareNativeHandoffStorage(pool, options.WordCount, initializer!.Action);
         }
 
         setupClock.Stop();
         Stopwatch warmupClock = Stopwatch.StartNew();
+        // UGG override: UGG4003
+        // Why: Of the two named implementations only the native one reaches this branch, and it created the pool above. Of the two named implementations only the native one reaches this branch, and it created the initializer above.
         BatchResult warmup = implementation == VoxelHandoffImplementation.Managed
             ? await RunManagedBatchAsync(source, options.WarmupIterations).ConfigureAwait(false)
             : await RunNativeBatchAsync(
@@ -201,6 +209,8 @@ internal static class VoxelHandoffBenchmark
         using Process process = Process.GetCurrentProcess();
         long workingSetBefore = process.WorkingSet64;
         NativeOwnerStatistics statisticsBefore = pool?.GetStatistics() ?? default;
+        // UGG override: UGG4003
+        // Why: Of the two named implementations only the native one reaches this branch, and it created the pool above. Of the two named implementations only the native one reaches this branch, and it created the initializer above.
         BatchResult measured = implementation == VoxelHandoffImplementation.Managed
             ? await RunManagedBatchAsync(source, options.Iterations).ConfigureAwait(false)
             : await RunNativeBatchAsync(
@@ -265,6 +275,8 @@ internal static class VoxelHandoffBenchmark
         List<uint> words = new(wordCount);
         for (int index = 0; index < wordCount; index++)
         {
+            // UGG override: UGG7001
+            // Why: The cell index wraps around at the number of cells in one chunk, so the coordinates computed from it stay inside the chunk.
             int cellIndex = (index / 8) % VoxelMath.CellsPerChunk;
             int x = cellIndex % VoxelMath.ChunkDimension;
             int y = (cellIndex / VoxelMath.ChunkDimension) % VoxelMath.ChunkDimension;
@@ -275,6 +287,8 @@ internal static class VoxelHandoffBenchmark
                 x,
                 y,
                 z);
+            // UGG override: UGG7001
+            // Why: The word's position in each group of eight decides its content; position 1 holds a vertex y coordinate. The word's position in each group of eight decides its content; position 2 holds a vertex z coordinate. The word's position in each group of eight decides its content; position 3 holds the block ID. The word's position in each group of eight decides its content; position 4 holds a triangle index value. The word's position in each group of eight decides its content; position 5 holds the cell index. The word's position in each group of eight decides its content; position 6 holds the word's own index. A cube cell has six faces, and this remainder picks one of them. A face is drawn as two triangles with six indices, and this remainder picks one of them.
             int value = (index & 7) switch
             {
                 0 => VoxelMath.VertexValue(cellIndex, index % 6, index & 3, 0, blockId),
@@ -337,6 +351,8 @@ internal static class VoxelHandoffBenchmark
         List<uint> source,
         int iterations)
     {
+        // UGG override: UGG7001
+        // Why: The channel holds one waiting upload, so the producer waits for the consumer instead of piling up arrays.
         Channel<byte[]> channel = Channel.CreateBounded<byte[]>(
             new BoundedChannelOptions(1)
             {
@@ -397,6 +413,8 @@ internal static class VoxelHandoffBenchmark
         int wordCount,
         int iterations)
     {
+        // UGG override: UGG7001
+        // Why: The channel holds one waiting transfer, so the producer waits for the consumer instead of piling up rented blocks.
         Channel<NativeTransfer<uint>> channel =
             Channel.CreateBounded<NativeTransfer<uint>>(
                 new BoundedChannelOptions(1)
@@ -451,6 +469,8 @@ internal static class VoxelHandoffBenchmark
 
     private static long ConsumeUpload(ReadOnlySpan<byte> upload)
     {
+        // UGG override: UGG7001
+        // Why: An upload below 32 bytes, the size of four 8-byte words, is mixed byte by byte instead of being sampled.
         if (upload.Length < 32)
         {
             long small = upload.Length;
@@ -464,6 +484,8 @@ internal static class VoxelHandoffBenchmark
 
         // The second word starts a word before the middle: at 32 bytes the four reads are the four words.
         int middle = ((upload.Length / 2) - 8) & ~7;
+        // UGG override: UGG4002, UGG7001
+        // Why: The checksum combines the upload eight bytes at a time, each group read as one little-endian 64-bit word. The slice is eight bytes long, the size of the 64-bit word read from it.
         return unchecked((long)(
             BinaryPrimitives.ReadUInt64LittleEndian(upload)
             ^ BinaryPrimitives.ReadUInt64LittleEndian(upload.Slice(middle, 8))
@@ -512,6 +534,8 @@ internal static class VoxelHandoffBenchmark
         Task<string> outputTask = process.StandardOutput.ReadToEndAsync();
         Task<string> errorTask = process.StandardError.ReadToEndAsync();
         Task exitTask = process.WaitForExitAsync();
+        // UGG override: UGG7001
+        // Why: A limit on waiting for another process; a run that reaches it is reported as failed.
         if (await Task.WhenAny(
             exitTask,
             Task.Delay(WorkerDeadline.Hang)).ConfigureAwait(false) != exitTask)

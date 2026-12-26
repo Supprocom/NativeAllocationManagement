@@ -43,6 +43,8 @@ public readonly ref struct Local<T>
     public unsafe Span<T> AsSpan()
     {
         GetKernel(nameof(AsSpan)).ValidateLease(nameof(AsSpan), _generation);
+        // UGG override: UGG4002
+        // Why: The lease keeps its memory as a raw address; after the owner and lease checks, this makes a typed span over it.
         return new Span<T>((void*)_pointer, _length);
     }
 
@@ -143,6 +145,8 @@ public readonly ref struct Local<T>
         {
             unsafe
             {
+                // UGG override: UGG4002
+                // Why: The lease keeps its memory as a raw address; inside the entered borrow, the processor gets a typed span over it.
                 return processor(
                     new Span<T>((void*)_pointer, _length),
                     state);
@@ -168,6 +172,8 @@ public readonly ref struct Local<T>
         {
             unsafe
             {
+                // UGG override: UGG4002
+                // Why: The lease keeps its memory as a raw address; inside the entered borrow, the processor gets a typed span over it.
                 return TProcessor.Invoke(
                     new Span<T>((void*)_pointer, _length),
                     in state);

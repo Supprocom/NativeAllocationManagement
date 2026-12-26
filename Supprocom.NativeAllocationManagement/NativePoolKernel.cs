@@ -8,6 +8,8 @@ namespace Supprocom.NativeAllocationManagement;
 public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, INativeKeptKernel
     where T : unmanaged
 {
+    // UGG override: UGG7001
+    // Why: One class for each power of two that an int length can have.
     private const int SizeClassCount = 32;
     private const nuint SlabAlignment = 64;
     private const string OwnerKind = "NativePool";
@@ -23,6 +25,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     // Every constructor path assigns the slab table, the adopting ones
     // included: an empty-array initializer would only add a write barrier
     // to each pool made per scope.
+    // UGG override: UGG4003
+    // Why: Every constructor path assigns the slab table, so the field needs no initial array.
     private Slab[] _slabs = null!;
     private uint _nonEmptyFreeClasses;
     private NativeOwnerLifecycle _lifecycle;
@@ -58,6 +62,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     // a pool made for one scope then allocates no native memory, and the
     // disposed one needs no finalization. Stale leases of the disposed pool
     // still name it and fail its validation.
+    // UGG override: UGG7001
+    // Why: A disposed owner keeps memory up to this size for the next one on its thread; larger memory is not kept there.
     private const long ReuseLimitBytes = 1024 * 1024;
 
     // The thread's reuse slot for this element type lives in its
@@ -168,6 +174,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
 
         // The guard's finalizer sees a slab table, as an adopting pool's does.
+        // UGG override: UGG7001
+        // Why: A starting size; the array grows as it fills.
         _slabs = new Slab[4];
         // Before any native storage: the guard is this pool's finalizer.
         _guard = NativeFinalizationGuard.Rent(thread, this);
@@ -185,6 +193,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
             {
                 nuint elementSize = (nuint)Unsafe.SizeOf<T>();
                 nuint elements = preAllocateBytes / elementSize;
+                // UGG override: UGG3104
+                // Why: A block holds an int number of elements; the byte size of the reservation is kept as asked.
                 int capacity = elements > int.MaxValue
                     ? int.MaxValue
                     : (int)elements;
@@ -260,6 +270,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         // Admission proves the whole range fits. This unmanaged fill cannot
         // invoke user code, so no callback writer or initializing frame is
         // needed. Publish authority only after every element has been written.
+        // UGG override: UGG4002
+        // Why: The slab is untyped native memory, so its address is viewed as the element type to fill it before the lease is returned.
         new Span<T>((void*)slab.Pointer, length).Fill(value);
         slab.Token = token;
         slab.State = SlabState.Leased;
@@ -309,6 +321,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         // Take the index first: growth can replace the slot table.
         int slabIndex = TakeOrAddSlab(length);
         Slab slab = _slabs[slabIndex];
+        // UGG override: UGG4002
+        // Why: The slab is untyped native memory, so its address is viewed as the element type to fill it for the processor.
         Span<T> values = new((void*)slab.Pointer, length);
         values.Fill(value);
         // No public lease escapes this frame. A distinct state rejects every
@@ -357,6 +371,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         // Take the index first: growth can replace the slot table.
         int slabIndex = TakeOrAddSlab(length);
         Slab slab = _slabs[slabIndex];
+        // UGG override: UGG4002
+        // Why: The slab is untyped native memory, so its address is viewed as the element type to fill it for the processor.
         Span<T> values = new((void*)slab.Pointer, length);
         values.Fill(value);
         slab.State = SlabState.Processing;
@@ -467,6 +483,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     {
         ValidateLeaseOwner(nameof(Pooled<T>.Clear));
         ValidateLease(slab, token, nameof(Pooled<T>.Clear));
+        // UGG override: UGG4002
+        // Why: The slab is untyped native memory, so its address is viewed as the pool's element type to clear it.
         NativeMemoryAccounting.ClearStorage(new Span<T>((void*)slab.Pointer, length));
         GC.KeepAlive(this);
     }
@@ -475,6 +493,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     {
         ValidateLeaseOwner(nameof(Pooled<T>.CopyFrom));
         ValidateLease(slab, token, nameof(Pooled<T>.CopyFrom));
+        // UGG override: UGG4002
+        // Why: The slab is untyped native memory, so its address is viewed as the pool's element type to copy into it.
         NativeMemoryAccounting.CopyRange(source, new Span<T>((void*)slab.Pointer, source.Length));
         GC.KeepAlive(this);
     }
@@ -483,6 +503,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     {
         ValidateLeaseOwner(nameof(Pooled<T>.CopyTo));
         ValidateLease(slab, token, nameof(Pooled<T>.CopyTo));
+        // UGG override: UGG4002
+        // Why: The slab is untyped native memory, so its address is viewed as the pool's element type to copy out of it.
         NativeMemoryAccounting.CopyRange(new ReadOnlySpan<T>((void*)slab.Pointer, length), destination);
         GC.KeepAlive(this);
     }
@@ -821,6 +843,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     // the next pool is a new object that adopts the slabs.
     private bool TryKeepBudgeted(NativeThreadState thread)
     {
+        // UGG override: UGG4003
+        // Why: This path is taken only by an owner that was created with a budget.
         if (_budget!.TraceEnabled)
         {
             return false;
@@ -950,6 +974,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         _leaseTokenCounter = donor._leaseTokenCounter;
         // Null, not an empty table: storing null needs no write barrier. The
         // donor is disposed, and with no slabs counted nothing indexes it.
+        // UGG override: UGG4003
+        // Why: The donor is disposed and counts no slabs, so its table is not indexed again; null drops the reference.
         donor._slabs = null!;
         donor._slabCount = 0;
         donor._freeHeads = [];
@@ -961,6 +987,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         // The donor's guard, still registered, becomes this pool's.
         _guard = donor._guard;
         donor._guard = null;
+        // UGG override: UGG4003
+        // Why: A pool kept for reuse still holds its finalization guard, and this donor was taken from the kept pools.
         _guard!.Target = this;
     }
 
@@ -1193,6 +1221,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
                 }
             }
 
+            // UGG override: UGG7001
+            // Why: A slab of capacity zero or one has no smaller size class, so the lengths it serves start at one.
             int floor = capacity <= 1 ? 0 : (int)(BitOperations.RoundUpToPowerOf2((uint)capacity) >> 1);
             _slabs[index] = new Slab
             {
@@ -1586,6 +1616,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static nuint CalculateByteLength(int length)
     {
+        // UGG override: UGG7001
+        // Why: Only in a 32-bit process can this product exceed the native size, so it is checked there.
         if (IntPtr.Size == 4)
         {
             ulong bytes = (ulong)(uint)length
@@ -1603,6 +1635,8 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int RoundCapacity(int length)
     {
+        // UGG override: UGG7001
+        // Why: Lengths of zero and one are not rounded up to a power of two; they are the capacity as they are.
         if (length <= 1)
         {
             return length;
@@ -1617,11 +1651,15 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int GetSizeClass(int capacity)
     {
+        // UGG override: UGG7001
+        // Why: A length of zero or one belongs to the first size class.
         if (capacity <= 1)
         {
             return 0;
         }
 
+        // UGG override: UGG7001
+        // Why: The result is capped at the last class index, which is also the highest an int capacity gives.
         return Math.Min(
             SizeClassCount - 1,
             BitOperations.Log2((uint)(capacity - 1)) + 1);

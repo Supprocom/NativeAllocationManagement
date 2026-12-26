@@ -36,6 +36,8 @@ internal sealed class WindowsProcessLifetimeJob : IDisposable
                     LimitFlags = KillOnJobClose
                 }
         };
+        // UGG override: UGG7001
+        // Why: The value is fixed by the Windows interface.
         if (!SetInformationJobObject(
                 handle,
                 ExtendedLimitInformationClass,
@@ -56,6 +58,8 @@ internal sealed class WindowsProcessLifetimeJob : IDisposable
     {
         ArgumentNullException.ThrowIfNull(process);
         SafeFileHandle? handle = _handle;
+        // UGG override: UGG3105
+        // Why: No job exists outside Windows or after disposal, so there is nothing to assign the process to.
         if (handle is null)
         {
             return;

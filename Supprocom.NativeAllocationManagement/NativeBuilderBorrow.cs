@@ -297,6 +297,8 @@ public ref struct NativeBuilderBorrow<T>
             scoped NativeBuilderWriter<T> writer,
             scoped in TState state)
         {
+            // UGG override: UGG4003
+            // Why: Only the delegate overloads use this writer, and they reject a null callback first.
             action!(writer, in state);
         }
     }

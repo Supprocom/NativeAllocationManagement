@@ -75,6 +75,8 @@ public readonly ref struct ConcurrentPooled<T>
         {
             try
             {
+                // UGG override: UGG4003
+                // Why: This branch runs only when the lease's record was found, so a default lease, which has none, never reaches it.
                 new NativeLeaseView<T>(_allocationState!).Clear();
             }
             finally
@@ -103,6 +105,8 @@ public readonly ref struct ConcurrentPooled<T>
         {
             try
             {
+                // UGG override: UGG4003
+                // Why: This branch runs only when the lease's record was found, so a default lease, which has none, never reaches it.
                 new NativeLeaseView<T>(_allocationState!).CopyFrom(source);
             }
             finally
@@ -131,6 +135,8 @@ public readonly ref struct ConcurrentPooled<T>
         {
             try
             {
+                // UGG override: UGG4003
+                // Why: This branch runs only when the lease's record was found, so a default lease, which has none, never reaches it.
                 new NativeLeaseView<T>(_allocationState!).CopyTo(destination);
             }
             finally
@@ -160,6 +166,8 @@ public readonly ref struct ConcurrentPooled<T>
         {
             try
             {
+                // UGG override: UGG4003
+                // Why: This branch runs only when the lease's record was found, so a default lease, which has none, never reaches it.
                 action(new NativeLeaseView<T>(_allocationState!));
             }
             finally
@@ -189,6 +197,8 @@ public readonly ref struct ConcurrentPooled<T>
         {
             try
             {
+                // UGG override: UGG4003
+                // Why: This branch runs only when the lease's record was found, so a default lease, which has none, never reaches it.
                 return action(new NativeLeaseView<T>(_allocationState!));
             }
             finally
@@ -221,6 +231,8 @@ public readonly ref struct ConcurrentPooled<T>
             try
             {
                 CheckPrefix(length);
+                // UGG override: UGG4003
+                // Why: This branch runs only when the lease's record was found, so a default lease, which has none, never reaches it.
                 return callback(new NativeLeaseView<T>(_allocationState!, length), state);
             }
             finally
@@ -259,10 +271,14 @@ public readonly ref struct ConcurrentPooled<T>
             try
             {
                 CheckPrefix(length);
+                // UGG override: UGG4003
+                // Why: This branch runs only when the lease's record was found, so a default lease, which has none, never reaches it.
                 result = TProcessor.Invoke(NativeOwnerKernel.CachedSpan<T>(_allocationState!, length), in state);
             }
             catch
             {
+                // UGG override: UGG4003
+                // Why: This branch runs only for a lease whose record was found, and such a lease was also created with its owner. This branch runs only when the lease's record was found, so a default lease, which has none, never reaches it.
                 ExitCachedAfterFailure(_kernel!, _allocationState!, cache, epoch);
                 throw;
             }
@@ -344,6 +360,8 @@ public readonly ref struct ConcurrentPooled<T>
         return null;
     }
 
+    // UGG override: UGG4003
+    // Why: This branch runs only for a lease whose record was found, and such a lease was also created with its owner. This branch runs only when the lease's record was found, so a default lease, which has none, never reaches it.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ExitCached(NativePoolThreadCache cache, int epoch) =>
         _kernel!.ExitCachedLeaseOperation(_allocationState!, cache, epoch);
@@ -363,6 +381,8 @@ public readonly ref struct ConcurrentPooled<T>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void CheckPrefix(int length)
     {
+        // UGG override: UGG4003
+        // Why: Only the branches that found the lease's record call this check, so a default lease never reaches it.
         if ((uint)length > (uint)_allocationState!.Length)
         {
             ThrowPrefixLength(length);

@@ -88,7 +88,7 @@ public readonly record struct NativeMemoryTraceEvent
     internal NativeMemoryTraceEvent(
         long sequence, long timestampTicks, long budgetId, long? ownerId,
         NativeMemoryTraceKind kind, nuint requestedBytes, nuint previousBytes,
-        long committedBytes, long reservedBytes, long allocationOrdinal = 0)
+        long committedBytes, long reservedBytes, long allocationOrdinal)
     {
         Sequence = sequence;
         TimestampTicks = timestampTicks;

@@ -6,10 +6,20 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class ArenaScopedPerformanceRegression
 {
+    // UGG override: UGG7001
+    // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double MinimumSpeedup = 1.50d;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     private const int Iterations = 1_024;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     private const int BatchWidth = 128;
+    // UGG override: UGG7001
+    // Why: The number of paired samples; it is even so that each side runs first equally often.
     private const int SampleCount = 10;
+    // UGG override: UGG7001
+    // Why: A sample during which a garbage collection ran is repeated, up to this many attempts; if none is clean, the run fails.
     private const int MaximumSampleAttempts = 3;
     private const int ReservationBytesPerSlot = 80;
     private const int LogicalBytesPerSlot = 71;
@@ -258,10 +268,20 @@ internal static class ArenaScopedPerformanceRegression
                 longArrays[slot] = longArray;
                 doubleArrays[slot] = doubleArray;
                 cellArrays[slot] = cellArray;
+                // UGG override: UGG7001
+                // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
                 Span<byte> bytes = byteArray.AsSpan(0, 8);
+                // UGG override: UGG7001
+                // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
                 Span<int> integers = intArray.AsSpan(0, 4);
+                // UGG override: UGG7001
+                // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
                 Span<long> longs = longArray.AsSpan(0, 2);
+                // UGG override: UGG7001
+                // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
                 Span<double> doubles = doubleArray.AsSpan(0, 2);
+                // UGG override: UGG7001
+                // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
                 Span<ArenaScopedCell> cells =
                     cellArray.AsSpan(0, 1);
                 bytes.Fill(3);
@@ -324,6 +344,8 @@ internal static class ArenaScopedPerformanceRegression
 
     private static void WarmArena(NativeArena arena)
     {
+        // UGG override: UGG7001
+        // Why: A fixed number of warm-up rounds that runs the arena path before any sample is measured.
         for (int iteration = 0; iteration < 32; iteration++)
         {
             for (int slot = 0; slot < BatchWidth; slot++)
@@ -353,6 +375,8 @@ internal static class ArenaScopedPerformanceRegression
 
     private static void WarmArrayPools()
     {
+        // UGG override: UGG7001
+        // Why: A fixed number of warm-up batches that runs the array pool path before any sample is measured.
         for (int iteration = 0; iteration < 16; iteration++)
         {
             byte[][] bytes = new byte[BatchWidth][];

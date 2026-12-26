@@ -19,8 +19,12 @@ internal sealed class NativeReuseStack<T>
     where T : class
 {
     internal const int MaxCount = 256;
+    // UGG override: UGG7001
+    // Why: The most bytes one reuse stack retains; an owner that would take it past this is not kept there.
     internal const long LimitBytes = 512 * 1024;
 
+    // UGG override: UGG7001
+    // Why: A starting size; the array grows as it fills.
     private Entry[] _entries = new Entry[16];
     private int _count;
     private long _retainedBytes;

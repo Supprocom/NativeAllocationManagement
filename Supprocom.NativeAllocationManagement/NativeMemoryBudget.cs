@@ -113,7 +113,7 @@ public sealed partial class NativeMemoryBudget
         }
     }
 
-    internal void Reserve(nuint byteLength, long ownerId = 0)
+    internal void Reserve(nuint byteLength, long ownerId)
     {
         if (!TryReserve(byteLength, out long availableBytes, ownerId))
         {
@@ -122,7 +122,7 @@ public sealed partial class NativeMemoryBudget
         }
     }
 
-    internal bool TryReserve(nuint byteLength, out long availableBytes, long ownerId = 0) =>
+    internal bool TryReserve(nuint byteLength, out long availableBytes, long ownerId) =>
         TryReservePreferred(byteLength, byteLength, out _, out availableBytes, ownerId);
 
     internal bool TryReservePreferred(
@@ -130,7 +130,7 @@ public sealed partial class NativeMemoryBudget
         nuint minimumByteLength,
         out nuint admittedByteLength,
         out long availableBytes,
-        long ownerId = 0)
+        long ownerId)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(minimumByteLength, preferredByteLength);
 
@@ -154,7 +154,7 @@ public sealed partial class NativeMemoryBudget
                     admittedByteLength = checked((nuint)bytes);
                     if (bytes != 0)
                     {
-                        RecordTrace(NativeMemoryTraceKind.Admitted, ownerId, admittedByteLength);
+                        RecordTrace(NativeMemoryTraceKind.Admitted, ownerId, admittedByteLength, 0, 0);
                     }
                     return true;
                 }
@@ -162,7 +162,7 @@ public sealed partial class NativeMemoryBudget
                 if (reclaimed)
                 {
                     IncrementHistory(ref _rejectedAllocationCount);
-                    RecordTrace(NativeMemoryTraceKind.Rejected, ownerId, minimumByteLength);
+                    RecordTrace(NativeMemoryTraceKind.Rejected, ownerId, minimumByteLength, 0, 0);
                     admittedByteLength = 0;
                     return false;
                 }
@@ -173,9 +173,13 @@ public sealed partial class NativeMemoryBudget
         }
     }
 
-    internal void Commit(nuint byteLength, long ownerId = 0,
+    // UGG override: UGG7002
+    // Why: A caller that has no allocation number to record leaves this at zero.
+    internal void Commit(nuint byteLength, long ownerId,
         NativeMemoryTraceKind traceKind = NativeMemoryTraceKind.Allocated, long allocationOrdinal = 0)
     {
+        // UGG override: UGG3105
+        // Why: A charge of zero bytes is no allocation, so committing it counts and traces nothing.
         if (byteLength == 0)
         {
             return;
@@ -193,12 +197,12 @@ public sealed partial class NativeMemoryBudget
             _activeAllocationCount++;
             IncrementHistory(ref _allocationCount);
             NativeOwnerHistory.Add(ref _acquiredBackingBytes, bytes, ref _historyOverflowed);
-            RecordTrace(traceKind, ownerId, byteLength, allocationOrdinal: allocationOrdinal);
+            RecordTrace(traceKind, ownerId, byteLength, 0, allocationOrdinal: allocationOrdinal);
         }
     }
 
-    internal void CommitReallocation(nuint byteLength, nuint previousByteLength, long ownerId = 0,
-        long allocationOrdinal = 0)
+    internal void CommitReallocation(nuint byteLength, nuint previousByteLength, long ownerId,
+        long allocationOrdinal)
     {
         long bytes = checked((long)byteLength);
         long previousBytes = checked((long)previousByteLength);
@@ -227,8 +231,10 @@ public sealed partial class NativeMemoryBudget
         }
     }
 
-    internal void Cancel(nuint byteLength, long ownerId = 0)
+    internal void Cancel(nuint byteLength, long ownerId)
     {
+        // UGG override: UGG3105
+        // Why: A zero-byte reservation holds nothing, so cancelling it isn't counted as a failed acquisition.
         if (byteLength == 0)
         {
             return;
@@ -240,13 +246,17 @@ public sealed partial class NativeMemoryBudget
             ValidateReservation(bytes);
             _reservedBytes -= bytes;
             IncrementHistory(ref _failedAllocationCount);
-            RecordTrace(NativeMemoryTraceKind.AcquisitionFailed, ownerId, byteLength);
+            RecordTrace(NativeMemoryTraceKind.AcquisitionFailed, ownerId, byteLength, 0, 0);
         }
     }
 
-    internal void Release(nuint byteLength, long ownerId = 0,
+    // UGG override: UGG7002
+    // Why: A caller that has no allocation number to record leaves this at zero.
+    internal void Release(nuint byteLength, long ownerId,
         NativeMemoryTraceKind traceKind = NativeMemoryTraceKind.Released, long allocationOrdinal = 0)
     {
+        // UGG override: UGG3105
+        // Why: A zero-byte release has no charge to give back, so it isn't counted or traced as a free.
         if (byteLength == 0)
         {
             return;
@@ -263,7 +273,7 @@ public sealed partial class NativeMemoryBudget
             _committedBytes -= bytes;
             _activeAllocationCount--;
             IncrementHistory(ref _freeCount);
-            RecordTrace(traceKind, ownerId, byteLength, allocationOrdinal: allocationOrdinal);
+            RecordTrace(traceKind, ownerId, byteLength, 0, allocationOrdinal: allocationOrdinal);
         }
     }
 
@@ -275,25 +285,25 @@ public sealed partial class NativeMemoryBudget
         }
         lock (_gate)
         {
-            RecordTrace(NativeMemoryTraceKind.Prepared, ownerId, byteLength);
+            RecordTrace(NativeMemoryTraceKind.Prepared, ownerId, byteLength, 0, 0);
         }
     }
 
     internal void RecordOwnershipTransition(NativeMemoryTraceKind kind, long ownerId, long correlationId, nuint bytes,
-        long allocationOrdinal = 0)
+        long allocationOrdinal)
     {
         if (_trace.Length == 0) return;
-        lock (_gate) { RecordTrace(kind, ownerId, bytes, allocationOrdinal: allocationOrdinal, correlationId: correlationId); }
+        lock (_gate) { RecordTrace(kind, ownerId, bytes, 0, allocationOrdinal: allocationOrdinal, correlationId: correlationId); }
     }
 
     internal void RecordGenerationTransition(NativeMemoryTraceKind kind, long ownerId, long generation, nuint bytes)
     {
         if (_trace.Length == 0) return;
-        lock (_gate) { RecordTrace(kind, ownerId, bytes, correlationId: generation); }
+        lock (_gate) { RecordTrace(kind, ownerId, bytes, 0, 0, correlationId: generation); }
     }
 
     private void RecordTrace(NativeMemoryTraceKind kind, long ownerId, nuint bytes,
-        nuint previousBytes = 0, long allocationOrdinal = 0, long? correlationId = null)
+        nuint previousBytes, long allocationOrdinal, long? correlationId = null)
     {
         if (_trace.Length == 0)
         {

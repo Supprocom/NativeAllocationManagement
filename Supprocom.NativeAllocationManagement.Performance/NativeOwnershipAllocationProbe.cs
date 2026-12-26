@@ -37,6 +37,8 @@ internal static class NativeOwnershipAllocationProbe
         ArgumentOutOfRangeException.ThrowIfLessThan(rounds, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(rounds, 32);
         _ = Fill; _ = Read; _ = StageNames;
+        // UGG override: UGG7001
+        // Why: Three stages are recorded once and five in every round, which gives the exact array length.
         OwnershipAllocationStage[] stages = new OwnershipAllocationStage[3 + rounds * 5];
         int index = 0;
         long overallBefore = GC.GetAllocatedBytesForCurrentThread();
@@ -92,6 +94,8 @@ internal static class NativeOwnershipAllocationProbe
         bool cleanup = terminalBudget is { ReservedBytes: 0, CommittedBytes: 0, ActiveAllocationCount: 0 }
             && terminalAdmission is { OutstandingReservationCount: 0, PendingBytes: 0, PreparedUnpublishedBytes: 0 }
             && terminalUnique is { HasReturnObligation: false, OwnedBackingBytes: 0, ActiveBorrowCount: 0 };
+        // UGG override: UGG7001
+        // Why: The last round's transfer is disposed once, so its payload must have been returned exactly once.
         bool accounting = terminalBudget.AllocationCount == rounds && terminalBudget.FreeCount == rounds
             && terminalBudget.AcquiredBackingBytes == (long)rounds * NativeOwnershipFullCostMeasurement.PayloadBytes
             && terminalBudget.PeakAdmittedBytes == NativeOwnershipFullCostMeasurement.PayloadBytes

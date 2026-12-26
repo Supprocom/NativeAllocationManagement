@@ -189,7 +189,7 @@ public sealed class NativeSynchronizedBackingCorrelationTests
         FieldInfo[] segments = typeof(NativeSegment).GetFields(BindingFlags.NonPublic | BindingFlags.Instance);
         Assert.Equal(2, segments.Count(static field => field.FieldType == typeof(long)));
         Assert.DoesNotContain(segments, static field => string.Equals(field.Name, "_ownerId", StringComparison.Ordinal));
-        Assert.Equal(0, new NativeOwnerBackingHistory().OwnerId);
+        Assert.Equal(0, new NativeOwnerBackingHistory(0).OwnerId);
     }
 
     private static void AssertPhysicalPairs(NativeMemoryBudget budget, long ownerId, int acquisitions)
