@@ -153,40 +153,37 @@ public readonly ref struct NativeLeaseWriter<T>
     }
 
     /// <summary>Reads one contiguous range from the initialized value prefix.</summary>
-    public ReadOnlySpan<T> ReadInitializedSpan(int start, int length)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(start);
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
-        if (start > _initializedLength - length)
-        {
-            throw new InvalidOperationException(
-                "The native lease initializer cannot read beyond its initialized prefix.");
-        }
-
-        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-        {
-            throw new NotSupportedException(
-                "A direct initialized span is available only for value storage without managed references.");
-        }
-
-        return _directValues.Slice(start, length);
-    }
+    public ReadOnlySpan<T> ReadInitializedSpan(int start, int length) =>
+        SliceInitializedSpan(
+            start,
+            length,
+            "The native lease initializer cannot read beyond its initialized prefix.",
+            "A direct initialized span is available only for value storage without managed references.");
 
     /// <summary>Gets a writable span for values that this initializer already wrote.</summary>
-    public Span<T> RewriteInitializedSpan(int start, int length)
+    public Span<T> RewriteInitializedSpan(int start, int length) =>
+        SliceInitializedSpan(
+            start,
+            length,
+            "The native lease initializer cannot rewrite an uninitialized value.",
+            "A writable initialized span requires direct value storage.");
+
+    private Span<T> SliceInitializedSpan(
+        int start,
+        int length,
+        string rangeMessage,
+        string referenceMessage)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(start);
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         if (start > _initializedLength - length)
         {
-            throw new InvalidOperationException(
-                "The native lease initializer cannot rewrite an uninitialized value.");
+            throw new InvalidOperationException(rangeMessage);
         }
 
         if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
         {
-            throw new NotSupportedException(
-                "A writable initialized span requires direct value storage.");
+            throw new NotSupportedException(referenceMessage);
         }
 
         return _directValues.Slice(start, length);
@@ -204,28 +201,22 @@ public readonly ref struct NativeLeaseWriter<T>
                 "The native lease initializer must write elements in order before it replaces them.");
         }
 
-        if (index == initializedLength)
-        {
-            if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-            {
-                _directValues[index] = value;
-            }
-            else
-            {
-                SetInitialValue(index, value);
-            }
-
-            _initializedLength = index + 1;
-            return;
-        }
-
         if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
         {
             _directValues[index] = value;
         }
+        else if (index == initializedLength)
+        {
+            SetInitialValue(index, value);
+        }
         else
         {
             SetValue(index, value);
+        }
+
+        if (index == initializedLength)
+        {
+            _initializedLength = index + 1;
         }
     }
 
