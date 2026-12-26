@@ -639,6 +639,11 @@ internal static class NativeMemoryTestHooks
         int ordinal,
         string publication)
     {
+        if (!Enabled)
+        {
+            return;
+        }
+
         int configured = Volatile.Read(
             ref _forcedManagedPublicationBoundary);
         if (configured != ordinal
@@ -677,7 +682,7 @@ internal static class NativeMemoryTestHooks
 
     internal static void CheckCommitBoundary(string operation, string boundary)
     {
-        if (Volatile.Read(ref _forcedCommitBoundary) == 0)
+        if (!Enabled || Volatile.Read(ref _forcedCommitBoundary) == 0)
         {
             return;
         }
@@ -692,7 +697,7 @@ internal static class NativeMemoryTestHooks
 
     internal static void CheckPostCommitBoundary(string operation, string boundary)
     {
-        if (Volatile.Read(ref _forcedPostCommitBoundary) == 0)
+        if (!Enabled || Volatile.Read(ref _forcedPostCommitBoundary) == 0)
         {
             return;
         }
@@ -719,12 +724,29 @@ internal static class NativeMemoryTestHooks
     internal static void RecordReclaimedRangeReuse(int ranges, nuint bytes) => NativeMemoryAccounting.RecordReclaimedRangeReuse(ranges, bytes);
     internal static void RecordStorageClear(nuint bytes, nuint written) => NativeMemoryAccounting.RecordStorageClear(bytes, written);
 
-    internal static bool HasForcedCommitBoundary => Volatile.Read(ref _forcedCommitBoundary) != 0;
+    internal const string Switch = "Supprocom.NativeAllocationManagement.EnableTestHooks";
+
+    // A separate holder keeps this class free of a type initializer.
+    private static class TestHooksSwitch
+    {
+        internal static readonly bool Enabled =
+            AppContext.TryGetSwitch(Switch, out bool enabled) && enabled;
+    }
+
+    internal static bool Enabled
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => TestHooksSwitch.Enabled;
+    }
+
+    internal static bool HasForcedCommitBoundary =>
+        Enabled && Volatile.Read(ref _forcedCommitBoundary) != 0;
 
     // Storage reuse caches skip physical allocation and return; they stand down
     // while a test injects a failure into either path.
     internal static bool FaultInjectionPending =>
-        Volatile.Read(ref _faultsArmed) != 0
+        Enabled
+        && Volatile.Read(ref _faultsArmed) != 0
         && AnyFaultPending;
 
     private static bool AnyFaultPending =>
@@ -734,7 +756,7 @@ internal static class NativeMemoryTestHooks
         || OperationHooksEnabled;
 
     internal static bool OperationHooksEnabled =>
-        Volatile.Read(ref _operationHooksEnabled) != 0;
+        Enabled && Volatile.Read(ref _operationHooksEnabled) != 0;
 
     internal static void SetOperationEntered(Action<string>? callback)
     {
@@ -768,7 +790,7 @@ internal static class NativeMemoryTestHooks
 
     internal static void NotifyBeforeOperationEntry(string operation, NativeOwnerKernel kernel)
     {
-        if (Volatile.Read(ref _operationHooksEnabled) == 0)
+        if (!Enabled || Volatile.Read(ref _operationHooksEnabled) == 0)
         {
             return;
         }
@@ -779,7 +801,7 @@ internal static class NativeMemoryTestHooks
 
     internal static void NotifyBeforeOperationEntry(string operation)
     {
-        if (Volatile.Read(ref _operationHooksEnabled) == 0)
+        if (!Enabled || Volatile.Read(ref _operationHooksEnabled) == 0)
         {
             return;
         }
@@ -794,7 +816,7 @@ internal static class NativeMemoryTestHooks
         long generation,
         long allocationId)
     {
-        if (Volatile.Read(ref _operationHooksEnabled) == 0)
+        if (!Enabled || Volatile.Read(ref _operationHooksEnabled) == 0)
         {
             return;
         }
@@ -4656,7 +4678,7 @@ internal sealed partial class NativeOwnerKernel
             }
 
             generation.BeginInitialization();
-            if (slab is not null)
+            if (NativeMemoryAccounting.DetailedCounters && slab is not null)
             {
                 if (slab.HasBeenUsed)
                 {

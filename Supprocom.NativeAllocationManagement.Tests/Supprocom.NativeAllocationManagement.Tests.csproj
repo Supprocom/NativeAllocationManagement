@@ -16,6 +16,8 @@
     <RuntimeHostConfigurationOption Include="Supprocom.NativeAllocationManagement.Testing.StackBlockOverride" Value="true" />
     <!-- NativeTransferRetirementRaceTests hold borrows at the points where they race a move. -->
     <RuntimeHostConfigurationOption Include="Supprocom.NativeAllocationManagement.Testing.TransferRaces" Value="true" />
+    <!-- Tests inject allocation, boundary, and operation hooks at runtime. -->
+    <RuntimeHostConfigurationOption Include="Supprocom.NativeAllocationManagement.EnableTestHooks" Value="true" />
   </ItemGroup>
 
   <ItemGroup>

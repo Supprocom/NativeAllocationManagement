@@ -374,13 +374,16 @@ internal sealed partial class NativeOwnerKernel
             cache.NextId++, length, (nuint)length * (nuint)_storageElementSize,
             NativeAllocationLifecycle.Initializing);
         cache.Initializing++;
-        if (slab.HasBeenUsed)
+        if (NativeMemoryAccounting.DetailedCounters)
         {
-            NativeMemoryAccounting.RecordReusedNativeSegment();
-        }
-        else
-        {
-            slab.HasBeenUsed = true;
+            if (slab.HasBeenUsed)
+            {
+                NativeMemoryAccounting.RecordReusedNativeSegment();
+            }
+            else
+            {
+                slab.HasBeenUsed = true;
+            }
         }
     }
 
@@ -688,13 +691,16 @@ internal sealed partial class NativeOwnerKernel
             allocation.ResetCached(allocationId, length, storageBytes, NativeAllocationLifecycle.Active);
         }
 
-        if (slab.HasBeenUsed)
+        if (NativeMemoryAccounting.DetailedCounters)
         {
-            NativeMemoryAccounting.RecordReusedNativeSegment();
-        }
-        else
-        {
-            slab.HasBeenUsed = true;
+            if (slab.HasBeenUsed)
+            {
+                NativeMemoryAccounting.RecordReusedNativeSegment();
+            }
+            else
+            {
+                slab.HasBeenUsed = true;
+            }
         }
 
         if (fill)
