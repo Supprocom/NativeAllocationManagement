@@ -37,8 +37,6 @@ internal static class NativeMemoryAccounting
 
     internal const string FillReturnedMemorySwitch = "Supprocom.NativeAllocationManagement.FillReturnedMemory";
 
-    // UGG override: UGG7001
-    // Why: Debug builds fill returned unmanaged ranges with 0xDD so reads after release stand out.
     internal const byte FillReturnedByte = 0xDD;
 
     internal static bool FillReturnedMemory

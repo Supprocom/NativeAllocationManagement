@@ -844,6 +844,9 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         if (_budget is not null)
         {
             // Freed and its charge released, unless kept for later owners.
+
+            // UGG override: UGG7001
+            // Why: External is a byte flag (0 owned, 1 caller-supplied buffer), not a configurable bound.
             if (segment->External != 0
                 || !NativeLargeBlocks.TryKeep(segment, allocationBytes, metricsEpoch, _budget, Id, segment->AllocationOrdinal))
             {

@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Supprocom.NativeAllocationManagement;
 
@@ -110,4 +111,5 @@ internal sealed unsafe partial class NativeArenaKernel
     }
 }
 
+[StructLayout(LayoutKind.Sequential)]
 internal readonly record struct ArenaGroupCheckpoint(IntPtr Segment, IntPtr Cursor, nuint UsedBytes);
