@@ -24,15 +24,15 @@ internal static class ArenaPerformanceRegression
     private const int ReservationBytesPerSlot = 80;
     private const int LogicalBytesPerSlot = 71;
     private static readonly NativeLeaseFunc<byte, ulong>
-        ByteChecksum = static view => Checksum<byte>(view.AsSpan());
+        ByteChecksum = static view => PairedBenchmarkStatistics.Checksum<byte>(view.AsSpan());
     private static readonly NativeLeaseFunc<int, ulong>
-        IntChecksum = static view => Checksum<int>(view.AsSpan());
+        IntChecksum = static view => PairedBenchmarkStatistics.Checksum<int>(view.AsSpan());
     private static readonly NativeLeaseFunc<long, ulong>
-        LongChecksum = static view => Checksum<long>(view.AsSpan());
+        LongChecksum = static view => PairedBenchmarkStatistics.Checksum<long>(view.AsSpan());
     private static readonly NativeLeaseFunc<double, ulong>
-        DoubleChecksum = static view => Checksum<double>(view.AsSpan());
+        DoubleChecksum = static view => PairedBenchmarkStatistics.Checksum<double>(view.AsSpan());
     private static readonly NativeLeaseFunc<ArenaMixedCell, ulong>
-        CellChecksum = static view => Checksum<ArenaMixedCell>(view.AsSpan());
+        CellChecksum = static view => PairedBenchmarkStatistics.Checksum<ArenaMixedCell>(view.AsSpan());
     private static long _sink;
 
     internal static ArenaRegressionReport Run()
@@ -82,7 +82,7 @@ internal static class ArenaPerformanceRegression
             .Select(pair => pair.Speedup)
             .Order()
             .ToArray();
-        double median = Median(ratios);
+        double median = PairedBenchmarkStatistics.Median(ratios);
         double arrayPoolTotal = pairs.Sum(
             pair => pair.ArrayPool.ElapsedMilliseconds);
         double arenaTotal = pairs.Sum(
@@ -206,7 +206,7 @@ internal static class ArenaPerformanceRegression
         arena.Dispose();
         return new ArenaSampleEvidence(
             "NativeArena",
-            Milliseconds(elapsedTicks),
+            PairedBenchmarkStatistics.Milliseconds(elapsedTicks),
             managedAllocated,
             gen0,
             gen1,
@@ -286,11 +286,11 @@ internal static class ArenaPerformanceRegression
                     23));
                 checksum = unchecked(
                     checksum
-                    + (long)Checksum<byte>(bytes)
-                    + (long)Checksum<int>(integers)
-                    + (long)Checksum<long>(longs)
-                    + (long)Checksum<double>(doubles)
-                    + (long)Checksum<ArenaMixedCell>(cells));
+                    + (long)PairedBenchmarkStatistics.Checksum<byte>(bytes)
+                    + (long)PairedBenchmarkStatistics.Checksum<int>(integers)
+                    + (long)PairedBenchmarkStatistics.Checksum<long>(longs)
+                    + (long)PairedBenchmarkStatistics.Checksum<double>(doubles)
+                    + (long)PairedBenchmarkStatistics.Checksum<ArenaMixedCell>(cells));
             }
 
             for (int slot = 0; slot < BatchWidth; slot++)
@@ -319,7 +319,7 @@ internal static class ArenaPerformanceRegression
         int gen2 = GC.CollectionCount(2) - gen2Before;
         return new ArenaSampleEvidence(
             "ArrayPool",
-            Milliseconds(elapsedTicks),
+            PairedBenchmarkStatistics.Milliseconds(elapsedTicks),
             GC.GetAllocatedBytesForCurrentThread()
                 - allocatedBefore,
             gen0,
@@ -434,32 +434,6 @@ internal static class ArenaPerformanceRegression
             17,
             19,
             23));
-
-    private static ulong Checksum<T>(ReadOnlySpan<T> values)
-        where T : unmanaged
-    {
-        ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(values);
-        ulong hash = 14_695_981_039_346_656_037UL;
-        foreach (ref readonly byte value in bytes)
-        {
-            hash ^= value;
-            hash *= 1_099_511_628_211UL;
-        }
-
-        return hash;
-    }
-
-    private static double Median(double[] sortedValues)
-    {
-        int middle = sortedValues.Length / 2;
-        return (sortedValues.Length & 1) == 0
-            ? (sortedValues[middle - 1]
-                + sortedValues[middle]) / 2d
-            : sortedValues[middle];
-    }
-
-    private static double Milliseconds(long ticks) =>
-        ticks * 1_000d / Stopwatch.Frequency;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]

@@ -31,7 +31,7 @@ internal static class VoxelHandoffBenchmark
         if (string.Equals(args[0], "--voxel-handoff-worker", StringComparison.Ordinal))
         {
             VoxelHandoffImplementation implementation = Enum.Parse<VoxelHandoffImplementation>(
-                ReadRequiredOption(args, "--implementation"),
+                PerformanceCliOptions.ReadRequiredOption(args, "--implementation"),
                 ignoreCase: true);
             VoxelHandoffBenchmarkOptions options = ParseOptions(args);
             VoxelHandoffWorkerEvidence evidence = await RunWorkerAsync(
@@ -44,7 +44,7 @@ internal static class VoxelHandoffBenchmark
         }
 
         VoxelHandoffBenchmarkOptions benchmarkOptions = ParseOptions(args);
-        string? outputPath = ReadOptionalOption(args, "--output");
+        string? outputPath = PerformanceCliOptions.ReadOptionalOption(args, "--output");
         VoxelHandoffBenchmarkReport report = await RunPairedAsync(
             benchmarkOptions).ConfigureAwait(false);
         string json = JsonSerializer.Serialize(
@@ -631,33 +631,10 @@ internal static class VoxelHandoffBenchmark
         string name,
         int defaultValue)
     {
-        string? value = ReadOptionalOption(args, name);
+        string? value = PerformanceCliOptions.ReadOptionalOption(args, name);
         return value is null
             ? defaultValue
             : int.Parse(value, CultureInfo.InvariantCulture);
-    }
-
-    private static string ReadRequiredOption(
-        string[] args,
-        string name) =>
-        ReadOptionalOption(args, name)
-        ?? throw new ArgumentException(
-            $"The required option '{name}' is missing.",
-            nameof(args));
-
-    private static string? ReadOptionalOption(
-        string[] args,
-        string name)
-    {
-        for (int index = 0; index < args.Length - 1; index++)
-        {
-            if (string.Equals(args[index], name, StringComparison.Ordinal))
-            {
-                return args[index + 1];
-            }
-        }
-
-        return null;
     }
 
     private static string GetInformationalVersion(Assembly assembly) =>

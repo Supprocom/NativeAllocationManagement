@@ -38,7 +38,7 @@ internal static class NativeBuilderStateRegression
         {
             StateBuilderImplementation implementation = Enum.Parse<
                 StateBuilderImplementation>(
-                ReadRequiredOption(args, "--implementation"),
+                PerformanceCliOptions.ReadRequiredOption(args, "--implementation"),
                 ignoreCase: true);
             StateBuilderWorkerEvidence evidence = RunWorker(
                 implementation);
@@ -55,7 +55,7 @@ internal static class NativeBuilderStateRegression
 
         StateBuilderReport report = await RunBalancedAsync().ConfigureAwait(false);
         string json = JsonSerializer.Serialize(report, JsonOptions);
-        string? output = ReadOptionalOption(args, "--output");
+        string? output = PerformanceCliOptions.ReadOptionalOption(args, "--output");
         if (output is not null)
         {
             string fullPath = Path.GetFullPath(output);
@@ -69,7 +69,7 @@ internal static class NativeBuilderStateRegression
         }
 
         Console.WriteLine(json);
-        return HasOption(args, "--enforce") && !report.GatePassed
+        return PerformanceCliOptions.HasOption(args, "--enforce") && !report.GatePassed
             ? 4
             : report.ExactParity && report.BalancedOrder
                 ? 0
@@ -546,15 +546,15 @@ internal static class NativeBuilderStateRegression
         return new StateBuilderExecution(
             totalBatches,
             maximumBatches,
-            Milliseconds(measuredTicks),
-            Milliseconds(setupTicks),
-            Milliseconds(builderTicks),
-            Milliseconds(initializationTicks),
-            Milliseconds(appendTicks),
-            Milliseconds(completionTicks),
-            Milliseconds(transferTicks),
-            Milliseconds(disposalTicks),
-            Milliseconds(verificationTicks),
+            PairedBenchmarkStatistics.Milliseconds(measuredTicks),
+            PairedBenchmarkStatistics.Milliseconds(setupTicks),
+            PairedBenchmarkStatistics.Milliseconds(builderTicks),
+            PairedBenchmarkStatistics.Milliseconds(initializationTicks),
+            PairedBenchmarkStatistics.Milliseconds(appendTicks),
+            PairedBenchmarkStatistics.Milliseconds(completionTicks),
+            PairedBenchmarkStatistics.Milliseconds(transferTicks),
+            PairedBenchmarkStatistics.Milliseconds(disposalTicks),
+            PairedBenchmarkStatistics.Milliseconds(verificationTicks),
             setupAllocated,
             callbackAllocated,
             copiedBytes,
@@ -689,9 +689,6 @@ internal static class NativeBuilderStateRegression
         total / partitions
         + (index < total % partitions ? 1 : 0);
 
-    private static double Milliseconds(long ticks) =>
-        ticks * 1000d / Stopwatch.Frequency;
-
     private static bool HasRuntimeConfiguration(
         StateBuilderWorkerEvidence evidence) =>
         evidence.TieredCompilationDisabled
@@ -803,31 +800,6 @@ internal static class NativeBuilderStateRegression
             Environment.GetEnvironmentVariable(variable),
             "0",
             StringComparison.Ordinal);
-
-    private static string ReadRequiredOption(
-        string[] args,
-        string name) =>
-        ReadOptionalOption(args, name)
-        ?? throw new ArgumentException(
-            $"Missing required option {name}.", nameof(args));
-
-    private static string? ReadOptionalOption(
-        string[] args,
-        string name)
-    {
-        for (int index = 0; index < args.Length - 1; index++)
-        {
-            if (string.Equals(args[index], name, StringComparison.Ordinal))
-            {
-                return args[index + 1];
-            }
-        }
-
-        return null;
-    }
-
-    private static bool HasOption(string[] args, string name) =>
-        args.Contains(name, StringComparer.Ordinal);
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct ChunkState(

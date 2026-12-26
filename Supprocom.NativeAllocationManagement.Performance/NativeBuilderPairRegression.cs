@@ -34,7 +34,7 @@ internal static class NativeBuilderPairRegression
         {
             CompositeBuilderImplementation implementation = Enum.Parse<
                 CompositeBuilderImplementation>(
-                ReadRequiredOption(args, "--implementation"),
+                PerformanceCliOptions.ReadRequiredOption(args, "--implementation"),
                 ignoreCase: true);
             CompositeBuilderWorkerEvidence evidence = RunWorker(
                 implementation);
@@ -53,7 +53,7 @@ internal static class NativeBuilderPairRegression
 
         CompositeBuilderReport report = await RunPairedAsync().ConfigureAwait(false);
         string json = JsonSerializer.Serialize(report, JsonOptions);
-        string? output = ReadOptionalOption(args, "--output");
+        string? output = PerformanceCliOptions.ReadOptionalOption(args, "--output");
         if (output is not null)
         {
             string fullPath = Path.GetFullPath(output);
@@ -67,7 +67,7 @@ internal static class NativeBuilderPairRegression
         }
 
         Console.WriteLine(json);
-        return HasOption(args, "--enforce") && !report.GatePassed
+        return PerformanceCliOptions.HasOption(args, "--enforce") && !report.GatePassed
             ? 4
             : report.ExactParity && report.BalancedOrder
                 ? 0
@@ -719,31 +719,6 @@ internal static class NativeBuilderPairRegression
             Environment.GetEnvironmentVariable(variable),
             "0",
             StringComparison.Ordinal);
-
-    private static string ReadRequiredOption(
-        string[] args,
-        string name) =>
-        ReadOptionalOption(args, name)
-        ?? throw new ArgumentException(
-            $"Missing required option {name}.", nameof(args));
-
-    private static string? ReadOptionalOption(
-        string[] args,
-        string name)
-    {
-        for (int index = 0; index < args.Length - 1; index++)
-        {
-            if (string.Equals(args[index], name, StringComparison.Ordinal))
-            {
-                return args[index + 1];
-            }
-        }
-
-        return null;
-    }
-
-    private static bool HasOption(string[] args, string name) =>
-        args.Contains(name, StringComparer.Ordinal);
 }
 
 internal enum CompositeBuilderImplementation

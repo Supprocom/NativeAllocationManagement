@@ -70,7 +70,7 @@ internal static class NativeWorkspaceStateBenchmark
         {
             NativeWorkspaceStateImplementation implementation = Enum.Parse<
                 NativeWorkspaceStateImplementation>(
-                ReadRequiredOption(args, "--implementation"),
+                PerformanceCliOptions.ReadRequiredOption(args, "--implementation"),
                 ignoreCase: true);
             NativeWorkspaceStateWorkerEvidence evidence = RunWorker(
                 implementation,
@@ -111,7 +111,7 @@ internal static class NativeWorkspaceStateBenchmark
 
         NativeWorkspaceStateReport report = await RunPairedAsync(options).ConfigureAwait(false);
         string json = JsonSerializer.Serialize(report, IndentedJson);
-        string? outputPath = ReadOptionalOption(args, "--output");
+        string? outputPath = PerformanceCliOptions.ReadOptionalOption(args, "--output");
         if (outputPath is not null)
         {
             string fullPath = Path.GetFullPath(outputPath);
@@ -125,7 +125,7 @@ internal static class NativeWorkspaceStateBenchmark
         }
 
         Console.WriteLine(json);
-        return HasOption(args, "--enforce") && !report.GatePassed
+        return PerformanceCliOptions.HasOption(args, "--enforce") && !report.GatePassed
             ? 4
             : report.ExactParity && report.BalancedOrder
                 ? 0
@@ -921,7 +921,7 @@ internal static class NativeWorkspaceStateBenchmark
         string name,
         int defaultValue) =>
         int.TryParse(
-            ReadOptionalOption(args, name),
+            PerformanceCliOptions.ReadOptionalOption(args, name),
             NumberStyles.Integer,
             CultureInfo.InvariantCulture,
             out int value)
@@ -933,37 +933,12 @@ internal static class NativeWorkspaceStateBenchmark
         string name,
         long defaultValue) =>
         long.TryParse(
-            ReadOptionalOption(args, name),
+            PerformanceCliOptions.ReadOptionalOption(args, name),
             NumberStyles.Integer,
             CultureInfo.InvariantCulture,
             out long value)
                 ? value
                 : defaultValue;
-
-    private static string ReadRequiredOption(
-        string[] args,
-        string name) =>
-        ReadOptionalOption(args, name)
-        ?? throw new ArgumentException(
-            $"The required option {name} is missing.", nameof(args));
-
-    private static string? ReadOptionalOption(
-        string[] args,
-        string name)
-    {
-        for (int index = 0; index < args.Length - 1; index++)
-        {
-            if (string.Equals(args[index], name, StringComparison.Ordinal))
-            {
-                return args[index + 1];
-            }
-        }
-
-        return null;
-    }
-
-    private static bool HasOption(string[] args, string name) =>
-        args.Contains(name, StringComparer.Ordinal);
 
     private static void AddOption(
         ProcessStartInfo startInfo,

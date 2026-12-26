@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
@@ -49,14 +48,14 @@ internal static class PoolBinaryComparison
 
     internal static int RunCommand(string[] args)
     {
-        string baselinePath = ReadRequiredOption(args, "--baseline");
-        string candidatePath = ReadRequiredOption(args, "--candidate");
-        int sampleCount = ReadIntOption(args, "--samples", 8);
-        int warmupIterations = ReadIntOption(
+        string baselinePath = PerformanceCliOptions.ReadRequiredOption(args, "--baseline");
+        string candidatePath = PerformanceCliOptions.ReadRequiredOption(args, "--candidate");
+        int sampleCount = PerformanceCliOptions.ReadIntOption(args, "--samples", 8);
+        int warmupIterations = PerformanceCliOptions.ReadIntOption(
             args,
             "--warmup-iterations",
             PoolExactHeadProbe.DefaultWarmupIterations);
-        int measuredIterations = ReadIntOption(
+        int measuredIterations = PerformanceCliOptions.ReadIntOption(
             args,
             "--measured-iterations",
             PoolExactHeadProbe.DefaultMeasuredIterations);
@@ -69,7 +68,7 @@ internal static class PoolBinaryComparison
         string json = JsonSerializer.Serialize(
             report,
             ReportJsonOptions);
-        string? outputPath = ReadOptionalOption(args, "--output");
+        string? outputPath = PerformanceCliOptions.ReadOptionalOption(args, "--output");
         if (outputPath is not null)
         {
             string fullPath = Path.GetFullPath(outputPath);
@@ -88,7 +87,7 @@ internal static class PoolBinaryComparison
             return 3;
         }
 
-        return HasOption(args, "--require-improvement")
+        return PerformanceCliOptions.HasOption(args, "--require-improvement")
             && report.Decision != PoolBinaryDecision.Improvement
                 ? 4
                 : 0;
@@ -758,43 +757,6 @@ internal static class PoolBinaryComparison
 
     private static bool IsPositiveFinite(double value) =>
         value > 0d && double.IsFinite(value);
-
-    private static bool HasOption(string[] args, string name) =>
-        args.Contains(name, StringComparer.Ordinal);
-
-    private static int ReadIntOption(
-        string[] args,
-        string name,
-        int fallback)
-    {
-        string? value = ReadOptionalOption(args, name);
-        return value is null
-            ? fallback
-            : int.Parse(value, CultureInfo.InvariantCulture);
-    }
-
-    private static string ReadRequiredOption(
-        string[] args,
-        string name) =>
-        ReadOptionalOption(args, name)
-        ?? throw new ArgumentException(
-            $"The required option {name} is missing.",
-            nameof(args));
-
-    private static string? ReadOptionalOption(
-        string[] args,
-        string name)
-    {
-        for (int index = 0; index < args.Length - 1; index++)
-        {
-            if (string.Equals(args[index], name, StringComparison.Ordinal))
-            {
-                return args[index + 1];
-            }
-        }
-
-        return null;
-    }
 
     private sealed class ProbeAssemblyHost : IDisposable
     {

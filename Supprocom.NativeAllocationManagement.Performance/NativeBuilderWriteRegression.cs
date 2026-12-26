@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -33,7 +32,7 @@ internal static class NativeBuilderWriteRegression
         {
             NativeBuilderWriteImplementation implementation = Enum.Parse<
                 NativeBuilderWriteImplementation>(
-                ReadRequiredOption(args, "--implementation"),
+                PerformanceCliOptions.ReadRequiredOption(args, "--implementation"),
                 ignoreCase: true);
             NativeBuilderWriteWorkerEvidence evidence = RunWorker(
                 implementation,
@@ -53,7 +52,7 @@ internal static class NativeBuilderWriteRegression
 
         NativeBuilderWriteReport report = await RunPairedAsync(options).ConfigureAwait(false);
         string json = JsonSerializer.Serialize(report, IndentedJson);
-        string? outputPath = ReadOptionalOption(args, "--output");
+        string? outputPath = PerformanceCliOptions.ReadOptionalOption(args, "--output");
         if (outputPath is not null)
         {
             string fullPath = Path.GetFullPath(outputPath);
@@ -67,7 +66,7 @@ internal static class NativeBuilderWriteRegression
         }
 
         Console.WriteLine(json);
-        return HasOption(args, "--enforce") && !report.GatePassed
+        return PerformanceCliOptions.HasOption(args, "--enforce") && !report.GatePassed
             ? 4
             : report.ExactParity && report.BalancedOrder
                 ? 0
@@ -385,15 +384,15 @@ internal static class NativeBuilderWriteRegression
         process.StartInfo.ArgumentList.Add("--implementation");
         process.StartInfo.ArgumentList.Add(
             implementation.ToString());
-        AddOption(
+        PerformanceCliOptions.AddOption(
             process.StartInfo,
             "--records-per-builder",
             options.RecordsPerBuilder);
-        AddOption(
+        PerformanceCliOptions.AddOption(
             process.StartInfo,
             "--workers",
             options.WorkerCount);
-        AddOption(
+        PerformanceCliOptions.AddOption(
             process.StartInfo,
             "--samples",
             options.SampleCount);
@@ -560,15 +559,15 @@ internal static class NativeBuilderWriteRegression
         NativeBuilderWriteOptions options = DefaultOptions;
         return options with
         {
-            RecordsPerBuilder = ReadIntOption(
+            RecordsPerBuilder = PerformanceCliOptions.ReadIntOption(
                 args,
                 "--records-per-builder",
                 options.RecordsPerBuilder),
-            WorkerCount = ReadIntOption(
+            WorkerCount = PerformanceCliOptions.ReadIntOption(
                 args,
                 "--workers",
                 options.WorkerCount),
-            SampleCount = ReadIntOption(
+            SampleCount = PerformanceCliOptions.ReadIntOption(
                 args,
                 "--samples",
                 options.SampleCount)
@@ -593,56 +592,6 @@ internal static class NativeBuilderWriteRegression
 
         _ = checked(
             options.RecordsPerBuilder * WordsPerRecord);
-    }
-
-    private static int ReadIntOption(
-        string[] args,
-        string name,
-        int fallback)
-    {
-        string? value = ReadOptionalOption(args, name);
-        return value is null
-            ? fallback
-            : int.Parse(value, CultureInfo.InvariantCulture);
-    }
-
-    private static string ReadRequiredOption(
-        string[] args,
-        string name) =>
-        ReadOptionalOption(args, name)
-        ?? throw new ArgumentException(
-            $"The required option {name} is missing.", nameof(args));
-
-    private static string? ReadOptionalOption(
-        string[] args,
-        string name)
-    {
-        for (int index = 0;
-            index < args.Length - 1;
-            index++)
-        {
-            if (string.Equals(args[index], name, StringComparison.Ordinal))
-            {
-                return args[index + 1];
-            }
-        }
-
-        return null;
-    }
-
-    private static bool HasOption(
-        string[] args,
-        string name) =>
-        args.Contains(name, StringComparer.Ordinal);
-
-    private static void AddOption(
-        ProcessStartInfo startInfo,
-        string name,
-        int value)
-    {
-        startInfo.ArgumentList.Add(name);
-        startInfo.ArgumentList.Add(
-            value.ToString(CultureInfo.InvariantCulture));
     }
 
     private static JsonSerializerOptions CreateJsonOptions(

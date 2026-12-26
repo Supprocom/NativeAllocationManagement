@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
 namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class PairedBenchmarkStatistics
@@ -58,4 +61,30 @@ internal static class PairedBenchmarkStatistics
         logicalBytes
         / (1024d * 1024d * 1024d)
         / (elapsedMilliseconds / 1000d);
+
+    internal static double Median(double[] sortedValues)
+    {
+        int middle = sortedValues.Length / 2;
+        return (sortedValues.Length & 1) == 0
+            ? (sortedValues[middle - 1]
+                + sortedValues[middle]) / 2d
+            : sortedValues[middle];
+    }
+
+    internal static double Milliseconds(long ticks) =>
+        ticks * 1_000d / Stopwatch.Frequency;
+
+    internal static ulong Checksum<T>(ReadOnlySpan<T> values)
+        where T : unmanaged
+    {
+        ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(values);
+        ulong hash = 14_695_981_039_346_656_037UL;
+        foreach (ref readonly byte value in bytes)
+        {
+            hash ^= value;
+            hash *= 1_099_511_628_211UL;
+        }
+
+        return hash;
+    }
 }
