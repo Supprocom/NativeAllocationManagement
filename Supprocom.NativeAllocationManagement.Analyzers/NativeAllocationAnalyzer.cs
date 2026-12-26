@@ -8654,7 +8654,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 ? effectAtFirstExit
                 : LifecycleEffect.None;
 
-            LifecycleEffect ResolveNestedLifecycleEffect(IMethodSymbol nestedMethod, IParameterSymbol nestedParameter)
+            LifecycleEffect ResolveNestedLifecycleEffect(IMethodSymbol nestedMethod, IParameterSymbol? nestedParameter)
             {
                 return GetLifecycleEffect(nestedMethod, nestedParameter);
             }
@@ -8761,11 +8761,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private sealed class LifecycleSummaryWalker : OperationWalker
         {
             private readonly IParameterSymbol _parameter;
-            private readonly Func<IMethodSymbol, IParameterSymbol, LifecycleEffect> _resolveNestedLifecycleEffect;
+            private readonly Func<IMethodSymbol, IParameterSymbol?, LifecycleEffect> _resolveNestedLifecycleEffect;
 
             internal LifecycleSummaryWalker(
                 IParameterSymbol parameter,
-                Func<IMethodSymbol, IParameterSymbol, LifecycleEffect> resolveNestedLifecycleEffect)
+                Func<IMethodSymbol, IParameterSymbol?, LifecycleEffect> resolveNestedLifecycleEffect)
             {
                 _parameter = parameter;
                 _resolveNestedLifecycleEffect = resolveNestedLifecycleEffect;
@@ -8793,9 +8793,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         && operation.Arguments.Count(argument => IsParameterReference(argument.Value, _parameter)) == 1)
                     {
                         IArgumentOperation argument = operation.Arguments.First(argument => IsParameterReference(argument.Value, _parameter));
-                        // UGG override: UGG4003
-                        // Why: The argument was chosen as a plain reference to the parameter, and such an argument is bound to a declared parameter.
-                        LifecycleEffect nestedEffect = _resolveNestedLifecycleEffect(operation.TargetMethod, argument.Parameter!);
+                        LifecycleEffect nestedEffect = _resolveNestedLifecycleEffect(operation.TargetMethod, argument.Parameter);
                         if (nestedEffect is not LifecycleEffect.None
                             && !ContainsParameterReference(operation.Instance, _parameter)
                             && !operation.Arguments.Any(other => other != argument && ContainsParameterReference(other.Value, _parameter)))
@@ -8840,13 +8838,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             public override void VisitArgument(IArgumentOperation operation)
             {
-                // UGG override: UGG4003, UGG7001
-                // Why: The argument was just found to be a plain reference to a parameter, and such an argument is bound to a declared parameter. A void call that takes the parameter once and has a known effect on it does not make the summary unknown.
+                // UGG override: UGG7001
+                // Why: A void call that takes the parameter once and has a known effect on it does not make the summary unknown.
                 if (operation.Parent is IInvocationOperation invocation
                     && invocation.TargetMethod.ReturnsVoid
                     && IsParameterReference(operation.Value, _parameter)
                     && invocation.Arguments.Count(argument => IsParameterReference(argument.Value, _parameter)) == 1
-                    && _resolveNestedLifecycleEffect(invocation.TargetMethod, operation.Parameter!) is not LifecycleEffect.None)
+                    && _resolveNestedLifecycleEffect(invocation.TargetMethod, operation.Parameter) is not LifecycleEffect.None)
                 {
                     base.VisitArgument(operation);
                     return;

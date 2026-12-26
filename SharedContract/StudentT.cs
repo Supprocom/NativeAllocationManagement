@@ -1,7 +1,7 @@
 namespace Supprocom.NativeAllocationManagement.Performance;
 
-/// <summary>Two-sided 95 percent critical values of Student's t distribution. Harness compiles this file too.</summary>
-internal static class StudentT
+/// <summary>Two-sided 95 percent critical values of Student's t distribution. Shared by Performance and Harness.</summary>
+public static class StudentT
 {
     // The index is the number of degrees of freedom. Without one there is no bound.
     private static readonly double[] Exact =
@@ -24,12 +24,10 @@ internal static class StudentT
     /// The critical value for the degrees of freedom. Between two rows of the table and above its last one, the row
     /// below decides, so an interval is never too narrow.
     /// </summary>
-    internal static double Critical95(int degreesOfFreedom)
+    public static double Critical95(int degreesOfFreedom)
     {
         if (degreesOfFreedom < Exact.Length)
         {
-            // UGG override: UGG1001
-            // Why: Direct tests pass negative degrees of freedom and expect positive infinity instead of an out-of-range index.
             return Exact[Math.Max(degreesOfFreedom, 0)];
         }
 

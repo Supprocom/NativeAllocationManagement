@@ -12,6 +12,5 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\SharedContract\SharedContract.csproj" />
-    <Compile Include="..\Supprocom.NativeAllocationManagement.Performance\StudentT.cs" Link="StudentT.cs" />
   </ItemGroup>
 </Project>

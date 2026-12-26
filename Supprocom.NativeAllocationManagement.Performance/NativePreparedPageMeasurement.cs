@@ -181,9 +181,12 @@ internal static class NativePreparedPageMeasurement
             }
 
             clock = PageClock.Start(process);
-            // UGG override: UGG4003
-            // Why: The pages are cleared only when the managed flag is set, and then the setup created them.
-            if (managed) Array.Clear(pages!);
+            if (managed)
+            {
+                // UGG override: UGG4003
+                // Why: The pages are cleared only when the managed flag is set, and then the setup created them.
+                Array.Clear(pages!);
+            }
             else if (preparedPool is not null)
             {
                 NativePreparedPool<byte> terminalPool = preparedPool;

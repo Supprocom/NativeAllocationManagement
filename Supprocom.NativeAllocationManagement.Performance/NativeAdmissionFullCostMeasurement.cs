@@ -199,9 +199,12 @@ internal static class NativeAdmissionFullCostMeasurement
                 probe = Admit(ProbeBytes);
                 Refuse(1);
                 probe.Value.Dispose(); probe = null;
-                // UGG override: UGG4003
-                // Why: The loop above filled all four permission slots, one for each of the four lengths.
-                foreach (NativeMemoryReservation<byte>? permission in _permissions) permission!.Value.PrepareBacking();
+                foreach (NativeMemoryReservation<byte>? permission in _permissions)
+                {
+                    // UGG override: UGG4003
+                    // Why: The loop above filled all four permission slots, one for each of the four lengths.
+                    permission!.Value.PrepareBacking();
+                }
                 probe = Admit(ProbeBytes);
                 probe.Value.PrepareBacking();
                 Refuse(1);
