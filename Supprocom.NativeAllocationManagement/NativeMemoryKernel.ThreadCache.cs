@@ -539,8 +539,8 @@ internal sealed partial class NativeOwnerKernel
         // negative length, zero and an oversized fill all fail it and reach
         // RentFilledSlow, which throws for a negative length.
 
-        // UGG override: UGG4003
-        // Why: A pool whose element type holds no references creates its cache table when it is constructed.
+        // UGG override: UGG4003, UGG7001
+        // Why: A pool whose element type holds no references creates its cache table when it is constructed; subtracting 1 turns length <= 0 into a single unsigned range test against the fast-window limit.
         if (unchecked((uint)(length - 1)) < FastLengthLimit<T>(fill)
             && PoolCacheable<T>()
             && !NativeMemoryTestHooks.FaultInjectionPending
