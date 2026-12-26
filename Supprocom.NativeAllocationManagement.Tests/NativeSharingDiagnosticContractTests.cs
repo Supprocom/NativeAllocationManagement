@@ -140,7 +140,7 @@ public sealed class NativeSharingDiagnosticContractTests
         foreach (string key in new[] { "scope", "consistency", "resetPolicy", "availability", "oracleScope", "unreviewedScope" })
             Assert.False(string.IsNullOrWhiteSpace(contract.GetProperty(key).GetString()), key);
         Assert.True(File.Exists(Path.Combine(root, contract.GetProperty("oracleSource").GetString()!)));
-        foreach (string key in new[] { "wholeSnapshotProof", "ordinaryFaultProof", "packageProof" }) VerifyTestReference(contract.GetProperty(key).GetString()!);
+        foreach (string key in new[] { "wholeSnapshotProof", "ordinaryFaultProof", "packageProof" }) DiagnosticContractTestSupport.VerifyTestReference(contract.GetProperty(key).GetString()!);
         string[] actual = typeof(NativeSharingStatistics).GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
             .Select(static property => property.Name).Order(StringComparer.Ordinal).ToArray();
         string[] expected = typeof(NativeSharingDiagnosticOracle.Expected).GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
@@ -163,18 +163,8 @@ public sealed class NativeSharingDiagnosticContractTests
             }
             JsonElement[] proofs = field.GetProperty("additionalProofs").EnumerateArray().ToArray();
             Assert.NotEmpty(proofs);
-            foreach (JsonElement proof in proofs) VerifyTestReference(proof.GetString()!);
+            foreach (JsonElement proof in proofs) DiagnosticContractTestSupport.VerifyTestReference(proof.GetString()!);
         }
-    }
-
-    private static void VerifyTestReference(string reference)
-    {
-        string[] parts = reference.Split('.', 2);
-        Assert.Equal(2, parts.Length);
-        Type type = typeof(NativeSharingDiagnosticContractTests).Assembly.GetType(typeof(NativeSharingDiagnosticContractTests).Namespace + "." + parts[0], throwOnError: true)!;
-        MethodInfo? method = type.GetMethod(parts[1], BindingFlags.Instance | BindingFlags.Public);
-        Assert.NotNull(method);
-        Assert.True(method.IsDefined(typeof(FactAttribute)) || method.IsDefined(typeof(TheoryAttribute)), reference);
     }
 
     private sealed unsafe class ProviderBuffer : SafeBuffer

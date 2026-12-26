@@ -711,7 +711,7 @@ public sealed class NativePoolSimpleTests
     public void PoolWorkerHotPathHasNoSynchronizationOrGeneralRecords()
     {
         string source = File.ReadAllText(Path.Combine(
-            FindRepositoryRoot(),
+            RepositoryTestPaths.Root,
             "Supprocom.NativeAllocationManagement",
             "NativePoolKernel.cs"));
         string rent = GetSourceRange(
@@ -776,9 +776,6 @@ public sealed class NativePoolSimpleTests
         Assert.True(end > start);
         return source[start..end];
     }
-
-    private static string FindRepositoryRoot()
-        => RepositoryTestPaths.Root;
 
     private sealed class RetiredPoolWorker : IDisposable
     {

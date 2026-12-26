@@ -1,5 +1,3 @@
-using Microsoft.CodeAnalysis;
-
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 [ParallelTests]
@@ -26,7 +24,7 @@ public sealed class NativeSpecializedPreparedSafetyAnalyzerTests
                 private static void External(PreparedPooled<int> value) { }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains(expected, AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -51,7 +49,7 @@ public sealed class NativeSpecializedPreparedSafetyAnalyzerTests
                 }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1007", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -72,7 +70,7 @@ public sealed class NativeSpecializedPreparedSafetyAnalyzerTests
                 }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1011", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -90,7 +88,7 @@ public sealed class NativeSpecializedPreparedSafetyAnalyzerTests
                 public void Dispose() { {{(disposed ? "_pool.Dispose();" : string.Empty)}} }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         string[] ids = AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source));
         if (disposed) Assert.Empty(ids);
         else Assert.Contains("NAM1015", ids, StringComparer.Ordinal);
@@ -116,7 +114,7 @@ public sealed class NativeSpecializedPreparedSafetyAnalyzerTests
                 }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -146,10 +144,7 @@ public sealed class NativeSpecializedPreparedSafetyAnalyzerTests
                 }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
-
-    private static void AssertCompiles(string source) =>
-        Assert.DoesNotContain(AnalyzerContractTests.Compile(source), static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 }

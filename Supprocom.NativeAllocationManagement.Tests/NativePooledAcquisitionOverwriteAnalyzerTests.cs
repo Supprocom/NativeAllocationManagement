@@ -32,7 +32,7 @@ public sealed class NativePooledAcquisitionOverwriteAnalyzerTests
             {{replacement}}
             /* replacement-end */
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(source);
         Assert.DoesNotContain(diagnostics, static diagnostic => string.Equals(diagnostic.Id, "AD0001", StringComparison.Ordinal));
         int start = source.IndexOf("/* replacement-start */", StringComparison.Ordinal);
@@ -52,7 +52,7 @@ public sealed class NativePooledAcquisitionOverwriteAnalyzerTests
             if (!left.TryRent(4, static writer => writer.Fill(1), out PreparedPooled<int> lease, out _)) return;
             {{body}}
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         await AssertAcceptedAsync(source);
     }
 
@@ -63,7 +63,7 @@ public sealed class NativePooledAcquisitionOverwriteAnalyzerTests
             if (left.TryRent(4, static writer => writer.Fill(1), out PreparedPooled<int> lease, out _)) lease.Dispose();
             if (left.TryRent(4, static writer => writer.Fill(2), out lease, out _)) lease.Dispose();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         await AssertAcceptedAsync(source);
     }
 
@@ -75,7 +75,7 @@ public sealed class NativePooledAcquisitionOverwriteAnalyzerTests
             for (int index = 0; index < 3; index++)
                 if (left.TryRent(4, static writer => writer.Fill(1), out lease, out _)) lease.Dispose();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         await AssertAcceptedAsync(source);
     }
 
@@ -85,7 +85,7 @@ public sealed class NativePooledAcquisitionOverwriteAnalyzerTests
     public async Task EmptyCapabilityDoesNotInventOwnership(string value)
     {
         string source = Wrap("PreparedPooled<int> lease = " + value + ";");
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         await AssertAcceptedAsync(source);
     }
 
@@ -95,7 +95,7 @@ public sealed class NativePooledAcquisitionOverwriteAnalyzerTests
     public async Task EmptyCapabilityHasNoPayloadAccessAuthority(string value)
     {
         string source = Wrap("PreparedPooled<int> lease = " + value + "; _ = lease.Read(static view => view[0]);");
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(source);
         Assert.DoesNotContain(diagnostics, static diagnostic => string.Equals(diagnostic.Id, "AD0001", StringComparison.Ordinal));
         Assert.Contains("NAM1004", AnalyzerContractTests.NativeDiagnostics(diagnostics), StringComparer.Ordinal);
@@ -110,7 +110,7 @@ public sealed class NativePooledAcquisitionOverwriteAnalyzerTests
             lease = default;
             if (left.TryRent(4, static writer => writer.Fill(2), out lease, out _)) lease.Dispose();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         await AssertAcceptedAsync(source);
     }
 
@@ -123,7 +123,7 @@ public sealed class NativePooledAcquisitionOverwriteAnalyzerTests
             PreparedPooled<int> lease = default;
             for (int index = 0; index < 3; index++) { {{body}} }
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(source);
         Assert.DoesNotContain(diagnostics, static diagnostic => string.Equals(diagnostic.Id, "AD0001", StringComparison.Ordinal));
         Assert.Contains("NAM1003", AnalyzerContractTests.NativeDiagnostics(diagnostics), StringComparer.Ordinal);
@@ -155,7 +155,7 @@ public sealed class NativePooledAcquisitionOverwriteAnalyzerTests
                 public readonly ref struct Pooled<T> { public void Dispose() { } }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         await AssertAcceptedAsync(source);
     }
 
@@ -179,7 +179,7 @@ public sealed class NativePooledAcquisitionOverwriteAnalyzerTests
                 }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         await AssertAcceptedAsync(source);
     }
 
@@ -195,9 +195,6 @@ public sealed class NativePooledAcquisitionOverwriteAnalyzerTests
             }
         }
         """;
-
-    private static void AssertCompiles(string source) =>
-        Assert.DoesNotContain(AnalyzerContractTests.Compile(source), static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
     private static async Task AssertAcceptedAsync(string source)
     {

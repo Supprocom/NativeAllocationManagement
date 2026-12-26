@@ -34,4 +34,30 @@ internal static class TestThread
 
         return state!;
     }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The worker failure is rethrown on the test thread.")]
+    internal static void RunOnFreshThread(Action action)
+    {
+        Exception? failure = null;
+        Thread worker = new(() =>
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        })
+        {
+            IsBackground = true
+        };
+        worker.Start();
+        Assert.True(worker.Join(TestDeadline.Hang));
+        if (failure is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        }
+    }
 }

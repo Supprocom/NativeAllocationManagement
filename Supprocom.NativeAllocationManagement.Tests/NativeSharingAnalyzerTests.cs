@@ -1,5 +1,3 @@
-using Microsoft.CodeAnalysis;
-
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 [ParallelTests]
@@ -12,7 +10,7 @@ public sealed class NativeSharingAnalyzerTests
             using NativeShared<int> shared = NativeShared<int>.Create(ref source, new(2, 1));
             _ = shared.Read(static view => view[0]);
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -37,7 +35,7 @@ public sealed class NativeSharingAnalyzerTests
             }
             finally { share.Dispose(); }
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -53,7 +51,7 @@ public sealed class NativeSharingAnalyzerTests
             shared.{{call}};
             acquired.Dispose();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1050", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -66,7 +64,7 @@ public sealed class NativeSharingAnalyzerTests
             { acquired.Dispose(); return; }
             acquired.Dispose();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1022", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -80,7 +78,7 @@ public sealed class NativeSharingAnalyzerTests
             using NativeShared<int> shared = NativeShared<int>.Create(ref source, new(2, 1));
             {{operation}}
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1021", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -91,7 +89,7 @@ public sealed class NativeSharingAnalyzerTests
             using NativeShared<int> shared = NativeShared<int>.Create(ref source, new(1, 0));
             source.Value.Access(static view => view[0] = 99);
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1022", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -102,7 +100,7 @@ public sealed class NativeSharingAnalyzerTests
             NativeShared<int> shared = NativeShared<int>.Create(ref source, new(1, 0));
             _ = shared.Length;
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1025", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -115,7 +113,7 @@ public sealed class NativeSharingAnalyzerTests
             _ = shared.CaptureSnapshot();
             _ = shared.TryCompletePayloadReturn();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
         string inactive = source.Replace("_ = shared.CaptureSnapshot();", "_ = shared.Read(static view => view[0]);", StringComparison.Ordinal);
         Assert.Contains("NAM1022", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(inactive)), StringComparer.Ordinal);
@@ -131,7 +129,7 @@ public sealed class NativeSharingAnalyzerTests
                 public static void Run() { NativeShared<int> shared = default; _ = shared.CaptureSnapshot(); }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1022", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -151,7 +149,7 @@ public sealed class NativeSharingAnalyzerTests
                 { NativeShared<int> shared = NativeShared<int>.Create(); NativeShared<int> alias = shared; alias.Dispose(); }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -162,7 +160,7 @@ public sealed class NativeSharingAnalyzerTests
             using NativeShared<int> shared = NativeShared<int>.Create(ref source, new(1, 0));
             shared.Access(static view => Consume(view));
             """).Replace("public static void Run()", "private static void Consume(NativeReadOnlyLeaseView<int> view) { _ = view.Length; } public static void Run()", StringComparison.Ordinal);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1024", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -173,7 +171,7 @@ public sealed class NativeSharingAnalyzerTests
             NativeTransfer<int>[] aliases = [source.Value];
             source.Value.Dispose();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1021", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -203,7 +201,7 @@ public sealed class NativeSharingAnalyzerTests
             }
             finally { {{cleanup}} }
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -216,7 +214,7 @@ public sealed class NativeSharingAnalyzerTests
             source.Value.Dispose();
             {{cleanup}}
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1022", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -234,7 +232,7 @@ public sealed class NativeSharingAnalyzerTests
                 }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1022", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -251,7 +249,4 @@ public sealed class NativeSharingAnalyzerTests
             }
         }
         """;
-
-    private static void AssertCompiles(string source) =>
-        Assert.DoesNotContain(AnalyzerContractTests.Compile(source), static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 }

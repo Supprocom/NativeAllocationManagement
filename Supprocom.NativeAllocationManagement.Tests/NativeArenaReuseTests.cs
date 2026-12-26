@@ -8,7 +8,7 @@ public sealed class NativeArenaReuseTests
     [Fact]
     public void ADisposedArenasSegmentServesTheNextArenaOnTheThread()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeArena first = new();
             first.Scratch<int>(256, 7);
@@ -28,7 +28,7 @@ public sealed class NativeArenaReuseTests
     [Fact]
     public void ArenasThatCannotBeReusedLeaveTheSlotEmpty()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeArena freed = new(4096, NativeMemoryReturn.Free);
             freed.Dispose();
@@ -45,7 +45,7 @@ public sealed class NativeArenaReuseTests
     [Fact]
     public void AGrownArenaKeepsItsLargestSegmentAndALargeOneKeepsNone()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeArena grown = new();
             grown.ScratchUninitialized<byte>(3000);
@@ -68,7 +68,7 @@ public sealed class NativeArenaReuseTests
     [Fact]
     public void AnArenaFromAnOlderReuseEpochIsNotReused()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeArena first = new(4096);
             first.Dispose();
@@ -81,29 +81,5 @@ public sealed class NativeArenaReuseTests
     {
         using NativeArena next = new();
         Assert.Equal(0, next.GetStatistics().SegmentCount);
-    }
-
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The worker failure is rethrown on the test thread.")]
-    private static void RunOnFreshThread(Action action)
-    {
-        // A new thread starts with an empty arena reuse slot.
-        Exception? failure = null;
-        Thread worker = new(() =>
-        {
-            try
-            {
-                action();
-            }
-            catch (Exception exception)
-            {
-                failure = exception;
-            }
-        });
-        worker.Start();
-        Assert.True(worker.Join(TestDeadline.Hang));
-        if (failure is not null)
-        {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-        }
     }
 }

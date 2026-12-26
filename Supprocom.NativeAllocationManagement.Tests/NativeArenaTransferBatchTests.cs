@@ -373,7 +373,7 @@ public sealed class NativeArenaTransferBatchTests
     [Fact]
     public void FixedBatchCommonPathHasNoGeneralAllocationRecords()
     {
-        string repositoryRoot = FindRepositoryRoot();
+        string repositoryRoot = RepositoryTestPaths.Root;
         string batchSource = File.ReadAllText(Path.Combine(
             repositoryRoot,
             "Supprocom.NativeAllocationManagement",
@@ -529,7 +529,4 @@ public sealed class NativeArenaTransferBatchTests
         throw new InvalidOperationException(
             "Injected initializer failure.");
     }
-
-    private static string FindRepositoryRoot()
-        => RepositoryTestPaths.Root;
 }

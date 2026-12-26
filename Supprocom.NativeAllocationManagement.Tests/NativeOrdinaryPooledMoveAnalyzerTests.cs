@@ -1,5 +1,3 @@
-using Microsoft.CodeAnalysis;
-
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 [ParallelTests]
@@ -12,7 +10,7 @@ public sealed class NativeOrdinaryPooledMoveAnalyzerTests
     public async Task SupportedLexicalMovementTransfersCleanupToItsDestination(string body)
     {
         string source = Wrap(body);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -25,7 +23,7 @@ public sealed class NativeOrdinaryPooledMoveAnalyzerTests
     public async Task StaleUnprovenDroppedAndOverwrittenAuthorityAreRejected(string body, string expected)
     {
         string source = Wrap(body);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains(expected, AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -33,7 +31,7 @@ public sealed class NativeOrdinaryPooledMoveAnalyzerTests
     public async Task AConditionalMoveDoesNotProveTheSourceReturnedOnEveryPath()
     {
         string source = Wrap("Pooled<int> source = pool.Rent(2, static writer => writer.Fill(7)); if (condition) { using Pooled<int> destination = Pooled<int>.Move(ref source); } source.Dispose();");
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1004", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -48,7 +46,4 @@ public sealed class NativeOrdinaryPooledMoveAnalyzerTests
             }
         }
         """;
-
-    private static void AssertCompiles(string source) =>
-        Assert.DoesNotContain(AnalyzerContractTests.Compile(source), static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 }

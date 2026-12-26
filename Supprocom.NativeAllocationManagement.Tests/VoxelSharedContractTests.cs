@@ -13,7 +13,7 @@ public sealed class VoxelSharedContractTests
     [VoxelDemonstrationFact]
     public void PressureProfilesUseFourWarmupsAndFreshContainers()
     {
-        string root = FindRepositoryRoot();
+        string root = RepositoryTestPaths.Root;
         string harness = File.ReadAllText(
             Path.Combine(
                 root,
@@ -169,7 +169,7 @@ public sealed class VoxelSharedContractTests
     [VoxelDemonstrationFact]
     public void BothImplementationProjectsReferenceTheSharedContractWithoutDuplicateDtos()
     {
-        string root = FindRepositoryRoot();
+        string root = RepositoryTestPaths.Root;
         string sharedReference = "..\\SharedContract\\SharedContract.csproj";
         foreach (string implementation in new[] { "SafeCSharp", "NAM" })
         {
@@ -196,7 +196,7 @@ public sealed class VoxelSharedContractTests
     [VoxelDemonstrationFact]
     public void CompilationGateUsesConsumerBinariesAndBlocksBeforePressureExecution()
     {
-        string root = FindRepositoryRoot();
+        string root = RepositoryTestPaths.Root;
         string nativeProject = File.ReadAllText(
             Path.Combine(root, "NAM", "NAM.csproj"));
         Assert.Contains(
@@ -1131,7 +1131,7 @@ public sealed class VoxelSharedContractTests
     [VoxelDemonstrationFact]
     public void GateFailurePathReturnsBeforeVerificationOrAnotherProfile()
     {
-        string root = FindRepositoryRoot();
+        string root = RepositoryTestPaths.Root;
         string harness = File.ReadAllText(
             Path.Combine(
                 root,
@@ -1484,7 +1484,7 @@ public sealed class VoxelSharedContractTests
     [VoxelBashFact]
     public void WrapperTimeoutValidationRejectsUnsafeBounds()
     {
-        string root = FindRepositoryRoot();
+        string root = RepositoryTestPaths.Root;
         string script = Path.Combine(
             root,
             ".Demos",
@@ -1550,7 +1550,7 @@ public sealed class VoxelSharedContractTests
     public void WrapperTimeoutValidationReportsPlainErrorsForInvalidPlans()
     {
         string script = Path.Combine(
-            FindRepositoryRoot(),
+            RepositoryTestPaths.Root,
             ".Demos",
             "01-VoxelChunkPipeline",
             "Pressure",
@@ -1615,7 +1615,7 @@ public sealed class VoxelSharedContractTests
     [VoxelDemonstrationFact]
     public void NoticeUsesTheDesignatedContact()
     {
-        string root = FindRepositoryRoot();
+        string root = RepositoryTestPaths.Root;
         string notice = File.ReadAllText(
             Path.Combine(root, "NOTICE"));
 
@@ -1632,7 +1632,7 @@ public sealed class VoxelSharedContractTests
     [Fact]
     public void PackageMetadataUsesCurrentReleaseVersion()
     {
-        string root = FindRepositoryRoot();
+        string root = RepositoryTestPaths.Root;
         string project = File.ReadAllText(
             Path.Combine(
                 root,
@@ -1750,7 +1750,7 @@ public sealed class VoxelSharedContractTests
     [VoxelDemonstrationFact]
     public void MeasuredProfilesDoNotCreatePerChunkEvidence()
     {
-        string root = FindRepositoryRoot();
+        string root = RepositoryTestPaths.Root;
         string safeSource = File.ReadAllText(
             Path.Combine(
                 root,
@@ -1834,7 +1834,7 @@ public sealed class VoxelSharedContractTests
     [VoxelDemonstrationFact]
     public void BothImplementationsSelectRuntimeCapacityWithinSharedBounds()
     {
-        string root = FindRepositoryRoot();
+        string root = RepositoryTestPaths.Root;
         string safeSource = File.ReadAllText(Path.Combine(
             root,
             "SafeCSharp",
@@ -3571,7 +3571,7 @@ public sealed class VoxelSharedContractTests
     [VoxelDemonstrationFact]
     public void SustainedDiagnosticUsesTheFixedTracePlan()
     {
-        string root = FindRepositoryRoot();
+        string root = RepositoryTestPaths.Root;
         string harness = File.ReadAllText(
             Path.Combine(
                 root,
@@ -3627,7 +3627,7 @@ public sealed class VoxelSharedContractTests
     [VoxelDemonstrationFact]
     public void DockerChildrenUseTheHarnessLifetimeJob()
     {
-        string root = FindRepositoryRoot();
+        string root = RepositoryTestPaths.Root;
         string harness = File.ReadAllText(
             Path.Combine(
                 root,
@@ -3825,9 +3825,6 @@ public sealed class VoxelSharedContractTests
 
         return length;
     }
-
-    private static string FindRepositoryRoot()
-        => RepositoryTestPaths.Root;
 }
 
 [AttributeUsage(AttributeTargets.Method)]

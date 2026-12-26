@@ -2415,6 +2415,11 @@ public sealed class AnalyzerContractTests
         return compilation.GetDiagnostics();
     }
 
+    internal static void AssertCompiles(string source) =>
+        Assert.DoesNotContain(
+            Compile(source),
+            static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+
     internal static MetadataReference Library(string source)
     {
         CSharpCompilation compilation = PlatformBase

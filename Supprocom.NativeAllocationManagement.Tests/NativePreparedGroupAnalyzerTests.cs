@@ -1,5 +1,3 @@
-using Microsoft.CodeAnalysis;
-
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 [ParallelTests]
@@ -19,7 +17,7 @@ public sealed class NativePreparedGroupAnalyzerTests
             }
             finally { arena.RecycleScoped(); }
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -37,7 +35,7 @@ public sealed class NativePreparedGroupAnalyzerTests
             }
             finally { arena.RecycleScoped(); }
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1050", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -55,7 +53,7 @@ public sealed class NativePreparedGroupAnalyzerTests
             }
             finally { arena.RecycleScoped(); }
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1004", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -75,7 +73,7 @@ public sealed class NativePreparedGroupAnalyzerTests
             }
             finally { arena.RecycleScoped(); }
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -93,7 +91,7 @@ public sealed class NativePreparedGroupAnalyzerTests
             }
             finally { arena.RecycleScoped(); }
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -110,7 +108,7 @@ public sealed class NativePreparedGroupAnalyzerTests
             }
             arena.RecycleScoped();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -127,7 +125,7 @@ public sealed class NativePreparedGroupAnalyzerTests
             }
             arena.RecycleScoped();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1020", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -143,7 +141,4 @@ public sealed class NativePreparedGroupAnalyzerTests
             }
         }
         """;
-
-    private static void AssertCompiles(string source) =>
-        Assert.DoesNotContain(AnalyzerContractTests.Compile(source), static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 }

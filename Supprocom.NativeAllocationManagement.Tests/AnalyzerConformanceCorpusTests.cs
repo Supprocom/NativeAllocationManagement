@@ -26,7 +26,7 @@ public sealed class AnalyzerConformanceCorpusTests
     [Fact]
     public async Task SharedOwnershipCorpusMatchesRoslynDiagnosticsAndCompilerBoundary()
     {
-        string path = FindRepositoryRoot();
+        string path = RepositoryTestPaths.Root;
         path = Path.Combine(path, "conformance", "native-allocation-ownership.json");
         CorpusCase[] cases = JsonSerializer.Deserialize<CorpusCase[]>(
             await File.ReadAllTextAsync(path),
@@ -152,9 +152,6 @@ public sealed class AnalyzerConformanceCorpusTests
         Assert.True(compilerRejectedCases > 0);
     }
 
-    private static string FindRepositoryRoot()
-        => RepositoryTestPaths.Root;
-
     // JSON deserialization constructs these private corpus records by reflection.
 #pragma warning disable CA1812
     private sealed record CorpusCase(
@@ -178,5 +175,4 @@ public sealed class AnalyzerConformanceCorpusTests
         int Column,
         string Severity,
         string Provenance);
-
 }

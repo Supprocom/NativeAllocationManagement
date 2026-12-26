@@ -226,7 +226,7 @@ public sealed class NativeLayoutDiagnosticContractTests
         JsonElement registry = document.RootElement;
         Assert.False(registry.GetProperty("completeReleaseInventory").GetBoolean());
         Assert.True(File.Exists(Path.Combine(root, registry.GetProperty("oracleSource").GetString()!)));
-        VerifyTestReference(registry.GetProperty("packageProof").GetString()!);
+        DiagnosticContractTestSupport.VerifyTestReference(registry.GetProperty("packageProof").GetString()!);
         foreach (string key in new[] { "availability", "unreviewedScope", "oracleScope" }) Assert.False(string.IsNullOrWhiteSpace(registry.GetProperty(key).GetString()), key);
         int total = 0;
         foreach (JsonElement schema in registry.GetProperty("schemas").EnumerateArray())
@@ -259,7 +259,7 @@ public sealed class NativeLayoutDiagnosticContractTests
                 string[] parts = field.GetProperty("implementation").GetString()!.Split('#', 2);
                 Assert.Equal(2, parts.Length);
                 Assert.Contains(parts[1], File.ReadAllText(Path.Combine(root, "Supprocom.NativeAllocationManagement", parts[0])), StringComparison.Ordinal);
-                VerifyTestReference(field.GetProperty("proof").GetString()!);
+                DiagnosticContractTestSupport.VerifyTestReference(field.GetProperty("proof").GetString()!);
             }
         }
         Assert.Equal(24, total);
@@ -284,15 +284,5 @@ public sealed class NativeLayoutDiagnosticContractTests
             NativeLayoutDiagnosticOracle.Pending(layout.Id, budget.Id, permission.Value.Id, 1, 3, 3, 1)), 3);
         try { return NativeLayoutReservation.Activate(ref permission, field, static (writer, token) => writer.Region(token).Fill(17)); }
         finally { permission?.Dispose(); }
-    }
-
-    private static void VerifyTestReference(string reference)
-    {
-        string[] parts = reference.Split('.', 2);
-        Assert.Equal(2, parts.Length);
-        Type type = typeof(NativeLayoutDiagnosticContractTests).Assembly.GetType(typeof(NativeLayoutDiagnosticContractTests).Namespace + "." + parts[0], throwOnError: true)!;
-        MethodInfo? method = type.GetMethod(parts[1], BindingFlags.Instance | BindingFlags.Public);
-        Assert.NotNull(method);
-        Assert.True(method.IsDefined(typeof(FactAttribute)) || method.IsDefined(typeof(TheoryAttribute)), reference);
     }
 }

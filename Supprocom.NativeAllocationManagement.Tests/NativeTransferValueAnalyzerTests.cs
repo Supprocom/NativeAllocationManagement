@@ -1,5 +1,3 @@
-using Microsoft.CodeAnalysis;
-
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 [ParallelTests]
@@ -11,7 +9,7 @@ public sealed class NativeTransferValueAnalyzerTests
     public async Task DefaultValuesDoNotGainAnOwningBinding(string expression)
     {
         string source = Wrap($"NativeTransfer<int> value = {expression}; value.Dispose();");
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         string[] diagnostics = AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source));
         Assert.Contains("NAM1022", diagnostics, StringComparer.Ordinal);
     }
@@ -26,7 +24,7 @@ public sealed class NativeTransferValueAnalyzerTests
             alias.Dispose();
             source?.Dispose();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         string[] diagnostics = AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source));
         Assert.Contains("NAM1021", diagnostics, StringComparer.Ordinal);
     }
@@ -41,7 +39,7 @@ public sealed class NativeTransferValueAnalyzerTests
             _ = source.GetValueOrDefault().Length;
             destination.Dispose();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         string[] diagnostics = AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source));
         Assert.Contains("NAM1022", diagnostics, StringComparer.Ordinal);
     }
@@ -56,7 +54,7 @@ public sealed class NativeTransferValueAnalyzerTests
             destination.Dispose();
             if (source.HasValue) { source.Value.Dispose(); }
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -78,7 +76,7 @@ public sealed class NativeTransferValueAnalyzerTests
                 public void Dispose() { if (_value.HasValue) { } }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         string[] diagnostics = AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source));
         Assert.Contains("NAM1034", diagnostics, StringComparer.Ordinal);
     }
@@ -94,7 +92,4 @@ public sealed class NativeTransferValueAnalyzerTests
             }
         }
         """;
-
-    private static void AssertCompiles(string source) =>
-        Assert.DoesNotContain(AnalyzerContractTests.Compile(source), static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 }

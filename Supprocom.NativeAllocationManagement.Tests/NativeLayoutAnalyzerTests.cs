@@ -1,5 +1,3 @@
-using Microsoft.CodeAnalysis;
-
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 [ParallelTests]
@@ -21,7 +19,7 @@ public sealed class NativeLayoutAnalyzerTests
             }
             finally { permission?.Dispose(); }
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -33,7 +31,7 @@ public sealed class NativeLayoutAnalyzerTests
     public async Task UnguardedRefusedUnreleasedAndDiscardedLayoutPermissionsAreRejected(string body, string expected)
     {
         string source = Wrap(body);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains(expected, AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -45,7 +43,7 @@ public sealed class NativeLayoutAnalyzerTests
             using NativeLayoutReservation moved = NativeLayoutReservation.Move(ref permission);
             moved.PrepareBacking();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
         string invalid = source.Replace("moved.PrepareBacking();", "permission.Value.PrepareBacking();", StringComparison.Ordinal);
         Assert.Contains("NAM1022", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(invalid)), StringComparer.Ordinal);
@@ -61,7 +59,7 @@ public sealed class NativeLayoutAnalyzerTests
             using NativeLayoutOwner moved = NativeLayoutOwner.Move(ref sourceOwner);
             using NativeTransfer<int> copy = sourceOwner.Value.DetachField(field, budget);
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1022", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -79,7 +77,7 @@ public sealed class NativeLayoutAnalyzerTests
                 static (writer, token) => { {{initializer}} });
             {{access}}
             """).Replace("public static void Run()", helper + "\npublic static void Run()", StringComparison.Ordinal);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1024", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -108,7 +106,7 @@ public sealed class NativeLayoutAnalyzerTests
                 }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.NotEmpty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -126,7 +124,4 @@ public sealed class NativeLayoutAnalyzerTests
             }
         }
         """;
-
-    private static void AssertCompiles(string source) => Assert.DoesNotContain(
-        AnalyzerContractTests.Compile(source), static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 }

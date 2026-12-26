@@ -9,7 +9,7 @@ public sealed class NativePoolThreadCacheTableTests
     [Fact]
     public void AThreadUsingManyPoolsKeepsACacheForEach()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeConcurrentPool<int>[] pools = new NativeConcurrentPool<int>[20];
             foreach (ref NativeConcurrentPool<int> pool in pools.AsSpan())
@@ -50,7 +50,7 @@ public sealed class NativePoolThreadCacheTableTests
     [Fact]
     public void ADisposedPoolGivesBackItsSlotAndALaterPoolGetsItsOwnCache()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeConcurrentPool<int> first = new();
             using (ConcurrentPooled<int> lease = first.Rent(4, 1))
@@ -78,27 +78,4 @@ public sealed class NativePoolThreadCacheTableTests
     private static NativePoolThreadCache?[] Table() =>
         Assert.IsType<NativePoolThreadCache?[]>(
             typeof(NativePoolThreadCaches).GetField("t_bySlot", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null));
-
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The worker failure is rethrown on the test thread.")]
-    private static void RunOnFreshThread(Action action)
-    {
-        Exception? failure = null;
-        Thread worker = new(() =>
-        {
-            try
-            {
-                action();
-            }
-            catch (Exception exception)
-            {
-                failure = exception;
-            }
-        });
-        worker.Start();
-        Assert.True(worker.Join(TestDeadline.Hang));
-        if (failure is not null)
-        {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-        }
-    }
 }

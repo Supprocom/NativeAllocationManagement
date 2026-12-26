@@ -1,5 +1,3 @@
-using Microsoft.CodeAnalysis;
-
 namespace Supprocom.NativeAllocationManagement.Tests;
 
 [ParallelTests]
@@ -26,7 +24,7 @@ public sealed class NativeMemoryReservationAnalyzerTests
                 }
             }
             """;
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
     }
 
@@ -38,7 +36,7 @@ public sealed class NativeMemoryReservationAnalyzerTests
     public async Task RefusedUnguardedOrUnreleasedPermissionsAreRejected(string body, string expected)
     {
         string source = Wrap(body);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains(expected, AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
     }
 
@@ -50,7 +48,7 @@ public sealed class NativeMemoryReservationAnalyzerTests
             using NativeMemoryReservation<int> moved = NativeMemoryReservation<int>.Move(ref permission);
             moved.PrepareBacking();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Empty(AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)));
         string invalid = source.Replace("moved.PrepareBacking();", "permission.Value.PrepareBacking();", StringComparison.Ordinal);
         Assert.Contains("NAM1022", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(invalid)), StringComparer.Ordinal);
@@ -64,10 +62,10 @@ public sealed class NativeMemoryReservationAnalyzerTests
             NativeMemoryReservation<int>? alias = permission;
             permission.Value.Dispose();
             """);
-        AssertCompiles(source);
+        AnalyzerContractTests.AssertCompiles(source);
         Assert.Contains("NAM1021", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(source)), StringComparer.Ordinal);
         string discarded = Wrap("budget.TryReserve<int>(1, out _, out _);");
-        AssertCompiles(discarded);
+        AnalyzerContractTests.AssertCompiles(discarded);
         Assert.Contains("NAM1026", AnalyzerContractTests.NativeDiagnostics(await AnalyzerContractTests.AnalyzeAsync(discarded)), StringComparer.Ordinal);
     }
 
@@ -82,7 +80,4 @@ public sealed class NativeMemoryReservationAnalyzerTests
             }
         }
         """;
-
-    private static void AssertCompiles(string source) => Assert.DoesNotContain(
-        AnalyzerContractTests.Compile(source), static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 }

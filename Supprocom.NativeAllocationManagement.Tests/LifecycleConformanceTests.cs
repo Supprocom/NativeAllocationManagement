@@ -13,7 +13,7 @@ public sealed class LifecycleConformanceTests
     [Fact]
     public void ExecutableLifecycleCorpusMatchesObservedOwnerStates()
     {
-        string path = Path.Combine(FindRepositoryRoot(), "conformance", "native-allocation-lifecycle.json");
+        string path = Path.Combine(RepositoryTestPaths.Root, "conformance", "native-allocation-lifecycle.json");
         LifecycleCase[] cases = JsonSerializer.Deserialize<LifecycleCase[]>(
             File.ReadAllText(path),
             CorpusJsonOptions)
@@ -166,9 +166,6 @@ public sealed class LifecycleConformanceTests
                 throw new InvalidDataException($"Unknown arena return kind '{returnKind}'.");
         }
     }
-
-    private static string FindRepositoryRoot()
-        => RepositoryTestPaths.Root;
 
     // JSON deserialization constructs this private corpus record by reflection.
 #pragma warning disable CA1812

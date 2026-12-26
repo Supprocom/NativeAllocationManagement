@@ -295,7 +295,7 @@ public sealed class NativeCapacityDiagnosticContractTests
         JsonElement registry = document.RootElement;
         Assert.False(registry.GetProperty("completeReleaseInventory").GetBoolean());
         Assert.True(File.Exists(Path.Combine(root, registry.GetProperty("oracleSource").GetString()!)));
-        VerifyTestReference(registry.GetProperty("packageProof").GetString()!);
+        DiagnosticContractTestSupport.VerifyTestReference(registry.GetProperty("packageProof").GetString()!);
         foreach (string key in new[] { "availability", "unreviewedScope", "oracleScope" }) Assert.False(string.IsNullOrWhiteSpace(registry.GetProperty(key).GetString()), key);
         JsonElement[] schemas = registry.GetProperty("schemas").EnumerateArray().ToArray();
         Assert.Equal(3, schemas.Length);
@@ -313,14 +313,14 @@ public sealed class NativeCapacityDiagnosticContractTests
             Assert.Equal(actual, fields.Select(static field => field.GetProperty("name").GetString()!).Order(StringComparer.Ordinal).ToArray());
             total += fields.Length;
             foreach (string key in new[] { "scope", "consistency", "resetPolicy", "historyOverflow" }) Assert.False(string.IsNullOrWhiteSpace(schema.GetProperty(key).GetString()), key);
-            foreach (string key in new[] { "wholeSnapshotProof", "faultProof" }) VerifyTestReference(schema.GetProperty(key).GetString()!);
+            foreach (string key in new[] { "wholeSnapshotProof", "faultProof" }) DiagnosticContractTestSupport.VerifyTestReference(schema.GetProperty(key).GetString()!);
             foreach (JsonElement field in fields)
             {
                 foreach (string key in new[] { "name", "units", "definition", "overflow" }) Assert.False(string.IsNullOrWhiteSpace(field.GetProperty(key).GetString()), key);
                 string[] parts = field.GetProperty("implementation").GetString()!.Split('#', 2);
                 Assert.Equal(2, parts.Length);
                 Assert.Contains(parts[1], File.ReadAllText(Path.Combine(root, "Supprocom.NativeAllocationManagement", parts[0])), StringComparison.Ordinal);
-                VerifyTestReference(field.GetProperty("proof").GetString()!);
+                DiagnosticContractTestSupport.VerifyTestReference(field.GetProperty("proof").GetString()!);
             }
         }
         Assert.Equal(45, total);
@@ -332,16 +332,6 @@ public sealed class NativeCapacityDiagnosticContractTests
     {
         object kernel = owner.GetType().GetField("_kernel", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(owner) ?? owner;
         kernel.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(kernel, long.MaxValue);
-    }
-
-    private static void VerifyTestReference(string reference)
-    {
-        string[] parts = reference.Split('.', 2);
-        Assert.Equal(2, parts.Length);
-        Type type = typeof(NativeCapacityDiagnosticContractTests).Assembly.GetType(typeof(NativeCapacityDiagnosticContractTests).Namespace + "." + parts[0], throwOnError: true)!;
-        MethodInfo? method = type.GetMethod(parts[1], BindingFlags.Instance | BindingFlags.Public);
-        Assert.NotNull(method);
-        Assert.True(method.IsDefined(typeof(FactAttribute)) || method.IsDefined(typeof(TheoryAttribute)), reference);
     }
 
     private sealed unsafe class ProviderBuffer : SafeBuffer

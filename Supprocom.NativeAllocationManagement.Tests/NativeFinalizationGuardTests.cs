@@ -12,7 +12,7 @@ public sealed class NativeFinalizationGuardTests
     [Fact]
     public void ADisposedOwnersGuardServesTheNextOwnerOnItsThread()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeArena first = new(64, NativeMemoryReturn.Free);
             NativeFinalizationGuard guard = GuardOf(first);
@@ -34,7 +34,7 @@ public sealed class NativeFinalizationGuardTests
     [Fact]
     public void AnArenaThatReusesARetainedKernelKeepsItsGuard()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeArena first = new();
             _ = first.ScratchUninitialized<int>(16);
@@ -55,7 +55,7 @@ public sealed class NativeFinalizationGuardTests
     public void ARegionKernelTakesItsThreadsGuardAndHandsItBack()
     {
         Assert.Equal(typeof(object), typeof(NativeRegionKernel).GetMethod("Finalize", BindingFlags.Instance | BindingFlags.NonPublic)!.DeclaringType);
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeArena arena = new(64, NativeMemoryReturn.Free);
             NativeFinalizationGuard guard = GuardOf(arena);
@@ -163,29 +163,5 @@ public sealed class NativeFinalizationGuardTests
         }
 
         return (NativeFinalizationGuard)guard!;
-    }
-
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The worker failure is rethrown on the test thread.")]
-    private static void RunOnFreshThread(Action action)
-    {
-        // A new thread starts with no spare guard and empty reuse slots.
-        Exception? failure = null;
-        Thread worker = new(() =>
-        {
-            try
-            {
-                action();
-            }
-            catch (Exception exception)
-            {
-                failure = exception;
-            }
-        });
-        worker.Start();
-        Assert.True(worker.Join(TestDeadline.Hang));
-        if (failure is not null)
-        {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-        }
     }
 }

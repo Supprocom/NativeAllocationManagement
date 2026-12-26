@@ -11,7 +11,7 @@ public sealed class NativeBudgetedReuseTests
     [Fact]
     public void BudgetedOwnersMadePerScopeReuseTheirStorageWithinTheBudget()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             // Room for about two leases: owners made per scope must reuse.
             NativeMemoryBudget budget = new(2 * (Lease + 4096));
@@ -53,7 +53,7 @@ public sealed class NativeBudgetedReuseTests
     [Fact]
     public void ARefusedAdmissionTakesBackWhatItsOwnThreadKept()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeMemoryBudget budget = new(3 * Lease);
             using (NativeRegion region = new(budget, 0, NativeMemoryReturn.Reuse))
@@ -146,7 +146,7 @@ public sealed class NativeBudgetedReuseTests
     {
         NativeMemoryBudget budget = new(3 * Lease);
         NativeThreadState? keeper = null;
-        RunOnFreshThread(() =>
+        TestThread.RunOnFreshThread(() =>
         {
             keeper = NativeThreadState.Current;
             using NativeArena arena = new(budget, 0, NativeMemoryReturn.Reuse);
@@ -177,7 +177,7 @@ public sealed class NativeBudgetedReuseTests
     [Fact]
     public void AKeptBudgetedRegionEndsTheLifetimeOfItsHandles()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeMemoryBudget budget = new(1 << 20);
             NativeRegion region = new(budget, 0, NativeMemoryReturn.Reuse);
@@ -214,7 +214,7 @@ public sealed class NativeBudgetedReuseTests
     [Fact]
     public void ABudgetThatTracesKeepsNothingAndGetsItsBytesBackOnDisposal()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeMemoryBudget budget = new(1 << 20, traceCapacity: 64);
             using (NativeRegion region = new(budget, 0, NativeMemoryReturn.Reuse))
@@ -244,7 +244,7 @@ public sealed class NativeBudgetedReuseTests
     [Fact]
     public void AnOwnerWithAnotherBudgetLeavesTheKeptKernelAndStartsAfresh()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeMemoryBudget first = new(1 << 20);
             NativeMemoryBudget second = new(1 << 20);
@@ -263,31 +263,5 @@ public sealed class NativeBudgetedReuseTests
             Assert.Equal(0, first.CaptureStatistics().CommittedBytes);
             Assert.NotEqual(0, second.CaptureStatistics().CommittedBytes);
         });
-    }
-
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The worker failure is rethrown on the test thread.")]
-    private static void RunOnFreshThread(Action action)
-    {
-        Exception? failure = null;
-        Thread worker = new(() =>
-        {
-            try
-            {
-                action();
-            }
-            catch (Exception exception)
-            {
-                failure = exception;
-            }
-        })
-        {
-            IsBackground = true
-        };
-        worker.Start();
-        Assert.True(worker.Join(TestDeadline.Hang));
-        if (failure is not null)
-        {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-        }
     }
 }

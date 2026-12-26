@@ -106,7 +106,7 @@ public sealed class NativeBudgetDiagnosticContractTests
             Assert.False(string.IsNullOrWhiteSpace(contract.GetProperty(key).GetString()), key);
         Assert.True(File.Exists(Path.Combine(root, contract.GetProperty("oracleSource").GetString()!)));
         foreach (string key in new[] { "wholeSnapshotProof", "ordinaryFaultProof", "applicationFaultProof", "packageProof" })
-            VerifyTestReference(contract.GetProperty(key).GetString()!);
+            DiagnosticContractTestSupport.VerifyTestReference(contract.GetProperty(key).GetString()!);
 
         string[] actual = typeof(NativeMemoryBudgetStatistics).GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
             .Select(static property => property.Name).Order(StringComparer.Ordinal).ToArray();
@@ -131,17 +131,7 @@ public sealed class NativeBudgetDiagnosticContractTests
             }
             JsonElement[] proofs = field.GetProperty("additionalProofs").EnumerateArray().ToArray();
             Assert.NotEmpty(proofs);
-            foreach (JsonElement proof in proofs) VerifyTestReference(proof.GetString()!);
+            foreach (JsonElement proof in proofs) DiagnosticContractTestSupport.VerifyTestReference(proof.GetString()!);
         }
-    }
-
-    private static void VerifyTestReference(string reference)
-    {
-        string[] parts = reference.Split('.', 2);
-        Assert.Equal(2, parts.Length);
-        Type type = typeof(NativeBudgetDiagnosticContractTests).Assembly.GetType(typeof(NativeBudgetDiagnosticContractTests).Namespace + "." + parts[0], throwOnError: true)!;
-        MethodInfo? method = type.GetMethod(parts[1], BindingFlags.Instance | BindingFlags.Public);
-        Assert.NotNull(method);
-        Assert.True(method.IsDefined(typeof(FactAttribute)) || method.IsDefined(typeof(TheoryAttribute)), reference);
     }
 }

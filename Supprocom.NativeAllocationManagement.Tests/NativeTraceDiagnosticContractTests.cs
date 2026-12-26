@@ -107,7 +107,7 @@ public sealed class NativeTraceDiagnosticContractTests
         JsonElement registry = document.RootElement;
         Assert.False(registry.GetProperty("completeReleaseInventory").GetBoolean());
         Assert.True(File.Exists(Path.Combine(root, registry.GetProperty("oracleSource").GetString()!)));
-        VerifyTestReference(registry.GetProperty("packageProof").GetString()!);
+        DiagnosticContractTestSupport.VerifyTestReference(registry.GetProperty("packageProof").GetString()!);
         foreach (string key in new[] { "scope", "consistency", "resetPolicy", "historyOverflow", "availability", "unreviewedScope", "oracleScope" })
             Assert.False(string.IsNullOrWhiteSpace(registry.GetProperty(key).GetString()), key);
         JsonElement[] fields = registry.GetProperty("fields").EnumerateArray().ToArray();
@@ -124,17 +124,7 @@ public sealed class NativeTraceDiagnosticContractTests
             string[] parts = field.GetProperty("implementation").GetString()!.Split('#', 2);
             Assert.Equal(2, parts.Length);
             Assert.Contains(parts[1], File.ReadAllText(Path.Combine(root, "Supprocom.NativeAllocationManagement", parts[0])), StringComparison.Ordinal);
-            VerifyTestReference(field.GetProperty("proof").GetString()!);
+            DiagnosticContractTestSupport.VerifyTestReference(field.GetProperty("proof").GetString()!);
         }
-    }
-
-    private static void VerifyTestReference(string reference)
-    {
-        string[] parts = reference.Split('.', 2);
-        Assert.Equal(2, parts.Length);
-        Type type = typeof(NativeTraceDiagnosticContractTests).Assembly.GetType(typeof(NativeTraceDiagnosticContractTests).Namespace + "." + parts[0], throwOnError: true)!;
-        MethodInfo? method = type.GetMethod(parts[1], BindingFlags.Instance | BindingFlags.Public);
-        Assert.NotNull(method);
-        Assert.True(method.IsDefined(typeof(FactAttribute)) || method.IsDefined(typeof(TheoryAttribute)), reference);
     }
 }

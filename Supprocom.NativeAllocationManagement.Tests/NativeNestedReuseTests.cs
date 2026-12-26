@@ -7,7 +7,7 @@ public sealed class NativeNestedReuseTests
     [Fact]
     public void NestedRegionsBothReuseStorageOnTheNextPass()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             for (int pass = 0; pass < 3; pass++)
             {
@@ -26,7 +26,7 @@ public sealed class NativeNestedReuseTests
     [Fact]
     public void NestedArenasBothReuseStorageOnTheNextPass()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             for (int pass = 0; pass < 3; pass++)
             {
@@ -45,7 +45,7 @@ public sealed class NativeNestedReuseTests
     [Fact]
     public void NestedPoolsBothReuseStorageOnTheNextPass()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             for (int pass = 0; pass < 3; pass++)
             {
@@ -64,29 +64,5 @@ public sealed class NativeNestedReuseTests
                 outer.Dispose();
             }
         });
-    }
-
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The worker failure is rethrown on the test thread.")]
-    private static void RunOnFreshThread(Action action)
-    {
-        // A new thread starts with empty reuse slots.
-        Exception? failure = null;
-        Thread worker = new(() =>
-        {
-            try
-            {
-                action();
-            }
-            catch (Exception exception)
-            {
-                failure = exception;
-            }
-        });
-        worker.Start();
-        Assert.True(worker.Join(TestDeadline.Hang));
-        if (failure is not null)
-        {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-        }
     }
 }

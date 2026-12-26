@@ -295,7 +295,7 @@ public sealed class NativeRegionSimpleTests
     {
         string source = File.ReadAllText(
             Path.Combine(
-                FindRepositoryRoot(),
+                RepositoryTestPaths.Root,
                 "Supprocom.NativeAllocationManagement",
                 "NativeRegionKernel.cs"));
 
@@ -441,7 +441,7 @@ public sealed class NativeRegionSimpleTests
     [Fact]
     public void DisposedDefaultRegionKernelServesTheNextRegionWithoutReopeningOldHandles()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeRegion first = new(preAllocateBytes: 256);
             Local<int> stale = first.Lease<int>(2, FillIntegers);
@@ -473,7 +473,7 @@ public sealed class NativeRegionSimpleTests
     [Fact]
     public void NativeReturnAndBudgetedRegionsAreNotRetainedForReuse()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeRegion freed = new(256, NativeMemoryReturn.Free);
             freed.Dispose();
@@ -488,7 +488,7 @@ public sealed class NativeRegionSimpleTests
     [Fact]
     public void ALargeOrEmptyRegionIsRetainedWithoutStorage()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeRegion large = new(preAllocateBytes: 2 * 1024 * 1024);
             large.Dispose();
@@ -514,7 +514,7 @@ public sealed class NativeRegionSimpleTests
     [Fact]
     public void AGrownRegionKeepsItsLargestSegmentForTheNextRegion()
     {
-        RunOnFreshThread(static () =>
+        TestThread.RunOnFreshThread(static () =>
         {
             NativeRegion grown = new(preAllocateBytes: 64);
             _ = grown.Lease<long>(64, static writer => writer.Fill(1));
@@ -554,30 +554,6 @@ public sealed class NativeRegionSimpleTests
         });
     }
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The worker failure is rethrown on the test thread.")]
-    private static void RunOnFreshThread(Action action)
-    {
-        // A new thread starts with an empty region reuse slot.
-        Exception? failure = null;
-        Thread worker = new(() =>
-        {
-            try
-            {
-                action();
-            }
-            catch (Exception exception)
-            {
-                failure = exception;
-            }
-        });
-        worker.Start();
-        Assert.True(worker.Join(TestDeadline.Hang));
-        if (failure is not null)
-        {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-        }
-    }
-
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The test intentionally captures the stale region failure for assertions.")]
     private static Exception StatisticsAfterDispose(NativeRegion region)
     {
@@ -593,9 +569,6 @@ public sealed class NativeRegionSimpleTests
         throw new Xunit.Sdk.XunitException(
             "The disposed region remained observable.");
     }
-
-    private static string FindRepositoryRoot()
-        => RepositoryTestPaths.Root;
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct SampleCell(
