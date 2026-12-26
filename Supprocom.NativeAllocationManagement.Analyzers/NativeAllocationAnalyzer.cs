@@ -131,6 +131,16 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         internal INamedTypeSymbol? ConcurrentBag { get; }
 
+        internal bool HasTrackedParameters(ISymbol? symbol) =>
+            symbol is IMethodSymbol method
+            && method.Parameters.Any(parameter =>
+                Is(parameter.Type, Pool)
+                || Is(parameter.Type, Region)
+                || Is(parameter.Type, Arena)
+                || Is(parameter.Type, Transfer)
+                || Is(parameter.Type, Builder)
+                || Is(parameter.Type, Workspace));
+
         internal bool IsAvailable =>
             Pool is not null
             && Region is not null
