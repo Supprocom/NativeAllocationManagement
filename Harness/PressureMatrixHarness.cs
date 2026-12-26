@@ -124,7 +124,7 @@ internal static class PressureMatrixHarness
                 if (workerLifecycles.Any(
                         static lifecycle =>
                             !lifecycle.DisposalCompleted
-                            || !lifecycle.ContainerAbsentAfterDisposal))
+                            || lifecycle.ContainerAbsentAfterDisposal != true))
                 {
                     throw new InvalidOperationException(
                         "A prior sample container remains active.");
@@ -230,7 +230,7 @@ internal static class PressureMatrixHarness
         if (workerLifecycles.Any(
                 static lifecycle =>
                     !lifecycle.DisposalCompleted
-                    || !lifecycle.ContainerAbsentAfterDisposal))
+                    || lifecycle.ContainerAbsentAfterDisposal != true))
         {
             throw new InvalidOperationException(
                 "A measured profile container remains active.");
@@ -785,7 +785,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 && exactParityByOrdinal.All(
                     static value => value)
                 && lifecycle.DisposalCompleted
-                && lifecycle.ContainerAbsentAfterDisposal;
+                && lifecycle.ContainerAbsentAfterDisposal == true;
             traces.Add(new PressureSustainedDiagnosticTrace(
                 label,
                 implementation,
@@ -996,7 +996,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
         string? failure,
         DateTime startedUtc)
     {
-        int activeContainers =
+        int? activeContainers =
             await CountTaskContainersAsync().ConfigureAwait(false);
         PressureSustainedDiagnosticCleanup cleanup = new(
             traces.Count,
@@ -1006,7 +1006,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     lifecycle.DisposalCompleted),
             lifecycles.All(
                 static lifecycle =>
-                    lifecycle.ContainerAbsentAfterDisposal),
+                    lifecycle.ContainerAbsentAfterDisposal == true),
             activeContainers);
         PressureSustainedDiagnosticReport report = new(
             commit,
@@ -1032,7 +1032,11 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             }).ConfigureAwait(false);
     }
 
-    private static async Task<int> CountTaskContainersAsync()
+    private static Task<int?> CountTaskContainersAsync() =>
+        CountContainersAsync("nam-voxel-", TimeSpan.FromSeconds(10));
+
+    // Null means unknown: a failed listing says nothing about containers.
+    private static async Task<int?> CountContainersAsync(string nameFilter, TimeSpan timeout)
     {
         CommandResult result = await RunCommandAsync(
             "docker",
@@ -1040,15 +1044,17 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 "ps",
                 "-a",
                 "--filter",
-                "name=nam-voxel-",
+                $"name={nameFilter}",
                 "--format",
                 "{{.ID}}"
             ],
-            TimeSpan.FromSeconds(10),
+            timeout,
             requireSuccess: false).ConfigureAwait(false);
-        return result.StandardOutput.Split(
-            ['\r', '\n'],
-            StringSplitOptions.RemoveEmptyEntries).Length;
+        return result.ExitCode != 0
+            ? null
+            : result.StandardOutput.Split(
+                ['\r', '\n'],
+                StringSplitOptions.RemoveEmptyEntries).Length;
     }
 
     private static async Task<string>
@@ -1151,7 +1157,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
         int activeWorkerCount = workerLifecycles.Count(
             static lifecycle =>
                 !lifecycle.DisposalCompleted
-                || !lifecycle.ContainerAbsentAfterDisposal);
+                || lifecycle.ContainerAbsentAfterDisposal != true);
         PressureCurrentProfileCheckpoint preservedCurrentProfile = new(
             failedProfile.ProfilePercent,
             failedProfile.CgroupCapBytes,
@@ -1167,7 +1173,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 static lifecycle => lifecycle.DisposalCompleted),
             workerLifecycles.All(
                 static lifecycle =>
-                    lifecycle.ContainerAbsentAfterDisposal),
+                    lifecycle.ContainerAbsentAfterDisposal == true),
             activeWorkerCount);
         PressureMatrixGateFailureReport report = new(
             commit,
@@ -1550,7 +1556,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             .ToArray();
         return matches.Length == 1
             && matches[0].DisposalCompleted
-            && matches[0].ContainerAbsentAfterDisposal
+            && matches[0].ContainerAbsentAfterDisposal == true
             && matches[0].FirstRequestOrdinal == 1
             && matches[0].LastRequestOrdinal
                 == expectedRequestCount
@@ -1715,7 +1721,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             || lifecycles.Any(
                 static lifecycle =>
                     !lifecycle.DisposalCompleted
-                    || !lifecycle.ContainerAbsentAfterDisposal
+                    || lifecycle.ContainerAbsentAfterDisposal != true
                     || string.IsNullOrWhiteSpace(
                         lifecycle.ContainerId)
                     || lifecycle.ContainerProcessId <= 0
@@ -2311,7 +2317,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                         .Where(
                             static lifecycle =>
                                 lifecycle.DisposalCompleted
-                                && lifecycle.ContainerAbsentAfterDisposal)
+                                && lifecycle.ContainerAbsentAfterDisposal == true)
                         .ToArray();
                 }
 
@@ -3326,7 +3332,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             bool processStopped = _process.HasExited;
             _process?.Dispose();
             _process = null;
-            bool containerAbsent = await WaitForContainerAbsenceAsync(
+            bool? containerAbsent = await WaitForContainerAbsenceAsync(
                 stoppedContainerName).ConfigureAwait(false);
             PressureWorkerLifecycle lifecycle = new(
                 _implementation,
@@ -3352,17 +3358,16 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             }
         }
 
-        private static async Task<bool> WaitForContainerAbsenceAsync(
+        private static async Task<bool?> WaitForContainerAbsenceAsync(
             string containerName)
         {
+            int? listed = null;
             for (int attempt = 0; attempt < 20; attempt++)
             {
-                CommandResult inspect = await RunCommandAsync(
-                    "docker",
-                    ["inspect", containerName],
-                    TimeSpan.FromSeconds(3),
-                    requireSuccess: false).ConfigureAwait(false);
-                if (inspect.ExitCode != 0)
+                listed = await CountContainersAsync(
+                    $"^/{containerName}$",
+                    TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                if (listed == 0)
                 {
                     return true;
                 }
@@ -3370,7 +3375,7 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 await Task.Delay(TimeSpan.FromMilliseconds(100)).ConfigureAwait(false);
             }
 
-            return false;
+            return listed is null ? null : false;
         }
 
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "Optional telemetry shutdown continues after independent process, reader, and cancellation failures.")]

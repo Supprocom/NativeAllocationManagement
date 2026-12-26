@@ -265,7 +265,7 @@ public readonly record struct PressureSustainedDiagnosticCleanup(
     int RecordedLifecycleCount,
     bool EveryDisposalCompleted,
     bool EveryContainerAbsent,
-    int ActiveContainerCount);
+    int? ActiveContainerCount);
 
 public readonly record struct PressureSustainedDiagnosticHostGateFailure(
     string TraceLabel,
