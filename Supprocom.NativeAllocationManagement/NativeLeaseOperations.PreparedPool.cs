@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Supprocom.NativeAllocationManagement;
 
 public static partial class NativeLeaseOperations
@@ -190,12 +192,7 @@ public static partial class NativeLeaseOperations
         {
             NativeOwnerKernel firstKernel = first.KernelForComposite;
             NativeOwnerKernel secondKernel = second.KernelForComposite;
-            if (ReferenceEquals(firstKernel, secondKernel)
-                && first.GenerationForComposite
-                    == second.GenerationForComposite
-                && ReferenceEquals(
-                    first.GenerationStateForComposite,
-                    second.GenerationStateForComposite))
+            if (SameGeneration(firstKernel, secondKernel, in first, in second))
             {
                 NativeCompositeAllocationBuffer allocations = default;
                 allocations[0] = first.AllocationStateForComposite;
@@ -280,21 +277,10 @@ public static partial class NativeLeaseOperations
         NativeOwnerKernel secondKernel = second.KernelForComposite;
         NativeOwnerKernel thirdKernel = third.KernelForComposite;
         NativeOwnerKernel fourthKernel = fourth.KernelForComposite;
-        bool compositeArenaEntry = ReferenceEquals(firstKernel, secondKernel)
-            && ReferenceEquals(firstKernel, thirdKernel)
-            && ReferenceEquals(firstKernel, fourthKernel)
-            && first.GenerationForComposite == second.GenerationForComposite
-            && first.GenerationForComposite == third.GenerationForComposite
-            && first.GenerationForComposite == fourth.GenerationForComposite
-            && ReferenceEquals(
-                first.GenerationStateForComposite,
-                second.GenerationStateForComposite)
-            && ReferenceEquals(
-                first.GenerationStateForComposite,
-                third.GenerationStateForComposite)
-            && ReferenceEquals(
-                first.GenerationStateForComposite,
-                fourth.GenerationStateForComposite);
+        bool compositeArenaEntry =
+            SameGeneration(firstKernel, secondKernel, in first, in second)
+            && SameGeneration(firstKernel, thirdKernel, in first, in third)
+            && SameGeneration(firstKernel, fourthKernel, in first, in fourth);
         PreparedPooledBorrow<TPooled> pooledToken =
             pooled.EnterBorrow(nameof(Access));
         try
@@ -463,11 +449,8 @@ public static partial class NativeLeaseOperations
         ArgumentNullException.ThrowIfNull(action);
         NativeOwnerKernel fourthKernel = fourth.KernelForComposite;
         NativeOwnerKernel fifthKernel = fifth.KernelForComposite;
-        bool compositeArenaEntry = ReferenceEquals(fourthKernel, fifthKernel)
-            && fourth.GenerationForComposite == fifth.GenerationForComposite
-            && ReferenceEquals(
-                fourth.GenerationStateForComposite,
-                fifth.GenerationStateForComposite);
+        bool compositeArenaEntry =
+            SameGeneration(fourthKernel, fifthKernel, in fourth, in fifth);
         PreparedPooledBorrow<TFirst> firstToken =
             first.EnterBorrow(nameof(Access));
         try
@@ -553,4 +536,16 @@ public static partial class NativeLeaseOperations
             firstToken.Dispose();
         }
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool SameGeneration<TFirst, TSecond>(
+        NativeOwnerKernel firstKernel,
+        NativeOwnerKernel secondKernel,
+        scoped in ConcurrentArenaLease<TFirst> first,
+        scoped in ConcurrentArenaLease<TSecond> second) =>
+        ReferenceEquals(firstKernel, secondKernel)
+        && first.GenerationForComposite == second.GenerationForComposite
+        && ReferenceEquals(
+            first.GenerationStateForComposite,
+            second.GenerationStateForComposite);
 }
