@@ -6,8 +6,6 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 // --shared-pool-rent [iterations]: NativePool<int>.Shared.Rent and Dispose in a loop, ns per pair.
 internal static class SharedPoolRentProbe
 {
-    // UGG override: UGG7001
-    // Why: A fixed element count for this probe workload; changing it would make results incomparable with earlier runs.
     private const int Length = 16;
 
     // UGG override: UGG7001
@@ -18,12 +16,12 @@ internal static class SharedPoolRentProbe
     // Why: One tenth of the measured iterations warms up the loop before timing starts.
     private const int WarmupDivisor = 10;
 
-    // UGG override: UGG7001
-    // Why: Unit conversion from milliseconds to nanoseconds.
     private const double NanosecondsPerMillisecond = 1_000_000d;
 
     internal static int RunCommand(string[] args)
     {
+        // UGG override: UGG7001
+        // Why: Argument 0 is the command name; an optional second argument overrides DefaultIterations.
         int iterations = args.Length > 1 ? int.Parse(args[1], CultureInfo.InvariantCulture) : DefaultIterations;
         _ = Run(iterations / WarmupDivisor);
         double nanoseconds = Run(iterations);
