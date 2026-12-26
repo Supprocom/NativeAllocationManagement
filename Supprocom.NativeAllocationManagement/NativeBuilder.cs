@@ -12,7 +12,6 @@ public sealed class NativeBuilder<T> : IDisposable
     private const int Completed = 2;
     private const int Disposing = 3;
     private const int Disposed = 4;
-    private const int Finalized = 5;
 
     private int _state;
     private int _writerGate;
@@ -649,7 +648,7 @@ public sealed class NativeBuilder<T> : IDisposable
     public void Dispose()
     {
         int state = Volatile.Read(ref _state);
-        if (state is Completed or Disposed or Finalized)
+        if (state is Completed or Disposed)
         {
             return;
         }
@@ -910,7 +909,7 @@ public sealed class NativeBuilder<T> : IDisposable
         string operation,
         int state)
     {
-        if (state is Disposed or Finalized)
+        if (state == Disposed)
         {
             throw new ObjectDisposedException(
                 $"NativeBuilder<{typeof(T).Name}>",
