@@ -108,10 +108,9 @@ public ref struct NativeBuilderBorrow<T>
         NativeBuilderWriteAction<T> action)
     {
         ArgumentNullException.ThrowIfNull(action);
-        WriteCore<IgnoreCancellation>(
+        Write<NativeBuilderWriteAction<T>, DelegateWriteAction>(
             maximumAdditionalCount,
-            action,
-            default);
+            in action);
     }
 
     /// <summary>Writes one cancelable bounded range through the borrow.</summary>
@@ -122,39 +121,9 @@ public ref struct NativeBuilderBorrow<T>
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(action);
-        WriteCore<ObserveCancellation>(
+        Write<NativeBuilderWriteAction<T>, DelegateWriteAction>(
             maximumAdditionalCount,
-            action,
-            cancellationToken);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private void WriteCore<TCancellation>(
-        int maximumAdditionalCount,
-        NativeBuilderWriteAction<T> action,
-        CancellationToken cancellationToken)
-        where TCancellation : struct, ICancellationPolicy
-    {
-        int start = BeginOperation();
-        ArgumentOutOfRangeException.ThrowIfNegative(
-            maximumAdditionalCount);
-        TCancellation.Check(cancellationToken);
-
-        Span<T> values = _builder.PrepareBorrowedRange(
-            start,
-            maximumAdditionalCount,
-            ref _address,
-            ref _capacity);
-        TCancellation.Check(cancellationToken);
-
-        int committedCount = -1;
-        action(new NativeBuilderWriter<T>(
-            values,
-            ref committedCount));
-        CompleteWrite(
-            start,
-            committedCount,
-            default(TCancellation),
+            in action,
             cancellationToken);
     }
 
@@ -276,6 +245,19 @@ public ref struct NativeBuilderBorrow<T>
             committedCount,
             default(TCancellation),
             cancellationToken);
+    }
+
+    // Invokes a plain delegate passed as the state of the compile-time overloads.
+    internal readonly struct DelegateWriteAction
+        : INativeBuilderWriteAction<T, NativeBuilderWriteAction<T>>
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void Invoke(
+            scoped NativeBuilderWriter<T> writer,
+            scoped in NativeBuilderWriteAction<T> state)
+        {
+            state(writer);
+        }
     }
 
     private interface IStateWriter<TState>
