@@ -43,6 +43,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     // thread creates, with its one segment if it had one: an arena made for
     // one scope then allocates no native memory and no kernel, only the small
     // public object. A larger segment goes to NativeLargeBlocks instead.
+
     // UGG override: UGG7001
     // Why: A disposed arena that waits for reuse keeps at most one segment, the largest whose capacity is within this limit.
     private const long ReuseLimitBytes = 1024 * 1024;
@@ -159,6 +160,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     }
 
     // A nested scope: the slot is in use, so a kernel behind it serves.
+
     // UGG override: UGG4003
     // Why: The only caller checks that this thread's stack of kept arenas exists before calling this method.
     [MethodImpl(MethodImplOptions.NoInlining)]

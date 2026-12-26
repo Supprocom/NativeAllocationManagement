@@ -60,6 +60,7 @@ internal sealed class NativeThreadState
     internal NativeFinalizationGuard? SpareFinalizationGuard;
 
     // Per element type state, such as parked transfer controls, by slot index.
+
     // UGG override: UGG7001
     // Why: A starting size; the array grows to the highest slot used.
     private object?[] _typed = new object?[8];

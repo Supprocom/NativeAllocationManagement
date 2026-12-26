@@ -850,6 +850,8 @@ internal sealed class NativeRegionManagedAllocationAnalysis
         };
         if (executable is not null)
         {
+            // UGG override: UGG3106
+            // Why: Data flow analysis rejects some regions; the syntax checks below then decide whether the mutation always happens.
             try
             {
                 DataFlowAnalysis analysis = model.AnalyzeDataFlow(executable);
@@ -862,8 +864,6 @@ internal sealed class NativeRegionManagedAllocationAnalysis
                     return true;
                 }
             }
-            // UGG override: UGG3106
-            // Why: Data flow analysis rejects some regions; the syntax checks below then decide whether the mutation always happens.
             catch (ArgumentException)
             {
             }

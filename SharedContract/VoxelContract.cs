@@ -525,26 +525,16 @@ public static class VoxelMath
             throw new InvalidOperationException("A chunk pattern produces an unregistered block id or an out-of-range density.");
         }
 
+        // UGG override: UGG7001
+        // Why: The chunk index modulo eight picks the pattern as BlockIdForCell does; 1 is the sparse pattern. The chunk index modulo eight picks the pattern as BlockIdForCell does; 2 is the uniform pattern. The chunk index modulo eight picks the pattern as BlockIdForCell does; 3 is the packed pattern. The chunk index modulo eight picks the pattern as BlockIdForCell does; 4 is the expanded pattern. The chunk index modulo eight picks the pattern as BlockIdForCell does; 5 is the multi-packed pattern. The chunk index modulo eight picks the pattern as BlockIdForCell does; 6 is the transparent pattern.
         switch (chunkIndex & 7)
         {
             case 0: FillPressurePlanes<CompleteSectionMixPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
-            // UGG override: UGG7001
-            // Why: The chunk index modulo eight picks the pattern as BlockIdForCell does; 1 is the sparse pattern.
             case 1: FillPressurePlanes<SparsePattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
-            // UGG override: UGG7001
-            // Why: The chunk index modulo eight picks the pattern as BlockIdForCell does; 2 is the uniform pattern.
             case 2: FillPressurePlanes<UniformPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
-            // UGG override: UGG7001
-            // Why: The chunk index modulo eight picks the pattern as BlockIdForCell does; 3 is the packed pattern.
             case 3: FillPressurePlanes<PackedPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
-            // UGG override: UGG7001
-            // Why: The chunk index modulo eight picks the pattern as BlockIdForCell does; 4 is the expanded pattern.
             case 4: FillPressurePlanes<ExpandedPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
-            // UGG override: UGG7001
-            // Why: The chunk index modulo eight picks the pattern as BlockIdForCell does; 5 is the multi-packed pattern.
             case 5: FillPressurePlanes<MultiPackedPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
-            // UGG override: UGG7001
-            // Why: The chunk index modulo eight picks the pattern as BlockIdForCell does; 6 is the transparent pattern.
             case 6: FillPressurePlanes<TransparentPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
             default: FillPressurePlanes<TerrainPattern, TSink>(seed, chunkIndex, firstZ, endZ, ref sink); break;
         }
@@ -810,6 +800,7 @@ public static class VoxelMath
 
     // Every registered bias keeps -120..120 plus the bias within a short, as
     // PatternDensity assumes.
+
     // UGG override: UGG7001
     // Why: Pattern densities go down to -120 before the bias is added, and that low end must still fit in a short. Pattern densities go up to 120 before the bias is added, and that high end must still fit in a short.
     private static readonly bool DensityBiasesFitShort = Array.TrueForAll(
@@ -1402,23 +1393,15 @@ public static class VoxelMath
         int nx = x;
         int ny = y;
         int nz = z;
+        // UGG override: UGG7001
+        // Why: Face 1 is the +X side, so its neighbor is one cell further along X. Face 2 is the -Y side, so its neighbor is one cell back along Y. Face 3 is the +Y side, so its neighbor is one cell further along Y. Face 4 is the -Z side, so its neighbor is one cell back along Z. Face 5 is the +Z side, so its neighbor is one cell further along Z.
         switch (face)
         {
             case 0: nx--; break;
-            // UGG override: UGG7001
-            // Why: Face 1 is the +X side, so its neighbor is one cell further along X.
             case 1: nx++; break;
-            // UGG override: UGG7001
-            // Why: Face 2 is the -Y side, so its neighbor is one cell back along Y.
             case 2: ny--; break;
-            // UGG override: UGG7001
-            // Why: Face 3 is the +Y side, so its neighbor is one cell further along Y.
             case 3: ny++; break;
-            // UGG override: UGG7001
-            // Why: Face 4 is the -Z side, so its neighbor is one cell back along Z.
             case 4: nz--; break;
-            // UGG override: UGG7001
-            // Why: Face 5 is the +Z side, so its neighbor is one cell further along Z.
             case 5: nz++; break;
             default: throw new ArgumentOutOfRangeException(nameof(face));
         }

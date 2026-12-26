@@ -48,6 +48,7 @@ internal static class NativeCompilerCostWorker
         // MSBuild exports one argument per line. Passing those exact arguments
         // at top level preserves /noconfig instead of having Csc ignore it with
         // CS2023 merely because the observation stream was written as a file.
+
         // UGG override: UGG4001
         // Why: The SDK compiler is loaded from a path given at run time and this host references no Roslyn, so reflection invokes its entry point.
         object? result = entry.Invoke(null, [File.ReadAllLines(response)]);

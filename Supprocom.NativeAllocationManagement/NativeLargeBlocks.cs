@@ -31,6 +31,7 @@ internal static unsafe class NativeLargeBlocks
     internal const nuint LimitBytes = 64 * 1024 * 1024;
     // Room for a block between one owner's return and its next use on many
     // threads at once; the bytes bound is what limits what is kept.
+
     // UGG override: UGG7001
     // Why: The most blocks this cache keeps at once; when it is full, the oldest is freed to make room.
     private const int Capacity = 32;

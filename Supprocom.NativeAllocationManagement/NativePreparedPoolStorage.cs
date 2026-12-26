@@ -7,6 +7,7 @@ namespace Supprocom.NativeAllocationManagement;
 internal static unsafe class NativePreparedPoolStorage
 {
     // Free links are -1 or nonnegative. These markers need no extra state field.
+
     // UGG override: UGG7001
     // Why: A slot state kept in the free-link field; it is below -1, so it cannot be mistaken for a free link.
     internal const int Initializing = -2;

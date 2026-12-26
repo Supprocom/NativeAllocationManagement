@@ -164,6 +164,7 @@ public sealed unsafe class NativePreparedPool<T> : NativePreparedPoolBase, IDisp
         // T is unmanaged and this bounded fill cannot invoke user code. Leave
         // the slot free until every value is written: no callback writer,
         // initializing frame or incomplete-prefix rollback is needed.
+
         // UGG override: UGG4002
         // Why: The slot is untyped native memory, so its address is viewed as the element type to fill it before the lease is returned.
         new Span<T>((void*)slot.Pointer, length).Fill(value);

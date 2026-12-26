@@ -25,6 +25,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     // Every constructor path assigns the slab table, the adopting ones
     // included: an empty-array initializer would only add a write barrier
     // to each pool made per scope.
+
     // UGG override: UGG4003
     // Why: Every constructor path assigns the slab table, so the field needs no initial array.
     private Slab[] _slabs = null!;
@@ -62,6 +63,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
     // a pool made for one scope then allocates no native memory, and the
     // disposed one needs no finalization. Stale leases of the disposed pool
     // still name it and fail its validation.
+
     // UGG override: UGG7001
     // Why: A disposed owner keeps memory up to this size for the next one on its thread; larger memory is not kept there.
     private const long ReuseLimitBytes = 1024 * 1024;
@@ -174,6 +176,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         }
 
         // The guard's finalizer sees a slab table, as an adopting pool's does.
+
         // UGG override: UGG7001
         // Why: A starting size; the array grows as it fills.
         _slabs = new Slab[4];
@@ -270,6 +273,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         // Admission proves the whole range fits. This unmanaged fill cannot
         // invoke user code, so no callback writer or initializing frame is
         // needed. Publish authority only after every element has been written.
+
         // UGG override: UGG4002
         // Why: The slab is untyped native memory, so its address is viewed as the element type to fill it before the lease is returned.
         new Span<T>((void*)slab.Pointer, length).Fill(value);
@@ -974,6 +978,7 @@ public sealed unsafe partial class NativePool<T> : INativeFinalizationTarget, IN
         _leaseTokenCounter = donor._leaseTokenCounter;
         // Null, not an empty table: storing null needs no write barrier. The
         // donor is disposed, and with no slabs counted nothing indexes it.
+
         // UGG override: UGG4003
         // Why: The donor is disposed and counts no slabs, so its table is not indexed again; null drops the reference.
         donor._slabs = null!;

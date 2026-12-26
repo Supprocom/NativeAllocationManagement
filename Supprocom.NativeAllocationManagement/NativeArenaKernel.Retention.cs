@@ -150,6 +150,7 @@ internal sealed unsafe partial class NativeArenaKernel
             bool oversized = segment->Capacity > _retentionPolicy.OrdinarySegmentCeilingBytes;
             long bytes = checked((long)segment->AllocationBytes);
             // Preserve the fitting ordinary prefix, sharing the allowance across both lanes.
+
             // UGG override: UGG7001
             // Why: Zero marks a segment that the arena allocated itself.
             bool release = segment->External == 0 && (oversizedOnly ? oversized : bytes > availableRetention);

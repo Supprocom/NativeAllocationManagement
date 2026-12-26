@@ -107,9 +107,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
     {
         foreach (IMethodSymbol localFunction in graph.LocalFunctions)
         {
+            // UGG override: UGG7001
+            // Why: A local function in this graph is located only when it has exactly one declaring syntax reference.
             SyntaxNode? declaration = localFunction.DeclaringSyntaxReferences.Length == 1
                 ? localFunction.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken)
                 : null;
+            // UGG override: UGG1003
+            // Why: Reading the span requires a declaration, and the null check keeps local functions without a single syntax reference from failing.
             if (declaration is not null && declaration.Span.Contains(function.Span))
             {
                 ControlFlowGraph inner = graph.GetLocalFunctionControlFlowGraph(localFunction, cancellationToken);
@@ -613,6 +617,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private void RegisterWorkspaceOwnerFields(
             IMethodSymbol? method)
         {
+            // UGG override: UGG3105
+            // Why: Static methods and blocks without a method symbol have no instance workspace owner fields to register.
             if (method is null || method.IsStatic)
             {
                 return;
@@ -986,6 +992,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             Dictionary<BasicBlock, List<FlowSnapshot>> throwingStates,
             Queue<BasicBlock> work)
         {
+            // UGG override: UGG3105
+            // Why: A block with no operation starts recorded has no throwing state to add.
             if (operationStarts.Count == 0)
             {
                 return;
@@ -998,6 +1006,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             bool added = false;
+#pragma warning disable HLQ012 // CollectionsMarshal is unavailable on the analyzer's netstandard2.0 target.
             foreach (FlowSnapshot snapshot in operationStarts)
             {
                 if (!recorded.Any(existing => SnapshotEquivalent(existing, snapshot)))
@@ -1006,6 +1015,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     added = true;
                 }
             }
+#pragma warning restore HLQ012
 
             if (!added)
             {
@@ -1037,6 +1047,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                                 && ContainsBlock(nested, pair.Key.Ordinal)))
                         .OrderBy(static region => region.LastBlockOrdinal - region.FirstBlockOrdinal)
                         .ToArray();
+#pragma warning disable HLQ012 // CollectionsMarshal is unavailable on the analyzer's netstandard2.0 target.
                     foreach (FlowSnapshot snapshot in pair.Value)
                     {
                         FlowSnapshot state = CloneSnapshot(snapshot);
@@ -1053,6 +1064,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                             emitDiagnostics: false,
                             enteringFinally: false);
                     }
+#pragma warning restore HLQ012
                 }
             }
         }
@@ -3136,6 +3148,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 foreach (ISymbol name in visible.Where(name => !SymbolEqualityComparer.Default.Equals(name, holder)))
                 {
+                    // UGG override: UGG4003
+                    // Why: The flag is set only after assigning a non-null holder symbol.
                     _patternAliases[name] = holder!;
                 }
             }
@@ -4176,6 +4190,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && lambdas.Any(lambda => IsDeclaredIn(local, lambda));
         }
 
+        // UGG override: UGG7001
+        // Why: A local is matched to a function span only when it has exactly one declaring syntax reference.
         private bool IsDeclaredIn(ILocalSymbol local, SyntaxNode function) =>
             local.DeclaringSyntaxReferences.Length == 1
             && function.Span.Contains(local.DeclaringSyntaxReferences[0].GetSyntax(_context.CancellationToken).SpanStart);

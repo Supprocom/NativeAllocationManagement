@@ -152,6 +152,7 @@ internal static class LeaseViewFlow
         // A capture that is also read as a value is a copy (`t with { F = v }` assigns into one): it stands for itself.
         // A capture of an assignment target or `out` argument (capturing is no use), or of a `ref` argument or mutable
         // ref struct receiver (capturing is a use), stands for the variable it captured.
+
         // UGG override: UGG7001
         // Why: A capture is replaced only when exactly one value was captured; with more there is no single variable to stand for it.
         internal IOperation? Substitute(CaptureId id) =>
@@ -882,6 +883,7 @@ internal static class LeaseViewFlow
         }
 
         // What a store into this variable of a traced body hands to the caller.
+
         // UGG override: UGG4002
         // Why: A variable is a symbol, a capture id or a marker object, which share no type but object; this test tells them apart.
         private static int? OutputOf(object variable, IMethodSymbol traced) =>
@@ -1132,6 +1134,8 @@ internal static class LeaseViewFlow
         {
             IOperation target = _flow.Resolved(assignment.Target);
             Visit(assignment.Value);
+            // UGG override: UGG4002
+            // Why: The pattern only skips a null, which means this instance is not tracked as a variable.
             switch (target)
             {
                 case ILocalReferenceOperation { Local: var local } when !Symbols.IsLease(local.Type):
@@ -1166,8 +1170,6 @@ internal static class LeaseViewFlow
                     }
 
                     break;
-                // UGG override: UGG4002
-                // Why: The pattern only skips a null, which means this instance is not tracked as a variable.
                 case IInstanceReferenceOperation when VariableOf(target) is { } self:
                     Assign(self, Carry(assignment.Value, false));
                     break;
@@ -1179,6 +1181,7 @@ internal static class LeaseViewFlow
                     }
 
                     // A setter on a mutable ref struct may store the value.
+
                     // UGG override: UGG4002, UGG4003
                     // Why: The pattern only checks that the receiver is a tracked variable; any other receiver yields null. A variable was just found for the property's instance, and a missing instance gives no variable.
                     if (VariableOf(property.Instance) is { } receiver

@@ -44,12 +44,14 @@ public static class ExternalObservation
             string[] halves = line.Split(" - ", 2, StringSplitOptions.None);
             // Without its separator a line cannot say which mount it describes. It may be the
             // most specific one, so choosing among the others could observe the wrong cgroup.
+
             // UGG override: UGG7001
             // Why: A mountinfo line has two parts around one separator: the mount fields and the filesystem fields.
             if (halves.Length != 2) return null;
             string[] fields = halves[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
             string[] filesystem = halves[1].Split(' ');
             // A line that is cut short is as unreadable as one without its separator.
+
             // UGG override: UGG7001
             // Why: A mountinfo line has at least six fields before the separator, among them the mount root and the mount point. After the separator a mountinfo line has three fields: the filesystem type, the mount source and the super options.
             if (fields.Length < 6 || filesystem.Length < 3) return null;

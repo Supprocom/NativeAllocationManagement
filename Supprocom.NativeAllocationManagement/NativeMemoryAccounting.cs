@@ -130,6 +130,7 @@ internal static class NativeMemoryAccounting
     // publishes its high-water mark when its change falls back to zero, which keeps
     // single-threaded peaks exact. Concurrent peaks can miss up to FlushBytes of
     // another thread's unflushed allocations.
+
     // UGG override: UGG7001
     // Why: A larger value leaves the shared total and peak further behind; a smaller one means more atomic writes to shared counters.
     private const long FlushBytes = 256 * 1024;

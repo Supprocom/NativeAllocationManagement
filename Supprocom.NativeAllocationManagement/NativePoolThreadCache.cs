@@ -26,6 +26,7 @@ internal sealed class NativePoolThreadCache
     // full free list or a rent from an empty one takes the owner lock. Idle
     // records belong to the pool either way, and a pool takes other threads'
     // idle records back before it grows.
+
     // UGG override: UGG7001
     // Why: Deep enough for a thread that holds several leases at once; beyond it a return takes the lock.
     internal const int FreeCapacity = 16;
@@ -57,6 +58,7 @@ internal sealed class NativePoolThreadCache
 
     // Every record this cache holds, returned or leased; a record's CacheSlot
     // is its index here. Rents and returns move only slot numbers.
+
     // UGG override: UGG7001
     // Why: A starting size; the array grows as it fills.
     internal NativeAllocation?[] Records = new NativeAllocation?[8];
@@ -92,6 +94,7 @@ internal sealed class NativePoolThreadCache
     // waiting in the stash or the remote returns, still in place here. Only
     // the owner adds or removes entries, in its busy window; a fold reads the
     // list while the owner is idle, under the remote returns' gate.
+
     // UGG override: UGG7001
     // Why: A starting size; the array grows as it fills.
     internal NativeAllocation?[] Transfers = new NativeAllocation?[4];
@@ -100,6 +103,7 @@ internal sealed class NativePoolThreadCache
     // Returned transferable records this thread holds for its next rents, its
     // own returns and those it took from Remote. Their payload has left
     // PayloadDelta. Owner only.
+
     // UGG override: UGG7001
     // Why: A starting size; the array grows as it fills.
     internal NativeAllocation?[] Stash = new NativeAllocation?[4];

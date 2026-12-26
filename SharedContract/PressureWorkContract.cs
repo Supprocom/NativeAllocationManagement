@@ -610,6 +610,7 @@ public static class PressureWorkContract
                 // vector: a transparent block shows a face toward any other ID,
                 // air included; an opaque block toward air or transparent blocks;
                 // air shows none.
+
                 // UGG override: UGG7001
                 // Why: The vector compares take eight cells at a time.
                 const int Lanes = 8;
@@ -689,6 +690,7 @@ public static class PressureWorkContract
 
                     // Unregistered IDs count as type 0, as TypeIndexById maps
                     // them; a visible one fails as the registry lookup does.
+
                     // UGG override: UGG7001
                     // Why: The vectors cover sixteen cells, so after the complement only the low sixteen bits are kept, one for each cell.
                     uint unregisteredBits = ~matchedBits & 0xFFFF;
@@ -937,6 +939,7 @@ public static class PressureWorkContract
         internal readonly ushort[] SectionRows = new ushort[VoxelMath.CellsPerSection];
 
         // Densities of two planes for GeneratedFacePlanes: z and z + 1.
+
         // UGG override: UGG7001
         // Why: Densities are held for two planes of the chunk at a time, z and z plus one.
         internal readonly short[] Densities =
@@ -1219,9 +1222,9 @@ public static class PressureWorkContract
         }
 
         states.Clear();
+        // UGG override: UGG7001
+        // Why: Every section of the chunk is built, in index order, because each one's ranges start where the previous ones end.
         for (int sectionIndex = 0;
-            // UGG override: UGG7001
-            // Why: Every section of the chunk is built, in index order, because each one's ranges start where the previous ones end.
             sectionIndex < VoxelMath.SectionsPerChunk;
             sectionIndex++)
         {
@@ -1454,9 +1457,9 @@ public static class PressureWorkContract
         int valueCursor = 0;
         int wordCursor = 0;
         int stateCursor = 0;
+        // UGG override: UGG7001
+        // Why: Every section of the chunk is verified, in index order, because each one's ranges start where the previous ones end.
         for (int sectionIndex = 0;
-            // UGG override: UGG7001
-            // Why: Every section of the chunk is verified, in index order, because each one's ranges start where the previous ones end.
             sectionIndex < VoxelMath.SectionsPerChunk;
             sectionIndex++)
         {
@@ -1670,6 +1673,7 @@ public static class PressureWorkContract
         ReadOnlySpan<bool> transparentById = VoxelMath.TransparentById;
 
         // Each section's bits of the record stage mask, read once.
+
         // UGG override: UGG7001
         // Why: One entry of record stage-mask bits for each section of the chunk, few enough to keep on the stack.
         Span<int> sectionStageBits = stackalloc int[VoxelMath.SectionsPerChunk];
@@ -1689,6 +1693,7 @@ public static class PressureWorkContract
 
         // Visibility of eight cells at a time goes into a bit set without
         // branching; only the visible cells are then visited.
+
         // UGG override: UGG7001
         // Why: Faces are scanned eight cells to a bit group, a choice of this loop alone.
         const int GroupCells = 8;
@@ -4495,6 +4500,8 @@ public static class PressureWorkContract
         int face,
         Span<Vertex> destination)
     {
+        // UGG override: UGG7001
+        // Why: Face 1 is the +X side of the cell, so its four vertices use x plus one. Face 2 is the -Y side of the cell, so its four vertices keep y. Face 3 is the +Y side of the cell, so its four vertices use y plus one. Face 4 is the -Z side of the cell, so its four vertices keep z. Face 5 is the +Z side of the cell, so its four vertices use z plus one.
         switch (face)
         {
             case 0:
@@ -4503,40 +4510,30 @@ public static class PressureWorkContract
                 destination[2] = new(x, y + 1, z + 1, face, 2, blockId);
                 destination[3] = new(x, y + 1, z, face, 3, blockId);
                 return;
-            // UGG override: UGG7001
-            // Why: Face 1 is the +X side of the cell, so its four vertices use x plus one.
             case 1:
                 destination[0] = new(x + 1, y, z, face, 0, blockId);
                 destination[1] = new(x + 1, y, z + 1, face, 1, blockId);
                 destination[2] = new(x + 1, y + 1, z + 1, face, 2, blockId);
                 destination[3] = new(x + 1, y + 1, z, face, 3, blockId);
                 return;
-            // UGG override: UGG7001
-            // Why: Face 2 is the -Y side of the cell, so its four vertices keep y.
             case 2:
                 destination[0] = new(x, y, z, face, 0, blockId);
                 destination[1] = new(x + 1, y, z + 1, face, 1, blockId);
                 destination[2] = new(x, y, z + 1, face, 2, blockId);
                 destination[3] = new(x + 1, y, z, face, 3, blockId);
                 return;
-            // UGG override: UGG7001
-            // Why: Face 3 is the +Y side of the cell, so its four vertices use y plus one.
             case 3:
                 destination[0] = new(x, y + 1, z, face, 0, blockId);
                 destination[1] = new(x + 1, y + 1, z + 1, face, 1, blockId);
                 destination[2] = new(x, y + 1, z + 1, face, 2, blockId);
                 destination[3] = new(x + 1, y + 1, z, face, 3, blockId);
                 return;
-            // UGG override: UGG7001
-            // Why: Face 4 is the -Z side of the cell, so its four vertices keep z.
             case 4:
                 destination[0] = new(x, y, z, face, 0, blockId);
                 destination[1] = new(x + 1, y, z, face, 1, blockId);
                 destination[2] = new(x, y + 1, z, face, 2, blockId);
                 destination[3] = new(x + 1, y + 1, z, face, 3, blockId);
                 return;
-            // UGG override: UGG7001
-            // Why: Face 5 is the +Z side of the cell, so its four vertices use z plus one.
             case 5:
                 destination[0] = new(x, y, z + 1, face, 0, blockId);
                 destination[1] = new(x + 1, y, z + 1, face, 1, blockId);
@@ -4704,9 +4701,9 @@ public static class PressureWorkContract
     {
         byte[] patterns = GC.AllocateUninitializedArray<byte>(
             checked(16 * 256 * MaximumPayloadBytes));
+        // UGG override: UGG7001
+        // Why: Four stage mask bits give sixteen combinations, and payload patterns are built for each of them.
         for (int enabledBits = 0;
-            // UGG override: UGG7001
-            // Why: Four stage mask bits give sixteen combinations, and payload patterns are built for each of them.
             enabledBits < 16;
             enabledBits++)
         {

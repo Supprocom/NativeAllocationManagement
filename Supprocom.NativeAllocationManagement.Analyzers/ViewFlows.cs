@@ -14,8 +14,6 @@ namespace Supprocom.NativeAllocationManagement.Analyzers;
 internal sealed class ParameterFlows
 {
     internal const int This = -1;
-    // UGG override: UGG7001
-    // Why: The result is marked -2 because parameters are numbered from zero and -1 stands for this.
     internal const int Result = -2;
 
     private readonly LeaseViewFlow.Symbols _symbols;
@@ -40,6 +38,7 @@ internal sealed class ParameterFlows
         foreach (IMethodSymbol target in targets)
         {
             // A declaration without a body is covered by its implementations.
+
             // UGG override: UGG7001
             // Why: An abstract declaration is skipped when there are other targets, because the implementations hold the bodies.
             if (target.IsAbstract && targets.Length > 1)

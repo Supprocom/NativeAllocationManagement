@@ -315,6 +315,8 @@ public readonly record struct PressureMeasurementPreparation(
     bool SafeTimedRequestStarted = true,
     bool NamTimedRequestStarted = true);
 
+// UGG override: UGG7002
+// Why: Existing callers omit the unreadable-line count when no stats stream was sampled, so zero records none.
 public readonly record struct PressureWorkerLifecycle(
     string Implementation,
     string ContainerName,

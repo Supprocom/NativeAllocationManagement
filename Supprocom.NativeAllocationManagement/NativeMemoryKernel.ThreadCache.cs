@@ -42,6 +42,7 @@ internal sealed partial class NativeOwnerKernel
     // revocation compares the revoker with each cache's owner by thread serial
     // (OwnerThreadSerial), so it never skips the barrier for a cache that
     // another thread may be using.
+
     // UGG override: UGG7001
     // Why: A thread whose entry was taken by another one finds its cache on the slower path, so the size never limits threads.
     private const int CacheBlockTableSize = 64;
@@ -652,6 +653,7 @@ internal sealed partial class NativeOwnerKernel
 
     // A fill this small finishes inside the rent's busy window, so a revoking
     // thread waits at most that long.
+
     // UGG override: UGG7001
     // Why: A fill this small ends quickly enough for another thread to wait for it.
     private const nuint InWindowFillBytes = 16 * 1024;
@@ -2086,6 +2088,7 @@ internal sealed partial class NativeOwnerKernel
     }
 
     // Arena lane chunks double per claim up to this size.
+
     // UGG override: UGG7001
     // Why: Chunks double up to this size; a larger one would leave more unused memory with each thread.
     private const nuint ArenaLaneChunkLimit = 64 * 1024;

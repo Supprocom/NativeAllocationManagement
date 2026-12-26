@@ -446,6 +446,8 @@ internal sealed class PlaceResolver
                     {
                         foreach ((Place place, bool scopedOnly) in _summary(method).Ends)
                         {
+                            // UGG override: UGG4002
+                            // Why: A place root is a symbol or a marker object, which share no type but object; this test skips locals and parameters of the callee.
                             ImmutableArray<Place> relative = ReferenceEquals(place.Root, Place.This)
                                 ? target.Receiver.IsEmpty
                                     ? [place]
@@ -660,6 +662,8 @@ internal sealed class OwnerSummaries
             SemanticModel model = _compilation.GetSemanticModel(deconstruction.Syntax.SyntaxTree);
             foreach (ISymbol symbol in model.LookupSymbols(deconstruction.Syntax.SpanStart, container: null, name: "Deconstruct", includeReducedExtensionMethods: false))
             {
+                // UGG override: UGG7001
+                // Why: The first parameter of an extension method is the receiver; the remaining parameters are the deconstructed outputs.
                 if (symbol is IMethodSymbol { IsExtensionMethod: true } extension
                     && extension.Parameters.Length == arity + 1
                     && extension.Parameters.Skip(1).All(static parameter => parameter.RefKind == RefKind.Out)
@@ -738,6 +742,8 @@ internal sealed class OwnerSummaries
                 targets.Add(new DelegateFieldTarget(Normal(lambda.Symbol), [], []));
                 break;
             case IDelegateCreationOperation { Target: IMethodReferenceOperation methodRef }:
+                // UGG override: UGG4002
+                // Why: A place root is a symbol or a marker object, which share no type but object; this filter keeps only static or current-instance roots.
                 ImmutableArray<Place> receiver = methodRef.Instance is null
                     ? []
                     : [.. resolver.Of(methodRef.Instance).Where(static place => place.Root is null || ReferenceEquals(place.Root, Place.This))];

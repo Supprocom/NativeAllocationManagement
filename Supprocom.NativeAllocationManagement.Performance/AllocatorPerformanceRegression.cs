@@ -8,6 +8,7 @@ internal static class AllocatorPerformanceRegression
 {
     // GitHub-hosted x64 runners measure 1.3x with tiering off, the published 0.2.3
     // runtime included, so 1.50 failed every build there.
+
     // UGG override: UGG7001
     // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double RegionMinimumSpeedup = 1.10d;

@@ -18,6 +18,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     // segment within the limit, so a region that grew starts the next one at
     // that size. A larger segment would be mapped fresh, page by page, for
     // every region that needs it.
+
     // UGG override: UGG7001
     // Why: A disposed owner keeps memory up to this size for the next one on its thread; larger memory is not kept there.
     internal const long ReuseLimitBytes = 1024 * 1024;
@@ -178,6 +179,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     void INativeKeptKernel.ReleaseKept() => ReleaseSegments();
 
     // A nested scope: the slot is in use, so a region behind it serves.
+
     // UGG override: UGG4003
     // Why: The only caller checks that this thread's stack of kept regions exists before calling this method.
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -418,6 +420,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         long requestedBytes = RequestedAfter(byteLength);
         RegionReservation reservation = Reserve(byteLength, CalculateAlignment<T>());
         // An unmanaged fill runs no user code: no initializer admission or rollback.
+
         // UGG override: UGG4002
         // Why: The reservation is untyped native memory, so it is viewed as the element type to fill it before the local is returned.
         new Span<T>((void*)reservation.Pointer, length).Fill(value);

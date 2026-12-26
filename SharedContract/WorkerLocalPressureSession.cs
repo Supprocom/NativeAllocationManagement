@@ -250,9 +250,9 @@ public sealed class WorkerLocalPressureSession : IPressureProfileSession
         int maximumCount = Math.Min(
             _workers.Length,
             plan.Length);
+        // UGG override: UGG7001
+        // Why: At least one worker must be tried.
         for (int candidate = maximumCount;
-            // UGG override: UGG7001
-            // Why: At least one worker must be tried.
             candidate >= 1;
             candidate--)
         {

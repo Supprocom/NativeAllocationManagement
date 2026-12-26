@@ -45,6 +45,7 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
     // by their binding slot, each on its own cache line, so threads reading
     // through their own bindings do not take one line from each other; the
     // reader count is the sum. With one, the count is this field.
+
     // UGG override: UGG7001
     // Why: Readers share stripes beyond this number, so it never limits how many can read.
     private const int MaxReaderStripes = 8;
@@ -180,6 +181,7 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
 
     // Weak references to returned payloads, recycled on the thread that
     // returned them so that preparing weak bindings allocates no GC handle.
+
     // UGG override: UGG7001
     // Why: A thread keeps at most this many weak references for reuse; further ones are left to the garbage collector.
     private const int PayloadReferencePoolCapacity = 4;

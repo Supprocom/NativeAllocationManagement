@@ -22,6 +22,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     private const int Building = 11;
     // A transfer's spare block up to this size parks with its control; a
     // larger one goes to NativeLargeBlocks and its control parks empty.
+
     // UGG override: UGG7001
     // Why: A parked control keeps a spare block only up to this size; this also caps one thread's parked bytes per element type.
     private const nuint ParkLimitBytes = 1024 * 1024;

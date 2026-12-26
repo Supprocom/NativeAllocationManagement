@@ -13,6 +13,7 @@ internal static unsafe class NativeBlockAllocator
 
     // Callers own their checked typed extent. The physical acquisition and
     // rollback have one body, without a generic forwarding call in Tier0.
+
     // UGG override: UGG7002
     // Why: With zero, an owner number is taken before memory is acquired.
     internal static NativeBlock Allocate(

@@ -19,6 +19,7 @@ internal static class NativeEndedThreads
     // Threads checked per registration: enough to keep pace with threads that
     // end as fast as new ones start, while a process with many live threads
     // checks only some of them each time.
+
     // UGG override: UGG7001
     // Why: Each registration checks at most this many threads for having ended, so its cost stays bounded with many live threads.
     private const int ChecksPerRegistration = 32;
