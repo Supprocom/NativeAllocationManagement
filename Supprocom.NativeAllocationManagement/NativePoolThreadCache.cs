@@ -59,10 +59,10 @@ internal sealed class NativePoolThreadCache
     internal NativeAllocation?[] Records = new NativeAllocation?[8];
     internal int RecordCount;
 
-    // The slots of returned records, each still holding its slab, and the
-    // capacities of those slabs.
-    internal FreeSlotArray FreeSlots;
-    internal FreeSlotArray FreeCapacities;
+    // The returned records, each still holding its slab, as one word each:
+    // the slab's capacity in the high half and the record's slot in the low
+    // half. Only entries below FreeCount are meaningful.
+    internal FreeEntryArray FreeEntries;
     internal int FreeCount;
 
     // Allocation identities reserved for this thread: NextId through LastId.
@@ -216,17 +216,21 @@ internal sealed class NativePoolThreadCache
         int count = FreeCount;
         // A thread renting one size finds it in the newest free record.
         int newest = count - 1;
-        if (newest >= 0 && FreeCapacities[newest] == length)
+        if (newest >= 0)
         {
-            FreeCount = newest;
-            return Records[FreeSlots[newest]];
+            long entry = FreeAt(newest);
+            if ((int)(entry >> 32) == length)
+            {
+                FreeCount = newest;
+                return RecordAt((int)entry);
+            }
         }
 
         int best = -1;
         int bestCapacity = int.MaxValue;
         for (int index = count - 1; index >= 0; index--)
         {
-            int capacity = FreeCapacities[index];
+            int capacity = (int)(FreeAt(index) >> 32);
             if (capacity >= length && capacity < bestCapacity)
             {
                 best = index;
@@ -243,34 +247,44 @@ internal sealed class NativePoolThreadCache
             return null;
         }
 
-        int slot = FreeSlots[best];
+        int slot = (int)FreeAt(best);
         if (best != --count)
         {
-            FreeSlots[best] = FreeSlots[count];
-            FreeCapacities[best] = FreeCapacities[count];
+            FreeAt(best) = FreeAt(count);
         }
 
         FreeCount = count;
-        return Records[slot];
+        return RecordAt(slot);
     }
+
+    // An entry of FreeEntries. Callers pass an index below FreeCount, which is
+    // never above FreeCapacity: every AddFree is preceded by a FreeCount <
+    // FreeCapacity test (or a spill that makes room).
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref long FreeAt(int index) =>
+        ref Unsafe.Add(ref Unsafe.As<FreeEntryArray, long>(ref FreeEntries), index);
+
+    // A free entry's slot is below RecordCount, which is at most Records.Length:
+    // AddRecord and RemoveRecord keep every entry's slot a live record's.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private NativeAllocation? RecordAt(int slot) =>
+        Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(Records), slot);
 
     // Marks a record this cache holds as returned. The caller checked for room.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void AddFree(NativeAllocation allocation)
     {
         int count = FreeCount;
-        FreeSlots[count] = allocation.CacheSlot;
-        FreeCapacities[count] = allocation.Capacity;
+        FreeAt(count) = ((long)allocation.Capacity << 32) | (uint)allocation.CacheSlot;
         FreeCount = count + 1;
     }
 
     // Removes the free record that has waited longest from the cache.
     internal NativeAllocation TakeOldestFree()
     {
-        int slot = FreeSlots[0];
+        int slot = (int)FreeAt(0);
         int last = --FreeCount;
-        FreeSlots[0] = FreeSlots[last];
-        FreeCapacities[0] = FreeCapacities[last];
+        FreeAt(0) = FreeAt(last);
         NativeAllocation allocation = Records[slot]!;
         RemoveRecord(allocation);
         return allocation;
@@ -305,9 +319,10 @@ internal sealed class NativePoolThreadCache
             moved.CacheSlot = slot;
             for (int index = 0; index < FreeCount; index++)
             {
-                if (FreeSlots[index] == last)
+                ref long entry = ref FreeAt(index);
+                if ((int)entry == last)
                 {
-                    FreeSlots[index] = slot;
+                    entry = (entry & ~0xFFFFFFFFL) | (uint)slot;
                 }
             }
         }
@@ -427,9 +442,9 @@ internal sealed class NativeRemoteReturns
 }
 
 [InlineArray(NativePoolThreadCache.FreeCapacity)]
-internal struct FreeSlotArray
+internal struct FreeEntryArray
 {
-    private int _element;
+    private long _element;
 }
 
 // The caches of the current thread, indexed by their pool's cache slot, a
