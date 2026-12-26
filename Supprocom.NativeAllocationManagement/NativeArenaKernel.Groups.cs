@@ -110,5 +110,4 @@ internal sealed unsafe partial class NativeArenaKernel
     }
 }
 
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
 internal readonly record struct ArenaGroupCheckpoint(IntPtr Segment, IntPtr Cursor, nuint UsedBytes);

@@ -20,9 +20,6 @@ internal sealed class NativeThreadState
     // NativeStorageReuse: this thread's reuse slots from an older epoch are discarded.
     internal int ReuseEpoch;
 
-    // Managed thread ids start at one and never change for a thread.
-    internal readonly int ManagedThreadId = Environment.CurrentManagedThreadId;
-
     private static long s_serials;
 
     // Unlike a managed thread id, never given to another thread, so an
