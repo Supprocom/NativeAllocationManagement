@@ -462,7 +462,8 @@ internal static class VoxelHandoffBenchmark
             return small;
         }
 
-        int middle = (upload.Length / 2) & ~7;
+        // The second word starts a word before the middle: at 32 bytes the four reads are the four words.
+        int middle = ((upload.Length / 2) - 8) & ~7;
         return unchecked((long)(
             BinaryPrimitives.ReadUInt64LittleEndian(upload)
             ^ BinaryPrimitives.ReadUInt64LittleEndian(upload.Slice(middle, 8))
