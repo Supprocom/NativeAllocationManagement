@@ -187,13 +187,14 @@ public sealed class CatchFlowAnalyzerTests
         Assert.Empty(await FlowGapTestSource.DiagnosticsAsync(Rent + body));
 
     [Fact]
-    public async Task NullableLeaseConditionalDisposeInTryStaysSilent() =>
+    public async Task NullableTransferConditionalDisposeInTryStaysSilent() =>
         Assert.Empty(await FlowGapTestSource.DiagnosticsAsync(
             """
-            Pooled<int>? lease = pool.Rent(4, static writer => writer.Fill(0));
+            using NativeConcurrentPool<int> concurrent = new();
+            NativeTransfer<int>? held = concurrent.RentTransferable(1, 1);
             try
             {
-                lease?.Dispose();
+                held?.Dispose();
             }
             catch (InvalidOperationException)
             {

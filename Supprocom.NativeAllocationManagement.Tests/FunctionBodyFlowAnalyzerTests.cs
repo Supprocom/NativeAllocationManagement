@@ -67,14 +67,14 @@ public sealed class FunctionBodyFlowAnalyzerTests
         """)]
     [InlineData(
         """
-        using NativeRegion region = new();
-        void Fill(NativeRegion target)
+        using NativeArena arena = new();
+        void Fill()
         {
-            Local<int> values = target.Lease<int>(4, 0);
+            ArenaLease<int> values = arena.Scratch<int>(4, 0);
             _ = values.Length;
         }
 
-        Fill(region);
+        Fill();
         """)]
     [InlineData(
         """
