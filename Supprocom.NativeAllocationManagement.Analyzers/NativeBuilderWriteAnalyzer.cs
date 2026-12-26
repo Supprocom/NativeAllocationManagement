@@ -515,7 +515,15 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (action.IsAsync
+        if (action.DeclaringSyntaxReferences.Length == 0)
+        {
+            report(Diagnostic.Create(
+                InvalidStateAuthority,
+                invocation.Syntax.GetLocation(),
+                "writer state",
+                "a callback without source code"));
+        }
+        else if (action.IsAsync
             || action.DeclaringSyntaxReferences.Length != 1
             || HasDirectYield(action.DeclaringSyntaxReferences[0]
                 .GetSyntax()))
