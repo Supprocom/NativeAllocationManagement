@@ -13,9 +13,9 @@ internal static class NativeAdmissionDiagnosticOracle
     // the control no longer keeps a second copy of that same scalar.
     internal static long UniqueControlFieldBytes => 6L * IntPtr.Size + 6L * sizeof(long) + 5L * sizeof(int) + 5L * sizeof(bool);
     // A builder-produced unique control adds its reuse fields: lifetime start version,
-    // parked block descriptor, park epoch and parked flag.
+    // home thread reference and block identity, parked block descriptor, park epoch and parked flag.
     internal static long BuilderUniqueControlFieldBytes => UniqueControlFieldBytes
-        + sizeof(long) + (3L * IntPtr.Size + 2L * sizeof(long)) + sizeof(bool);
+        + IntPtr.Size + 2L * sizeof(long) + (3L * IntPtr.Size + 2L * sizeof(long)) + sizeof(bool);
     internal static long ReservationControlFieldBytes => UniqueControlFieldBytes + 3L * sizeof(long) + sizeof(int) + sizeof(bool);
 
     internal static void Run(int traceCapacity)

@@ -77,7 +77,7 @@ public sealed unsafe class BudgetParkedReuseTests
     [Fact]
     public void TwoBudgetedBuildersEachReachTheirShareAfterALargerBlockWasKept()
     {
-        nint kept = KeepLargeSegment(new NativeMemoryBudget(16_000_000));
+        nint kept = KeepLargeSegment(new NativeMemoryBudget(16_000_000), (3 * 1024 * 1024) + 4096);
         Assert.True(NativeLargeBlocks.HoldsForTest((void*)kept));
         NativeMemoryBudget shared = new(6_000_000);
         using NativeBuilder<byte> first = new(shared, 3_000_000);
@@ -91,18 +91,18 @@ public sealed unsafe class BudgetParkedReuseTests
     [Fact]
     public void AnUnbudgetedArenaTakesAKeptBlockUpToTwiceItsLength()
     {
-        nint kept = KeepLargeSegment(null);
+        nint kept = KeepLargeSegment(null, (7 * 1024 * 1024) + 4096);
         Assert.True(NativeLargeBlocks.HoldsForTest((void*)kept));
         using NativeArena arena = new(0, NativeMemoryReturn.Reuse);
-        nint taken = (nint)Unsafe.AsPointer(ref arena.ScratchUninitialized<byte>(2 * 1024 * 1024).AsSpan()[0]);
+        nint taken = (nint)Unsafe.AsPointer(ref arena.ScratchUninitialized<byte>(4 * 1024 * 1024).AsSpan()[0]);
         Assert.Equal(kept, taken);
     }
 
-    private static nint KeepLargeSegment(NativeMemoryBudget? budget)
+    private static nint KeepLargeSegment(NativeMemoryBudget? budget, int bytes)
     {
         using NativeArena arena = budget is null
             ? new(0, NativeMemoryReturn.Reuse)
             : new(budget, 0, NativeMemoryReturn.Reuse);
-        return (nint)Unsafe.AsPointer(ref arena.ScratchUninitialized<byte>((3 * 1024 * 1024) + 4096).AsSpan()[0]);
+        return (nint)Unsafe.AsPointer(ref arena.ScratchUninitialized<byte>(bytes).AsSpan()[0]);
     }
 }
