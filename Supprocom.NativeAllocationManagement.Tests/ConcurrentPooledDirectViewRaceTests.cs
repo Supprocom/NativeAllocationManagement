@@ -73,9 +73,13 @@ public sealed class ConcurrentPooledDirectViewRaceTests
 
             if (returnFailure is null)
             {
-                using ConcurrentPooled<int> replacement = pool.Rent(LeaseLength, OverwriteValue);
-                reusedAndOverwritten = true;
-                release.Set();
+                using (ConcurrentPooled<int> replacement = pool.Rent(LeaseLength, OverwriteValue))
+                {
+                    reusedAndOverwritten = replacement.Length == LeaseLength;
+                    release.Set();
+                    Assert.True(worker.Wait(TestDeadline.Hang));
+                }
+
                 await worker.ConfigureAwait(true);
             }
             else
@@ -139,9 +143,13 @@ public sealed class ConcurrentPooledDirectViewRaceTests
 
             if (returnFailure is null)
             {
-                using ConcurrentPooled<int> replacement = pool.Rent(LeaseLength, OverwriteValue);
-                reusedAndOverwritten = true;
-                release.Set();
+                using (ConcurrentPooled<int> replacement = pool.Rent(LeaseLength, OverwriteValue))
+                {
+                    reusedAndOverwritten = replacement.Length == LeaseLength;
+                    release.Set();
+                    Assert.True(worker.Wait(TestDeadline.Hang));
+                }
+
                 await worker.ConfigureAwait(true);
             }
             else
