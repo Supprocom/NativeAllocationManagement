@@ -1273,7 +1273,21 @@ internal partial class NativeTransferControl<T>
     // lifetime needs no re-registration and thread exit still frees its storage.
     // Returns the storage and publishes Disposed, then hands the control to a
     // reuse slot; true means the caller no longer owns this object.
-    private protected virtual bool TryHandOffForReuse() => false;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryHandOffForReuse()
+    {
+        if (this is NativeBuilderControl<T> builder)
+        {
+            return builder.TryPark();
+        }
+
+        if (this is NativePoolTransferControl<T> poolTransfer)
+        {
+            return poolTransfer.TryHandOffPoolControl();
+        }
+
+        return false;
+    }
 
     private protected bool IsSharing => _sharingControl is not null;
 

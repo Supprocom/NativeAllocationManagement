@@ -19,7 +19,7 @@ public sealed class NativeBuilder<T> : IDisposable
     private int _count;
     private int _capacity;
     private NativeBlockSlot _block;
-    private readonly long _id = NativeOwnerIdentity.Next();
+    private readonly long _id;
     private readonly NativeBuilderControl<T> _control;
 
     /// <summary>Creates an empty direct native builder.</summary>
@@ -46,9 +46,12 @@ public sealed class NativeBuilder<T> : IDisposable
     private NativeBuilder(int preLease, NativeMemoryBudget? budget)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(preLease);
+        NativeThreadState thread = NativeBuilderControl<T>.PrepareThread();
+        _id = NativeOwnerIdentity.Next(thread);
         // The future transfer control is the builder's emergency cleanup; an
         // unbudgeted builder may reuse a returned control and its block.
         _control = NativeBuilderControl<T>.Acquire(
+            thread,
             checked((nuint)preLease * (nuint)Unsafe.SizeOf<T>()),
             budget,
             _id);

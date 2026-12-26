@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Supprocom.NativeAllocationManagement;
 
 // The control of a transferable lease from a synchronized pool. Disposal
@@ -22,6 +24,8 @@ internal sealed class NativePoolTransferControl<T> : NativeTransferControl<T>
     private static readonly NativeParkingDepot<NativePoolTransferControl<T>> s_depot = new(ParkCapacity, magazineLimit: 512);
 
     private long _lifetimeFirstVersion = 1;
+    private NativeThreadState? _homeThread;
+    private long _homeBlock;
 
     private NativePoolTransferControl(
         NativeOwnerKernel kernel,
@@ -51,6 +55,7 @@ internal sealed class NativePoolTransferControl<T> : NativeTransferControl<T>
             long first = NextVersion(reused.CurrentAuthorityVersion);
             Volatile.Write(ref reused._lifetimeFirstVersion, first);
             reused.BeginKernelLifetime(kernel, lease.AllocationState, lease.Generation, lease.AllocationId, first);
+            reused.SetHomeThread(thread);
             return NativeTransfer<T>.CreateAdmitted(reused, first);
         }
 
@@ -65,21 +70,58 @@ internal sealed class NativePoolTransferControl<T> : NativeTransferControl<T>
             throw;
         }
 
+        control.SetHomeThread(thread);
         return NativeTransfer<T>.CreateAdmitted(control, 1);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void SetHomeThread(NativeThreadState thread)
+    {
+        _homeThread = thread;
+        _homeBlock = (long)NativeOwnerThread.CurrentBlock();
     }
 
     // Returns the lease, publishes Disposed and parks the control. A failed
     // return leaves the caller's disposal to restore or retire the control.
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA1816", Justification = "A control that cannot park disarms its acquisition-time finalizer after a successful return.")]
-    private protected override bool TryHandOffForReuse()
+    internal bool TryHandOffPoolControl()
     {
         if (IsSharing || NativeMemoryTestHooks.FaultInjectionPending)
         {
             return false;
         }
 
+        NativeThreadState? home = _homeThread;
+        long homeBlock = _homeBlock;
         ReturnStorage("NativeTransfer.Dispose");
+        _homeThread = null;
+        _homeBlock = 0;
         PublishControlState(Disposed);
+
+        if (home is not null && (long)NativeOwnerThread.CurrentBlock() == homeBlock)
+        {
+            home.ParkBusy = 1;
+            if (Volatile.Read(ref home.Ended) == 0)
+            {
+                ParkedControls? fastParked = home.GetTyped<ParkedControls>(s_parkedSlot);
+                if (fastParked is not null && fastParked.Count < ParkCapacity)
+                {
+                    fastParked.Push(this);
+                    Volatile.Write(ref home.ParkBusy, 0);
+                    return true;
+                }
+            }
+
+            Volatile.Write(ref home.ParkBusy, 0);
+        }
+
+        ParkPoolControlSlow();
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA1816", Justification = "A control that cannot park disarms its acquisition-time finalizer after a successful return.")]
+    private void ParkPoolControlSlow()
+    {
         NativeThreadState thread = NativeThreadState.Current;
         ParkedControls parked = thread.GetTyped<ParkedControls>(s_parkedSlot) ?? CreateParkedControls(thread);
         if (parked.Count == ParkCapacity)
@@ -95,11 +137,9 @@ internal sealed class NativePoolTransferControl<T> : NativeTransferControl<T>
         {
             GC.SuppressFinalize(this);
         }
-
-        return true;
     }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static ParkedControls CreateParkedControls(NativeThreadState thread)
     {
         ParkedControls parked = new();
@@ -138,6 +178,7 @@ internal sealed class NativePoolTransferControl<T> : NativeTransferControl<T>
     internal override NativeTransferStatistics CaptureSnapshot(long bindingVersion)
     {
         long first = Volatile.Read(ref _lifetimeFirstVersion);
+        long derivedFieldBytes = IntPtr.Size + 2L * sizeof(long);
         if (bindingVersion < first)
         {
             // A value from an earlier lifetime of this reused control: that
@@ -149,7 +190,7 @@ internal sealed class NativePoolTransferControl<T> : NativeTransferControl<T>
                 AuthorityVersion = CurrentAuthorityVersion,
                 Lifecycle = NativeTransferLifecycle.Returned,
                 PayloadReturnCount = 1,
-                ControlFieldBytes = base.CaptureSnapshot(bindingVersion).ControlFieldBytes + sizeof(long)
+                ControlFieldBytes = base.CaptureSnapshot(bindingVersion).ControlFieldBytes + derivedFieldBytes
             };
         }
 
@@ -157,7 +198,7 @@ internal sealed class NativePoolTransferControl<T> : NativeTransferControl<T>
         return actual with
         {
             MoveCount = actual.AuthorityVersion - first,
-            ControlFieldBytes = actual.ControlFieldBytes + sizeof(long)
+            ControlFieldBytes = actual.ControlFieldBytes + derivedFieldBytes
         };
     }
 }

@@ -116,12 +116,25 @@ internal static class NativeEndedThreads
                     continue;
                 }
 
-                // Everything the ended thread wrote before it ended is visible
-                // after this fence.
-                if (!fenced)
+                // Mark ended and fence every processor before checking ParkBusy:
+                // any fast park that started before the fence is visible in
+                // ParkBusy, and any later one sees Ended != 0 and uses TLS.
+                if (Volatile.Read(ref state.Ended) == 0)
+                {
+                    Volatile.Write(ref state.Ended, 1);
+                    Interlocked.MemoryBarrierProcessWide();
+                    fenced = true;
+                }
+                else if (!fenced)
                 {
                     Interlocked.MemoryBarrier();
                     fenced = true;
+                }
+
+                if (Volatile.Read(ref state.ParkBusy) != 0)
+                {
+                    s_next++;
+                    continue;
                 }
 
                 state.ReleaseStorageOfEndedThread();

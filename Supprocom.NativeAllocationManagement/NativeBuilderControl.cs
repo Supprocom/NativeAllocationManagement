@@ -45,20 +45,15 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     private NativeBlockSlot _spare;
     private long _lifetimeFirstVersion = 1;
     private bool _parked;
+    private NativeThreadState? _homeThread;
+    private long _homeBlock;
 
     private NativeBuilderControl(NativeBlock block)
         : base(block, length: 0, capacity: 0, published: false) =>
         PublishControlState(Building);
 
-
     // The acquired block is installed in the returned control: read it back
     // through Block or Pointer instead of copying it out through a parameter.
-    internal static NativeBuilderControl<T> Acquire(
-        nuint byteLength,
-        NativeMemoryBudget? budget,
-        long ownerId) =>
-        Acquire(NativeThreadState.Current, byteLength, budget, ownerId);
-
     internal static NativeBuilderControl<T> Acquire(
         NativeThreadState thread,
         nuint byteLength,
@@ -72,10 +67,11 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 : TakeFromOtherThreads(thread, byteLength)) is NativeBuilderControl<T> parked)
         {
             parked.BeginLifetime(parked.TakeSpare(byteLength, ownerId), ownerId);
+            parked.SetHomeThread(thread);
             return parked;
         }
 
-        return AcquireNew(byteLength, budget, ownerId);
+        return AcquireNew(thread, byteLength, budget, ownerId);
     }
 
     // An empty stack takes a whole magazine of another thread's returns, then
@@ -97,6 +93,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static NativeBuilderControl<T> AcquireNew(
+        NativeThreadState thread,
         nuint byteLength,
         NativeMemoryBudget? budget,
         long ownerId)
@@ -115,7 +112,13 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 ownerId: ownerId);
         try
         {
-            return new NativeBuilderControl<T>(block);
+            NativeBuilderControl<T> control = new(block);
+            if (budget is null)
+            {
+                control.SetHomeThread(thread);
+            }
+
+            return control;
         }
         catch
         {
@@ -168,10 +171,17 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static NativeThreadState PrepareThread()
+    internal static NativeThreadState PrepareThread()
     {
         NativeMemoryAccounting.PrepareThread();
         return NativeThreadState.Current;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void SetHomeThread(NativeThreadState thread)
+    {
+        _homeThread = thread;
+        _homeBlock = (long)NativeOwnerThread.CurrentBlock();
     }
 
     internal NativeBlock Block => OwnedBlock;
@@ -220,12 +230,10 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         }
     }
 
-    private protected override bool TryHandOffForReuse() => TryPark();
-
     internal override NativeTransferStatistics CaptureSnapshot(long bindingVersion)
     {
         long first = Volatile.Read(ref _lifetimeFirstVersion);
-        long derivedFieldBytes = sizeof(long) + Unsafe.SizeOf<NativeBlockSlot>() + sizeof(bool);
+        long derivedFieldBytes = IntPtr.Size + 2L * sizeof(long) + Unsafe.SizeOf<NativeBlockSlot>() + sizeof(bool);
         if (bindingVersion < first)
         {
             // A value from an earlier lifetime of this reused control: that
@@ -275,7 +283,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         return true;
     }
 
-    private bool TryPark()
+    internal bool TryPark()
     {
         NativeBlock block = OwnedBlock;
         if (!CanPark(block) || IsSharing)
@@ -283,7 +291,58 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             return false;
         }
 
-        NativeThreadState thread = NativeThreadState.Current;
+        if (_homeThread is { } home && (long)NativeOwnerThread.CurrentBlock() == _homeBlock)
+        {
+            home.ParkBusy = 1;
+            if (Volatile.Read(ref home.Ended) == 0)
+            {
+                if (TryParkFastOnHome(home, block))
+                {
+                    return true;
+                }
+            }
+            else
+            {
+                Volatile.Write(ref home.ParkBusy, 0);
+            }
+        }
+
+        return TryParkOnThread(NativeThreadState.Current, block);
+    }
+
+    private bool TryParkFastOnHome(NativeThreadState home, NativeBlock block)
+    {
+        ParkedControls? stack = home.GetTyped<ParkedControls>(s_parkedSlot);
+        bool keepsBlock = block.ByteLength <= ParkLimitBytes;
+        NativeBlock parked = keepsBlock ? block : default;
+        if (stack is not null && stack.HasFastRoom(home, parked.ByteLength))
+        {
+            if (NativeMemoryAccounting.FillReturnedMemory && keepsBlock)
+            {
+                unsafe
+                {
+                    NativeMemoryAccounting.FillReturnedRange((void*)block.Pointer, block.ByteLength);
+                }
+            }
+
+            BecomeParked(parked);
+            stack.Push(this, parked.ByteLength);
+            Volatile.Write(ref home.ParkBusy, 0);
+            if (!keepsBlock)
+            {
+                NativeBlockAllocator.FreeOrKeep(block);
+            }
+
+            return true;
+        }
+
+        Volatile.Write(ref home.ParkBusy, 0);
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryParkOnThread(NativeThreadState thread, NativeBlock block)
+    {
         ParkedControls stack = thread.GetTyped<ParkedControls>(s_parkedSlot) ?? CreateParkedControls(thread);
         // A block over ParkLimitBytes goes to NativeLargeBlocks and the control parks without it.
         bool keepsBlock = block.ByteLength <= ParkLimitBytes;
@@ -308,6 +367,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         }
         else
         {
+            _homeThread = null;
+            _homeBlock = 0;
             return false;
         }
 
@@ -388,6 +449,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     private void BecomeParked(NativeBlock block)
     {
         _spare.Set(block);
+        _homeThread = null;
+        _homeBlock = 0;
         CompleteStorageReturn();
         _parked = true;
         PublishControlState(Disposed);
@@ -743,6 +806,12 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         }
 
         internal ParkedControls(NativeThreadState thread) => _epoch = thread.ReuseEpoch;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool HasFastRoom(NativeThreadState thread, nuint bytes) =>
+            _epoch == thread.ReuseEpoch
+            && (uint)Count < Capacity
+            && _bytes + bytes <= ParkLimitBytes;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool HasRoom(NativeThreadState thread, nuint bytes)

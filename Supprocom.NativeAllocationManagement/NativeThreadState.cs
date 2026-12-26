@@ -32,6 +32,11 @@ internal sealed class NativeThreadState
     // Once it ends, NativeEndedThreads returns what this state keeps.
     internal readonly Thread Thread = Thread.CurrentThread;
 
+    // Set around a stack-block fast park into this thread's transfer stack;
+    // Ended is published before ReleaseStorageOfEndedThread runs.
+    internal int ParkBusy;
+    internal int Ended;
+
     // NativeMemoryAccounting: this thread's outstanding-bytes stripe.
     internal NativeMemoryAccounting.GaugeStripe? Gauge;
 
