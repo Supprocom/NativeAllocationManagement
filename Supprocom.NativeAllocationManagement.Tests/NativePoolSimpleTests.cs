@@ -464,7 +464,7 @@ public sealed class NativePoolSimpleTests
         Assert.True(coordinator.Join(TestDeadline.Hang));
         Assert.Null(failure);
 
-        NativeMemoryTestMetrics released =
+        NativeMemoryStatistics released =
             NativeMemoryTestHooks.Snapshot();
         Assert.Equal(1, released.AllocationCount);
         Assert.Equal(1, released.FreeCount);
@@ -615,7 +615,7 @@ public sealed class NativePoolSimpleTests
 
         SingleExpected(failures);
         Assert.IsType<InvalidOperationException>(SingleExpected(failures));
-        NativeMemoryTestMetrics released =
+        NativeMemoryStatistics released =
             NativeMemoryTestHooks.Snapshot();
         Assert.Equal(1, released.FreeCount);
         Assert.Equal(0, released.OutstandingNativeBytes);
@@ -674,7 +674,7 @@ public sealed class NativePoolSimpleTests
             worker.Dispose();
         }
 
-        NativeMemoryTestMetrics released =
+        NativeMemoryStatistics released =
             NativeMemoryTestHooks.Snapshot();
         Assert.Equal(workerCount, released.AllocationCount);
         Assert.Equal(workerCount, released.FreeCount);
@@ -700,7 +700,7 @@ public sealed class NativePoolSimpleTests
         }
 
         Assert.False(abandoned.IsAlive);
-        NativeMemoryTestMetrics released =
+        NativeMemoryStatistics released =
             NativeMemoryTestHooks.Snapshot();
         Assert.Equal(1, released.AllocationCount);
         Assert.Equal(1, released.FreeCount);

@@ -12,7 +12,7 @@ internal static class NativeKeptEvidence
 
     // Every allocation of the epoch was freed or is kept for reuse, and the
     // kept storage is all that stays outstanding.
-    internal static bool IsBalanced<T>(NativeMemoryTestMetrics metrics)
+    internal static bool IsBalanced<T>(NativeMemoryStatistics metrics)
         where T : unmanaged
     {
         (int count, long bytes) = InCurrentEpoch<T>();

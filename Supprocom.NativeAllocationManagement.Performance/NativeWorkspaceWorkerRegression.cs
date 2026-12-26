@@ -76,10 +76,10 @@ internal static class NativeWorkspaceWorkerRegression
             string transientHash = VerifyExact(
                 NativeWorkspaceWorkerImplementation.TransientWorkspace,
                 persistent);
-            NativeMemoryTestMetrics beforeDispose =
+            NativeMemoryStatistics beforeDispose =
                 NativeMemoryTestHooks.Snapshot();
             persistent.Dispose();
-            NativeMemoryTestMetrics afterDispose =
+            NativeMemoryStatistics afterDispose =
                 NativeMemoryTestHooks.Snapshot();
 
             bool balancedOrder = IsBalancedOrder(samples);
@@ -248,7 +248,7 @@ internal static class NativeWorkspaceWorkerRegression
         int gen0Before = GC.CollectionCount(0);
         int gen1Before = GC.CollectionCount(1);
         int gen2Before = GC.CollectionCount(2);
-        NativeMemoryTestMetrics nativeBefore =
+        NativeMemoryStatistics nativeBefore =
             NativeMemoryTestHooks.Snapshot();
         Stopwatch clock = Stopwatch.StartNew();
         ulong checksum = implementation switch
@@ -263,7 +263,7 @@ internal static class NativeWorkspaceWorkerRegression
                 nameof(implementation))
         };
         clock.Stop();
-        NativeMemoryTestMetrics nativeAfter =
+        NativeMemoryStatistics nativeAfter =
             NativeMemoryTestHooks.Snapshot();
         Process process = Process.GetCurrentProcess();
         return new NativeWorkspaceWorkerSample(

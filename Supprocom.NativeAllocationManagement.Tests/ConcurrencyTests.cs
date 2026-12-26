@@ -79,9 +79,9 @@ public sealed class ConcurrencyTests
             });
 
             Assert.True(entered.Wait(TestDeadline.Hang));
-            NativeMemoryTestMetrics beforeReturn = NativeMemoryTestHooks.Snapshot();
+            NativeMemoryStatistics beforeReturn = NativeMemoryTestHooks.Snapshot();
             pool.ReturnMemoryToGarbageCollector();
-            NativeMemoryTestMetrics detached = NativeMemoryTestHooks.Snapshot();
+            NativeMemoryStatistics detached = NativeMemoryTestHooks.Snapshot();
             Assert.Equal(beforeReturn.DetachedGenerationCount + 1, detached.DetachedGenerationCount);
             Assert.Equal(beforeReturn.OutstandingNativeBytes, detached.DetachedNativeBytes);
             Assert.Equal(NativeOwnerLifecycle.Returned, pool.CurrentLifecycle);
@@ -89,7 +89,7 @@ public sealed class ConcurrencyTests
             GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
             GC.WaitForPendingFinalizers();
             GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
-            NativeMemoryTestMetrics whileBorrowed = NativeMemoryTestHooks.Snapshot();
+            NativeMemoryStatistics whileBorrowed = NativeMemoryTestHooks.Snapshot();
             Assert.Equal(detached.DetachedNativeBytes, whileBorrowed.DetachedNativeBytes);
             Assert.Equal(detached.FreeCount, whileBorrowed.FreeCount);
 

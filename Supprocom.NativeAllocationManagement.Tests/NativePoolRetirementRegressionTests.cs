@@ -41,7 +41,7 @@ public sealed class NativePoolRetirementRegressionTests
         {
             NativeMemoryTestHooks.FailNextAllocation();
             Assert.Throws<NativeAllocationFailedException>(() => new NativePoolRetirementRegression.PoolRetirementWorkload());
-            NativeMemoryTestMetrics metrics = NativeMemoryTestHooks.Snapshot();
+            NativeMemoryStatistics metrics = NativeMemoryTestHooks.Snapshot();
             Assert.Equal(metrics.AllocationCount, metrics.FreeCount);
             Assert.Equal(0, metrics.OutstandingNativeBytes);
         }
@@ -55,12 +55,12 @@ public sealed class NativePoolRetirementRegressionTests
         try
         {
             using NativePoolRetirementRegression.PoolRetirementWorkload workload = new();
-            NativeMemoryTestMetrics before = NativeMemoryTestHooks.Snapshot();
+            NativeMemoryStatistics before = NativeMemoryTestHooks.Snapshot();
             Assert.Equal(NativePoolRetirementRegression.WorkerCount, before.AllocationCount);
             Assert.Equal(0, before.FreeCount);
             workload.Dispose();
             workload.Dispose();
-            NativeMemoryTestMetrics after = NativeMemoryTestHooks.Snapshot();
+            NativeMemoryStatistics after = NativeMemoryTestHooks.Snapshot();
             Assert.Equal(before.AllocationCount, after.AllocationCount);
             Assert.Equal(before.AllocationCount, after.FreeCount);
             Assert.Equal(0, after.OutstandingNativeBytes);

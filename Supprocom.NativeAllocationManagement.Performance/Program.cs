@@ -573,7 +573,7 @@ internal static class Program
         NativeMemoryTestHooks.Reset();
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         long peakResident = Process.GetCurrentProcess().WorkingSet64;
-        NativeMemoryTestMetrics initialNative = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics initialNative = NativeMemoryTestHooks.Snapshot();
         CallbackMeasurement callback = new(peakResident, initialNative.OutstandingNativeBytes);
         if (string.Equals(name, "native-arena", StringComparison.Ordinal))
         {
@@ -585,7 +585,7 @@ internal static class Program
         int gen1Before = GC.CollectionCount(1);
         int gen2Before = GC.CollectionCount(2);
         long lohBefore = GetLohSizeAfterForcedGc();
-        NativeMemoryTestMetrics nativeBefore = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics nativeBefore = NativeMemoryTestHooks.Snapshot();
 
         Stopwatch clock = Stopwatch.StartNew();
         workload(callback);
@@ -593,7 +593,7 @@ internal static class Program
 
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         long managedAllocated = GC.GetTotalAllocatedBytes(precise: true) - managedBefore;
-        NativeMemoryTestMetrics nativeAfter = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics nativeAfter = NativeMemoryTestHooks.Snapshot();
         long lohAfter = GetLohSizeAfterForcedGc();
         return new WorkloadEvidence(
             name,
@@ -1444,7 +1444,7 @@ internal static class Program
 
         private void NoteCurrentResources()
         {
-            NativeMemoryTestMetrics metrics = NativeMemoryTestHooks.Snapshot();
+            NativeMemoryStatistics metrics = NativeMemoryTestHooks.Snapshot();
             PeakNativeBytes = Math.Max(PeakNativeBytes, metrics.OutstandingNativeBytes);
             PeakRetainedNativeBytes = Math.Max(PeakRetainedNativeBytes, metrics.RetainedNativeBytes);
             PeakRetiredNativeBytes = Math.Max(PeakRetiredNativeBytes, metrics.RetiredNativeBytes);

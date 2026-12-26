@@ -113,7 +113,7 @@ public sealed class NativePreparedArenaTests
     public void TotalAdmissionPrecedesAnyNativeAcquisition()
     {
         NativeMemoryBudget budget = new(1);
-        NativeMemoryTestMetrics before = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics before = NativeMemoryTestHooks.Snapshot();
         Assert.Throws<NativeMemoryBudgetExceededException>(() =>
             new NativeArena(new NativeArenaPreparation(32, 32), budget));
         Assert.Equal(before.AllocationCount, NativeMemoryTestHooks.Snapshot().AllocationCount);

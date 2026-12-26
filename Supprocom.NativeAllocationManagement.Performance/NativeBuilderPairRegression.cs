@@ -233,7 +233,7 @@ internal static class NativeBuilderPairRegression
         long allocated = GC.GetTotalAllocatedBytes(
             precise: true) - allocatedBefore;
         process.Refresh();
-        NativeMemoryTestMetrics metrics =
+        NativeMemoryStatistics metrics =
             NativeMemoryTestHooks.Snapshot();
         bool exactlyOnce = NativeKeptEvidence.IsBalanced<uint>(metrics);
         return new CompositeBuilderWorkerEvidence(
@@ -591,7 +591,7 @@ internal static class NativeBuilderPairRegression
         {
             first.Dispose();
             second.Dispose();
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             return NativeKeptEvidence.IsBalanced<int>(metrics);
         }
@@ -622,7 +622,7 @@ internal static class NativeBuilderPairRegression
         {
             first.Dispose();
             second.Dispose();
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             return NativeKeptEvidence.IsBalanced<int>(metrics);
         }

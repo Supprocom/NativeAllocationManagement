@@ -111,7 +111,7 @@ public sealed class NativeFinalizationGuardTests
         }
 
         Assert.Null(guard.Target);
-        NativeMemoryTestMetrics metrics = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics metrics = NativeMemoryTestHooks.Snapshot();
         Assert.Equal(1, metrics.FreeCount);
         Assert.Equal(0, metrics.DetachedNativeBytes);
         Assert.Equal(0, metrics.DetachedGenerationCount);

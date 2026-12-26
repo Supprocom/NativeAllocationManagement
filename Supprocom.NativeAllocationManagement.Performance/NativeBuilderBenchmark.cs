@@ -215,7 +215,7 @@ internal static class NativeBuilderBenchmark
 
         process.Refresh();
         long workingSetBefore = process.WorkingSet64;
-        NativeMemoryTestMetrics statisticsBefore =
+        NativeMemoryStatistics statisticsBefore =
             NativeMemoryTestHooks.Snapshot();
         NativeBuilderWorkerObservation measuredBefore = CaptureWorkerObservation(process, budget: budget);
         long batchStart = Stopwatch.GetTimestamp();
@@ -229,7 +229,7 @@ internal static class NativeBuilderBenchmark
                     options.Iterations, budget, implementation).ConfigureAwait(false);
         double batchMilliseconds = ElapsedMilliseconds(batchStart);
         NativeBuilderWorkerObservation measuredAfter = CaptureWorkerObservation(process, afterWork: true, budget);
-        NativeMemoryTestMetrics statistics = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics statistics = NativeMemoryTestHooks.Snapshot();
         process.Refresh();
         long workingSetAfter = process.WorkingSet64;
         long peakWorkingSet = process.PeakWorkingSet64;

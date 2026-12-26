@@ -254,7 +254,7 @@ internal static class NativeBuilderStateRegression
             precise: true) - allocatedBefore;
         allocated /= MeasurementIterations;
         process.Refresh();
-        NativeMemoryTestMetrics metrics =
+        NativeMemoryStatistics metrics =
             NativeMemoryTestHooks.Snapshot();
         bool exactlyOnce = NativeKeptEvidence.IsBalanced<uint>(metrics);
         return new StateBuilderWorkerEvidence(

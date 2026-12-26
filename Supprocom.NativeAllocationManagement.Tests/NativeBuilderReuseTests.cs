@@ -12,7 +12,7 @@ public sealed class NativeBuilderReuseTests
         long firstId = first.Id;
         first.Dispose();
         // The block is parked with its control, still counted.
-        NativeMemoryTestMetrics afterFirst = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics afterFirst = NativeMemoryTestHooks.Snapshot();
         Assert.Equal(1, afterFirst.AllocationCount);
         KeptStorage.AssertBalanced<int>(afterFirst);
 
@@ -32,7 +32,7 @@ public sealed class NativeBuilderReuseTests
 
         second.Dispose();
         // Reusing the parked block recorded no allocation.
-        NativeMemoryTestMetrics end = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics end = NativeMemoryTestHooks.Snapshot();
         Assert.Equal(1, end.AllocationCount);
         KeptStorage.AssertBalanced<int>(end);
     }

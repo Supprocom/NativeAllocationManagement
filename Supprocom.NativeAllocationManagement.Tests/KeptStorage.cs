@@ -12,7 +12,7 @@ internal static class KeptStorage
 
     // Every allocation of the epoch was freed or is kept for reuse, and the
     // kept storage is all that stays outstanding.
-    internal static void AssertBalanced<T>(NativeMemoryTestMetrics metrics)
+    internal static void AssertBalanced<T>(NativeMemoryStatistics metrics)
         where T : unmanaged =>
         AssertBalanced<T>(metrics.AllocationCount, metrics.FreeCount, metrics.OutstandingNativeBytes);
 

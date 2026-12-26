@@ -75,12 +75,12 @@ internal static class NativePoolRetirementRegression
                 NativePoolRetirementImplementation.PersistentPool);
             string transientHash = workload.Verify(
                 NativePoolRetirementImplementation.TransientPool);
-            NativeMemoryTestMetrics beforeCleanup =
+            NativeMemoryStatistics beforeCleanup =
                 NativeMemoryTestHooks.Snapshot();
             Stopwatch cleanupClock = Stopwatch.StartNew();
             workload.Dispose();
             cleanupClock.Stop();
-            NativeMemoryTestMetrics afterCleanup =
+            NativeMemoryStatistics afterCleanup =
                 NativeMemoryTestHooks.Snapshot();
 
             bool balancedOrder = IsBalancedOrder(samples);
@@ -202,12 +202,12 @@ internal static class NativePoolRetirementRegression
         int gen0Before = GC.CollectionCount(0);
         int gen1Before = GC.CollectionCount(1);
         int gen2Before = GC.CollectionCount(2);
-        NativeMemoryTestMetrics nativeBefore =
+        NativeMemoryStatistics nativeBefore =
             NativeMemoryTestHooks.Snapshot();
         Stopwatch clock = Stopwatch.StartNew();
         ulong checksum = workload.Run(implementation);
         clock.Stop();
-        NativeMemoryTestMetrics nativeAfter =
+        NativeMemoryStatistics nativeAfter =
             NativeMemoryTestHooks.Snapshot();
         return new NativePoolRetirementSample(
             sampleIndex,

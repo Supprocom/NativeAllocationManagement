@@ -24,7 +24,7 @@ public sealed class RuntimeLifecycleTests
         lease.Dispose();
         preallocated.Dispose();
 
-        NativeMemoryTestMetrics metrics = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics metrics = NativeMemoryTestHooks.Snapshot();
         Assert.Equal(1, metrics.AllocationCount);
         Assert.Equal(0, metrics.ZeroedAllocationCount);
         Assert.Equal(1, metrics.FreeCount);
@@ -433,7 +433,7 @@ public sealed class RuntimeLifecycleTests
                     preLease,
                     policy,
                     doNotLeaseOnDeclaration: true);
-                NativeMemoryTestMetrics before = NativeMemoryTestHooks.Snapshot();
+                NativeMemoryStatistics before = NativeMemoryTestHooks.Snapshot();
 
                 Assert.Equal(NativeOwnerLifecycle.Unleased, pool.CurrentLifecycle);
                 NativeAllocationStateException rentBeforeActivation = Assert.Throws<NativeAllocationStateException>(() => pool.Rent(1, static writer => writer.Fill(default!)));
@@ -480,7 +480,7 @@ public sealed class RuntimeLifecycleTests
         NativeMemoryTestHooks.Reset();
         NativeConcurrentPool<int> pool = new(preLease: 8, doNotLeaseOnDeclaration: true);
         NativeConcurrentArena arena = new(preAllocateBytes: 64, doNotLeaseOnDeclaration: true);
-        NativeMemoryTestMetrics before = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics before = NativeMemoryTestHooks.Snapshot();
 
         pool.Dispose();
         arena.Dispose();
@@ -613,7 +613,7 @@ public sealed class RuntimeLifecycleTests
         NativeMemoryTestHooks.Reset();
         DetachOneGeneration();
 
-        NativeMemoryTestMetrics detached = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics detached = NativeMemoryTestHooks.Snapshot();
         Assert.Equal(0, detached.FreeCount);
         Assert.Equal(1, detached.DetachedGenerationCount);
 
@@ -1060,19 +1060,19 @@ public sealed class RuntimeLifecycleTests
         {
             foreach (int reservationUnits in new[] { 0, 4 })
             {
-                NativeMemoryTestMetrics poolBefore = NativeMemoryTestHooks.Snapshot();
+                NativeMemoryStatistics poolBefore = NativeMemoryTestHooks.Snapshot();
                 NativeConcurrentPool<int> pool = new(reservationUnits, policy);
                 ConcurrentPooled<int> lease = pool.Rent(reservationUnits == 0 ? 1 : 3, static writer => writer.Fill(default!));
                 lease.Dispose();
                 pool.Dispose();
-                NativeMemoryTestMetrics poolAfter = NativeMemoryTestHooks.Snapshot();
+                NativeMemoryStatistics poolAfter = NativeMemoryTestHooks.Snapshot();
                 Assert.True(poolAfter.AllocationCount > poolBefore.AllocationCount);
                 // A concurrent pool keeps nothing for reuse, so disposal frees its
                 // storage under either policy.
                 Assert.True(poolAfter.FreeCount > poolBefore.FreeCount);
                 Assert.Equal(poolBefore.DetachedGenerationCount, poolAfter.DetachedGenerationCount);
 
-                NativeMemoryTestMetrics regionBefore = NativeMemoryTestHooks.Snapshot();
+                NativeMemoryStatistics regionBefore = NativeMemoryTestHooks.Snapshot();
                 bool reusesKernel = policy == NativeMemoryReturn.Reuse
                     && NativeRegionKernel.HasReusableKernelForTest;
                 NativeRegion region = new((nuint)(reservationUnits * sizeof(long)), policy);
@@ -1080,7 +1080,7 @@ public sealed class RuntimeLifecycleTests
                 local.Access(static span => span[0] = 8);
 
                 region.Dispose();
-                NativeMemoryTestMetrics regionAfter = NativeMemoryTestHooks.Snapshot();
+                NativeMemoryStatistics regionAfter = NativeMemoryTestHooks.Snapshot();
                 Assert.True(reusesKernel || regionAfter.AllocationCount > regionBefore.AllocationCount);
                 if (policy == NativeMemoryReturn.Free)
                 {
@@ -1173,20 +1173,20 @@ public sealed class RuntimeLifecycleTests
     {
         NativeConcurrentPool<int> pool = new();
         ConcurrentPooled<int> pooled = pool.Rent(1, static writer => writer.Fill(default!));
-        NativeMemoryTestMetrics before = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics before = NativeMemoryTestHooks.Snapshot();
         Assert.IsType<ArgumentNullException>(CaptureNullPooledCallback(pooled, read: false));
         Assert.IsType<ArgumentNullException>(CaptureNullPooledCallback(pooled, read: true));
-        NativeMemoryTestMetrics afterPooled = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics afterPooled = NativeMemoryTestHooks.Snapshot();
         Assert.Equal(before.OutstandingNativeBytes, afterPooled.OutstandingNativeBytes);
         pooled.Dispose();
         pool.Dispose();
 
         NativeRegion region = new();
         Local<int> local = region.Lease<int>(1, static writer => writer.Fill(default!));
-        NativeMemoryTestMetrics beforeLocal = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics beforeLocal = NativeMemoryTestHooks.Snapshot();
         Assert.IsType<ArgumentNullException>(CaptureNullLocalCallback(local, read: false));
         Assert.IsType<ArgumentNullException>(CaptureNullLocalCallback(local, read: true));
-        NativeMemoryTestMetrics afterLocal = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics afterLocal = NativeMemoryTestHooks.Snapshot();
         Assert.Equal(beforeLocal.OutstandingNativeBytes, afterLocal.OutstandingNativeBytes);
         region.Dispose();
     }
@@ -1200,7 +1200,7 @@ public sealed class RuntimeLifecycleTests
         ConcurrentPooled<long> lease = pool.Rent(4, static writer => writer.Fill(default!));
         long allocatedBytes = NativeMemoryTestHooks.Snapshot().OutstandingNativeBytes;
         pool.ReturnMemoryToGarbageCollector();
-        NativeMemoryTestMetrics detached = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics detached = NativeMemoryTestHooks.Snapshot();
         Assert.True(allocatedBytes > 0);
         Assert.Equal(allocatedBytes, detached.DetachedNativeBytes);
         Assert.Equal(allocatedBytes, detached.OutstandingNativeBytes);

@@ -119,7 +119,7 @@ public sealed class NativePreparedPageMeasurementTests
         {
             NativeMemoryTestHooks.FailNextAllocation();
             Assert.Throws<NativeAllocationFailedException>(() => NativePreparedPageMeasurement.Run(PreparedPageImplementation.PreparedBudget, 1));
-            NativeMemoryTestMetrics metrics = NativeMemoryTestHooks.Snapshot();
+            NativeMemoryStatistics metrics = NativeMemoryTestHooks.Snapshot();
             Assert.Equal(metrics.AllocationCount, metrics.FreeCount);
             Assert.Equal(0, metrics.OutstandingNativeBytes);
         }

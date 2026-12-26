@@ -191,7 +191,7 @@ public sealed class ArenaLifecycleTests
 
         arena.RecycleScoped();
 
-        NativeMemoryTestMetrics afterRecycle = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics afterRecycle = NativeMemoryTestHooks.Snapshot();
         Assert.Equal(0, afterRecycle.StorageClearCount);
         Assert.Equal(0, afterRecycle.StorageClearBytes);
         Assert.Equal(0, afterRecycle.WrittenClearBytes);
@@ -337,10 +337,10 @@ public sealed class ArenaLifecycleTests
     public void DelayedActivationIsAllocationFreeAndFailureAtomicForPoolAndArena()
     {
         NativeMemoryTestHooks.Reset();
-        NativeMemoryTestMetrics before = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics before = NativeMemoryTestHooks.Snapshot();
         NativeConcurrentPool<string> pool = new(preLease: 4, doNotLeaseOnDeclaration: true);
         NativeConcurrentArena arena = new(preAllocateBytes: 64, doNotLeaseOnDeclaration: true);
-        NativeMemoryTestMetrics afterConstruction = NativeMemoryTestHooks.Snapshot();
+        NativeMemoryStatistics afterConstruction = NativeMemoryTestHooks.Snapshot();
 
         Assert.Equal(before.AllocationCount, afterConstruction.AllocationCount);
         Assert.Equal(NativeOwnerLifecycle.Unleased, pool.CurrentLifecycle);
@@ -394,7 +394,7 @@ public sealed class ArenaLifecycleTests
             {
                 NativeMemoryTestHooks.Reset();
                 NativeConcurrentArena arena = new(reservation, policy, doNotLeaseOnDeclaration: true);
-                NativeMemoryTestMetrics before = NativeMemoryTestHooks.Snapshot();
+                NativeMemoryStatistics before = NativeMemoryTestHooks.Snapshot();
 
                 Assert.Throws<NativeAllocationStateException>(() => arena.Scratch<int>(1, static writer => writer.Fill(default!)));
                 Assert.Throws<NativeAllocationStateException>(() => arena.ScratchScoped<int>(1, static writer => writer.Fill(default!)));

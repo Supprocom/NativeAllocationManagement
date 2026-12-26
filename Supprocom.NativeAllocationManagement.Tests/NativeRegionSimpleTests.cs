@@ -52,7 +52,7 @@ public sealed class NativeRegionSimpleTests
         _ = warm.Read(static view => view[0]);
         _ = warm.Process(0, ProcessIteration);
 
-        NativeMemoryTestMetrics beforeMetrics =
+        NativeMemoryStatistics beforeMetrics =
             NativeMemoryTestHooks.Snapshot();
         long beforeBytes = GC.GetAllocatedBytesForCurrentThread();
         long checksum = 0;
@@ -66,7 +66,7 @@ public sealed class NativeRegionSimpleTests
 
         long allocatedBytes =
             GC.GetAllocatedBytesForCurrentThread() - beforeBytes;
-        NativeMemoryTestMetrics afterMetrics =
+        NativeMemoryStatistics afterMetrics =
             NativeMemoryTestHooks.Snapshot();
 
         Assert.Equal(0, allocatedBytes);

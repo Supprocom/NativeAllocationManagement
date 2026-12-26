@@ -12,7 +12,7 @@ public sealed class NativeWorkspaceTests
         try
         {
             using NativeWorkspace<int> workspace = new(preLease: 256);
-            NativeMemoryTestMetrics reserved =
+            NativeMemoryStatistics reserved =
                 NativeMemoryTestHooks.Snapshot();
 
             Assert.Equal(1, reserved.AllocationCount);
@@ -32,7 +32,7 @@ public sealed class NativeWorkspaceTests
                 Assert.Equal(0, workspace.Length);
             }
 
-            NativeMemoryTestMetrics reused =
+            NativeMemoryStatistics reused =
                 NativeMemoryTestHooks.Snapshot();
             Assert.Equal(
                 reserved.AllocationCount,
@@ -40,7 +40,7 @@ public sealed class NativeWorkspaceTests
             Assert.Equal(0, reused.FreeCount);
             workspace.Dispose();
 
-            NativeMemoryTestMetrics released =
+            NativeMemoryStatistics released =
                 NativeMemoryTestHooks.Snapshot();
             Assert.Equal(1, released.FreeCount);
             Assert.Equal(0, released.OutstandingNativeBytes);
@@ -62,7 +62,7 @@ public sealed class NativeWorkspaceTests
             Assert.Throws<NativeAllocationFailedException>(
                 CreateWorkspaceAfterInjectedFailure);
 
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             Assert.Equal(0, metrics.AllocationCount);
             Assert.Equal(0, metrics.FreeCount);
@@ -304,7 +304,7 @@ public sealed class NativeWorkspaceTests
                         return Sum(values);
                     },
                     default));
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             Assert.Equal(1, metrics.AllocationCount);
             Assert.Equal(1, metrics.FreeCount);
@@ -352,7 +352,7 @@ public sealed class NativeWorkspaceTests
             CollectUntilDead(abandoned);
 
             Assert.False(abandoned.IsAlive);
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             Assert.Equal(1, metrics.AllocationCount);
             Assert.Equal(1, metrics.FreeCount);
@@ -378,7 +378,7 @@ public sealed class NativeWorkspaceTests
             }
 
             Assert.NotEqual(0, checksum);
-            NativeMemoryTestMetrics active =
+            NativeMemoryStatistics active =
                 NativeMemoryTestHooks.Snapshot();
             Assert.Equal(1, active.AllocationCount);
             Assert.Equal(0, active.FreeCount);
@@ -387,7 +387,7 @@ public sealed class NativeWorkspaceTests
                 active.OutstandingNativeBytes);
 
             worker.Dispose();
-            NativeMemoryTestMetrics released =
+            NativeMemoryStatistics released =
                 NativeMemoryTestHooks.Snapshot();
             Assert.Equal(1, released.FreeCount);
             Assert.Equal(0, released.OutstandingNativeBytes);
@@ -502,7 +502,7 @@ public sealed class NativeWorkspaceTests
             WeakReference state = operation();
             ReleaseWorkspaceState(state);
 
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             Assert.Equal(1, metrics.AllocationCount);
             Assert.Equal(1, metrics.FreeCount);

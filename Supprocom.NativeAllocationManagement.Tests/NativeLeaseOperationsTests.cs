@@ -527,7 +527,7 @@ public sealed class NativeLeaseOperationsTests
         InitializeAndVerify(source, arena, initializer);
         Assert.Equal(31, arena.GetStatistics().InitializedPayloadBytes);
         Assert.Equal(31, arena.CaptureDiagnosticSnapshot().PeakInitializedPayloadBytes);
-        NativeMemoryTestMetrics metrics =
+        NativeMemoryStatistics metrics =
             NativeMemoryTestHooks.Snapshot();
         Assert.True(metrics.ReclaimedRangeReuseCount > reuseBefore);
         arena.RecycleScoped();
@@ -847,7 +847,7 @@ public sealed class NativeLeaseOperationsTests
         InitializeAndVerify(source, arena, initializer);
         Assert.Equal(57, arena.GetStatistics().InitializedPayloadBytes);
         Assert.Equal(57, arena.CaptureDiagnosticSnapshot().PeakInitializedPayloadBytes);
-        NativeMemoryTestMetrics metrics =
+        NativeMemoryStatistics metrics =
             NativeMemoryTestHooks.Snapshot();
         Assert.True(metrics.ReclaimedRangeReuseCount > reuseBefore);
         arena.RecycleScoped();

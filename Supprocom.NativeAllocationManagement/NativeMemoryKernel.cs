@@ -231,30 +231,6 @@ internal struct NativeBumpInitializationGroupBuffer
 [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
 internal readonly record struct NativeHandleMetadata(int Length, int Capacity);
 
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-internal readonly record struct NativeMemoryTestMetrics(
-    long AllocationCount,
-    long ZeroedAllocationCount,
-    long FreeCount,
-    long DetachedGenerationCount,
-    long OutstandingNativeBytes,
-    long DetachedNativeBytes,
-    long RetiredNativeBytes,
-    long BumpTraversalVisitCount,
-    long ReusedNativeSegmentCount,
-    long ReclaimedRangeReuseCount,
-    long ReclaimedRangeReuseBytes,
-    long StorageClearCount,
-    long StorageClearBytes,
-    long WrittenClearBytes,
-    long ReallocationCount)
-{
-    internal bool HistoryOverflowed { get; init; }
-    internal long MetricsEpoch { get; init; }
-    internal long CopiedBytes { get; init; }
-    internal long RetainedNativeBytes => OutstandingNativeBytes - DetachedNativeBytes;
-}
-
 /// <summary>Reports physical native storage observed by the NAM runtime.</summary>
 /// <remarks>
 /// Gauges count known NAM-owned backend extents, including headers and padding,
@@ -735,7 +711,7 @@ internal static class NativeMemoryTestHooks
     internal static void RecordDetachedGeneration(long epoch) => NativeMemoryAccounting.RecordDetachedGeneration(epoch);
     internal static void RecordDetachedBytes(nuint bytes, long epoch) => NativeMemoryAccounting.RecordDetachedBytes(bytes, epoch);
     internal static void RecordRetiredBytes(nuint bytes, bool add, long epoch) => NativeMemoryAccounting.RecordRetiredBytes(bytes, add, epoch);
-    internal static NativeMemoryTestMetrics Snapshot() => NativeMemoryAccounting.Snapshot();
+    internal static NativeMemoryStatistics Snapshot() => NativeMemoryAccounting.SnapshotPublic();
     internal static NativeMemoryStatistics SnapshotPublic() => NativeMemoryAccounting.SnapshotPublic();
     internal static void RecordBumpTraversalVisit() => NativeMemoryAccounting.RecordBumpTraversalVisit();
     internal static void RecordReusedNativeSegment() => NativeMemoryAccounting.RecordReusedNativeSegment();

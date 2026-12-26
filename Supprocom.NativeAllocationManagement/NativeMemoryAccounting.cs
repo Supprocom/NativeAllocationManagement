@@ -664,33 +664,6 @@ internal static class NativeMemoryAccounting
         Interlocked.Add(ref _retiredNativeBytes, add ? bytes : -bytes);
     }
 
-    internal static NativeMemoryTestMetrics Snapshot()
-    {
-        NativeHotMetricsSnapshot hot = SnapshotHotMetrics();
-        (long outstanding, _) = ReadOutstanding();
-        return new NativeMemoryTestMetrics(
-            Volatile.Read(ref _allocationCount),
-            Volatile.Read(ref _zeroedAllocationCount),
-            Volatile.Read(ref _freeCount),
-            Volatile.Read(ref _detachedGenerationCount),
-            outstanding,
-            Volatile.Read(ref _detachedNativeBytes),
-            Volatile.Read(ref _retiredNativeBytes),
-            hot.BumpTraversalVisitCount,
-            hot.ReusedNativeSegmentCount,
-            hot.ReclaimedRangeReuseCount,
-            hot.ReclaimedRangeReuseBytes,
-            hot.StorageClearCount,
-            hot.StorageClearBytes,
-            hot.WrittenClearBytes,
-            Volatile.Read(ref _reallocationCount))
-        {
-            HistoryOverflowed = Volatile.Read(ref _historyOverflowed) || hot.HistoryOverflowed,
-            CopiedBytes = hot.CopiedBytes,
-            MetricsEpoch = CurrentMetricsEpoch
-        };
-    }
-
     internal static NativeMemoryStatistics SnapshotPublic()
     {
         NativeHotMetricsSnapshot hot = SnapshotHotMetrics();

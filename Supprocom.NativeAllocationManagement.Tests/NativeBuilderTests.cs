@@ -299,7 +299,7 @@ public sealed class NativeBuilderTests
                     WriteStateValues));
 
             builder.Dispose();
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             KeptStorage.AssertBalanced<int>(metrics);
         }
@@ -433,7 +433,7 @@ public sealed class NativeBuilderTests
 
             builder.Dispose();
             builder.Dispose();
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             KeptStorage.AssertBalanced<int>(metrics);
         }
@@ -806,7 +806,7 @@ public sealed class NativeBuilderTests
 
             first.Dispose();
             second.Dispose();
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             KeptStorage.AssertBalanced<int>(metrics);
         }
@@ -926,7 +926,7 @@ public sealed class NativeBuilderTests
             Assert.Throws<NativeAllocationFailedException>(
                 () => builder.Append(2));
 
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             KeptStorage.AssertBalanced<int>(metrics);
             Assert.Throws<ObjectDisposedException>(
@@ -1000,7 +1000,7 @@ public sealed class NativeBuilderTests
                         return total;
                     }));
             transfer.Dispose();
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             // The transfer's block is parked for the thread's next one, still
             // counted.
@@ -1218,7 +1218,7 @@ public sealed class NativeBuilderTests
             Assert.Throws<NativeAllocationFailedException>(
                 () => new NativeBuilder<int>(preLease: 4));
 
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             Assert.Equal(0, metrics.AllocationCount);
             Assert.Equal(0, metrics.FreeCount);
@@ -1252,7 +1252,7 @@ public sealed class NativeBuilderTests
                 transfer.Dispose();
             }
 
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             Assert.Equal(1, metrics.AllocationCount);
             Assert.Equal(7, metrics.ReallocationCount);
@@ -1433,7 +1433,7 @@ public sealed class NativeBuilderTests
         // next one: it stays outstanding then, and no free is recorded for it.
         internal void AssertBalanced()
         {
-            NativeMemoryTestMetrics metrics =
+            NativeMemoryStatistics metrics =
                 NativeMemoryTestHooks.Snapshot();
             KeptStorage.AssertBalanced<int>(metrics);
         }

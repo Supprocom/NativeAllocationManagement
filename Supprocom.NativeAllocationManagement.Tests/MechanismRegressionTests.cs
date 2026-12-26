@@ -1144,7 +1144,7 @@ public sealed class MechanismRegressionTests
                 _ = arena.Scratch<byte>(4_096, static writer => writer.Fill(default!));
             }
 
-            NativeMemoryTestMetrics metrics = NativeMemoryTestHooks.Snapshot();
+            NativeMemoryStatistics metrics = NativeMemoryTestHooks.Snapshot();
             Assert.True(arena.CurrentBumpTraversalForTest.SegmentCount > 1);
             Assert.True(metrics.BumpTraversalVisitCount <= 128, metrics.ToString());
 
