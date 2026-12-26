@@ -1056,6 +1056,16 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                             state = AnalyzeFinallyRegion(graph, inner, state, emitDiagnostics: false);
                         }
 
+                        // A throw before vs after a scoped acquisition in the same try leaves ScopedPending false or true
+                        // without making an unconditional RecycleScoped in a handler or finally ambiguous.
+                        foreach (OwnerState owner in state.Owners.Values)
+                        {
+                            if (!owner.ScopedPendingAmbiguous)
+                            {
+                                owner.ScopedPendingPreparedOnly = true;
+                            }
+                        }
+
                         yield return ApplyLexicalScopeExit(
                             graph,
                             pair.Key,
@@ -2598,7 +2608,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 if ((present.Length == joining || IsPatternName(symbol))
                     && present.All(transfer => transfer.Status is TransferStatus.Unowned or TransferStatus.Disposed or TransferStatus.Moved))
                 {
-                    merged.Status = TransferStatus.Unowned;
+                    merged.Status = present.All(transfer => transfer.Status == TransferStatus.Moved)
+                        ? TransferStatus.Moved
+                        : present.All(transfer => transfer.Status == TransferStatus.Disposed)
+                            ? TransferStatus.Disposed
+                            : TransferStatus.Unowned;
                     merged.MustEnd = false;
                 }
                 transfers.Add(symbol, merged);
@@ -4725,7 +4739,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             if (operation.IsImplicit
-                && string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal) && builder.Status is TransferStatus.Moved or TransferStatus.Disposed)
+                && string.Equals(operation.TargetMethod.Name, "Dispose", StringComparison.Ordinal)
+                && (builder.Status is TransferStatus.Moved or TransferStatus.Disposed
+                    || builder.Status == TransferStatus.Unowned && builder.HasConstructedControl))
             {
                 return;
             }
@@ -7668,6 +7684,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 IParameterSymbol => true,
                 IFieldSymbol field => IsStableFieldOwner(field),
+                ILocalSymbol => !IsSymbolDeclaredInsideAnalysisRoot(symbol),
                 _ => false
             };
             if (symbol is not null)

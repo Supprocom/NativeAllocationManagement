@@ -160,17 +160,6 @@ public sealed class CatchFlowAnalyzerTests
         """
         try
         {
-            lease?.Dispose();
-        }
-        catch (InvalidOperationException)
-        {
-            Log();
-        }
-        """)]
-    [InlineData(
-        """
-        try
-        {
             _ = lease.Length;
         }
         catch (InvalidOperationException)
@@ -196,4 +185,19 @@ public sealed class CatchFlowAnalyzerTests
         """)]
     public async Task CorrectHandlerStaysSilent(string body) =>
         Assert.Empty(await FlowGapTestSource.DiagnosticsAsync(Rent + body));
+
+    [Fact]
+    public async Task NullableLeaseConditionalDisposeInTryStaysSilent() =>
+        Assert.Empty(await FlowGapTestSource.DiagnosticsAsync(
+            """
+            Pooled<int>? lease = pool.Rent(4, static writer => writer.Fill(0));
+            try
+            {
+                lease?.Dispose();
+            }
+            catch (InvalidOperationException)
+            {
+                Log();
+            }
+            """));
 }

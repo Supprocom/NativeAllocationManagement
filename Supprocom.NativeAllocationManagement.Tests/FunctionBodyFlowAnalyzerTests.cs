@@ -68,13 +68,13 @@ public sealed class FunctionBodyFlowAnalyzerTests
     [InlineData(
         """
         using NativeRegion region = new();
-        void Fill()
+        void Fill(NativeRegion target)
         {
-            Local<int> values = region.Lease<int>(4, 0);
+            Local<int> values = target.Lease<int>(4, 0);
             _ = values.Length;
         }
 
-        Fill();
+        Fill(region);
         """)]
     [InlineData(
         """
