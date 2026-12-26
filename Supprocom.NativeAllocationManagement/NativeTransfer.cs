@@ -196,11 +196,18 @@ internal partial class NativeTransferControl<T>
     private NativeBlockSlot _block;
     private int _length;
     private int _capacity;
+    // _operationAdmission packs: bit 31 closed for retirement/move/pin,
+    // bit 30 gate held during shared-entry version check and increment,
+    // bits 0-29 active shared borrow count.
+    private const int SharedClosedBit = int.MinValue;
+    private const int SharedGateBit = 1 << 30;
+    private const int SharedCountMask = SharedGateBit - 1;
     private int _operationAdmission;
-    // One borrow at a time enters here with a CAS and leaves with a store; a
-    // second concurrent borrow uses _operationAdmission. Every check of active
-    // borrows reads both.
-    private int _loneBorrow;
+    // One borrow at a time enters here with a CAS of its authorityVersion
+    // (versions start at 1, so 0 means free) and leaves with a store; a second
+    // concurrent borrow uses _operationAdmission. A borrow in this slot counts
+    // only when it matches the version being moved, disposed, or finalized.
+    private long _loneBorrow;
     private long _claim = 1L << StateBits;
     private int _peakBorrows;
     private bool _borrowed;
@@ -312,7 +319,7 @@ internal partial class NativeTransferControl<T>
             PayloadReturnCount = returned ? 1 : 0,
             PayloadReturnFailureCount = Volatile.Read(ref _returnFailures),
             HistoryOverflowed = Volatile.Read(ref _historyOverflowed),
-            ControlFieldBytes = 3L * IntPtr.Size + 3L * sizeof(long) + 6L * sizeof(int) + 5L * sizeof(bool) + Unsafe.SizeOf<NativeBlockSlot>()
+            ControlFieldBytes = 3L * IntPtr.Size + 4L * sizeof(long) + 5L * sizeof(int) + 5L * sizeof(bool) + Unsafe.SizeOf<NativeBlockSlot>()
         };
     }
 
@@ -547,7 +554,7 @@ internal partial class NativeTransferControl<T>
         // The claim above and an entering callback's admission CAS or
         // increment are both full fences, so either that callback sees Disposing
         // and leaves, or this read sees it. Admission needs no separate close here.
-        if (BorrowsRemainActive())
+        if (BorrowsRemainActive(authorityVersion))
         {
             PublishControlState(Active);
             throw new InvalidOperationException(
@@ -576,7 +583,7 @@ internal partial class NativeTransferControl<T>
             }
             else
             {
-                NativeOperationAdmission.Open(ref _operationAdmission);
+                OpenSharedAdmission();
                 PublishControlState(Active);
             }
             throw;
@@ -685,30 +692,32 @@ internal partial class NativeTransferControl<T>
             _block.OwnerId,
             operation);
 
-    private protected int ActiveBorrows =>
-        NativeOperationAdmission.Count(ref _operationAdmission) + Volatile.Read(ref _loneBorrow);
+    private protected int ActiveBorrows => ActiveBorrowsFor(CurrentAuthorityVersion);
+
+    private int ActiveBorrowsFor(long authorityVersion) =>
+        ReadSharedCountAfterGate() + (Volatile.Read(ref _loneBorrow) == authorityVersion ? 1 : 0);
 
     // Called after the state left Active, so no borrow can newly enter. A
     // borrow still counted may be an alias that passed its first check before
     // that change and is about to refuse itself: wait a few microseconds for
     // it before treating it as an active callback.
-    private protected bool BorrowsRemainActive()
+    private protected bool BorrowsRemainActive(long authorityVersion)
     {
-        if (ActiveBorrows == 0)
+        if (ActiveBorrowsFor(authorityVersion) == 0)
         {
             return false;
         }
 
-        return WaitForRefusedBorrows();
+        return WaitForRefusedBorrows(authorityVersion);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool WaitForRefusedBorrows()
+    private bool WaitForRefusedBorrows(long authorityVersion)
     {
         for (int attempt = 0; attempt < 64; attempt++)
         {
             Thread.SpinWait(8);
-            if (ActiveBorrows == 0)
+            if (ActiveBorrowsFor(authorityVersion) == 0)
             {
                 return false;
             }
@@ -727,7 +736,7 @@ internal partial class NativeTransferControl<T>
             NativeTransferRacesForTest.Run(NativeTransferRacesForTest.AfterActiveCheck);
         }
 
-        if (Interlocked.CompareExchange(ref _loneBorrow, 1, 0) == 0)
+        if (Interlocked.CompareExchange(ref _loneBorrow, authorityVersion, 0) == 0)
         {
             if (Volatile.Read(ref _claim) == Word(authorityVersion, Active))
             {
@@ -735,7 +744,7 @@ internal partial class NativeTransferControl<T>
                 return true;
             }
 
-            LeaveRefusedLoneBorrow(operation);
+            LeaveRefusedLoneBorrow(authorityVersion, operation);
         }
 
         EnterSharedTransferOperation(authorityVersion, operation);
@@ -743,44 +752,68 @@ internal partial class NativeTransferControl<T>
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void LeaveRefusedLoneBorrow(string operation)
+    private void LeaveRefusedLoneBorrow(long authorityVersion, string operation)
     {
-        Interlocked.Exchange(ref _loneBorrow, 0);
+        Interlocked.CompareExchange(ref _loneBorrow, 0, authorityVersion);
         int state = CurrentControlState;
         if (state == Retiring)
         {
             CompleteRetirement();
         }
 
-        ThrowInactive(operation, state == Active ? Moved : state);
+        ThrowInactive(operation, Refused(state));
     }
 
-    // A borrow while another one holds the lone slot.
+    // A borrow while another one holds the lone slot. The gate keeps the
+    // version check and increment atomic so a stale copy never increments the
+    // count seen by a newer owner.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void EnterSharedTransferOperation(long authorityVersion, string operation)
     {
-        int enteredCount = Interlocked.Increment(ref _operationAdmission);
-        if (enteredCount <= 0)
+        int state = AcquireSharedGate();
+        long claim = Volatile.Read(ref _claim);
+        if ((state & SharedClosedBit) != 0)
         {
-            RefuseSharedEntry(enteredCount, operation);
+            if (claim == Word(authorityVersion, Retiring))
+            {
+                if ((state & SharedCountMask) == SharedCountMask)
+                {
+                    Interlocked.And(ref _operationAdmission, ~SharedGateBit);
+                    throw new InvalidOperationException(
+                        "The native operation count reached its limit.");
+                }
+
+                Interlocked.Add(ref _operationAdmission, 1 - SharedGateBit);
+                RefuseSharedEntry(operation);
+            }
+
+            Interlocked.And(ref _operationAdmission, ~SharedGateBit);
+            ThrowInactive(operation, Refused(StateOf(claim)));
         }
 
-        long claim = Volatile.Read(ref _claim);
         if (claim == Word(authorityVersion, Active))
         {
-            RecordPeakBorrows(enteredCount + 1);
+            if ((state & SharedCountMask) == SharedCountMask)
+            {
+                Interlocked.And(ref _operationAdmission, ~SharedGateBit);
+                throw new InvalidOperationException(
+                    "The native operation count reached its limit.");
+            }
+
+            int released = Interlocked.Add(ref _operationAdmission, 1 - SharedGateBit);
+            RecordPeakBorrows((released & SharedCountMask) + 1);
             return;
         }
 
-        ExitSharedTransferOperation();
+        Interlocked.And(ref _operationAdmission, ~SharedGateBit);
         ThrowInactive(operation, Refused(StateOf(claim)));
     }
 
-    // A closed admission refused this borrow. Its increment is taken back at
-    // once, but the last borrow of a retiring transfer may have counted it and
-    // left the retirement to this decrement.
+    // A closed admission refused this borrow of the retiring version. Its
+    // increment is taken back at once, but the last borrow may have counted it
+    // and left retirement to this decrement.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void RefuseSharedEntry(int entered, string operation)
+    private void RefuseSharedEntry(string operation)
     {
         if (NativeTransferRacesForTest.Enabled)
         {
@@ -788,12 +821,6 @@ internal partial class NativeTransferControl<T>
         }
 
         Interlocked.Decrement(ref _operationAdmission);
-        if (entered == int.MinValue)
-        {
-            throw new InvalidOperationException(
-                "The native operation count reached its limit.");
-        }
-
         int state = CurrentControlState;
         if (state == Retiring)
         {
@@ -801,6 +828,84 @@ internal partial class NativeTransferControl<T>
         }
 
         ThrowInactive(operation, state);
+    }
+
+    private int AcquireSharedGate()
+    {
+        int observed = Volatile.Read(ref _operationAdmission);
+        SpinWait wait = default;
+        while (true)
+        {
+            if ((observed & SharedGateBit) == 0)
+            {
+                int claimed = observed | SharedGateBit;
+                int prior = Interlocked.CompareExchange(ref _operationAdmission, claimed, observed);
+                if (prior == observed)
+                {
+                    return claimed;
+                }
+
+                observed = prior;
+            }
+            else
+            {
+                wait.SpinOnce(-1);
+                observed = Volatile.Read(ref _operationAdmission);
+            }
+        }
+    }
+
+    private int ReadSharedCountAfterGate()
+    {
+        int observed = Volatile.Read(ref _operationAdmission);
+        if ((observed & SharedGateBit) == 0)
+        {
+            return observed & SharedCountMask;
+        }
+
+        SpinWait wait = default;
+        do
+        {
+            wait.SpinOnce(-1);
+            observed = Volatile.Read(ref _operationAdmission);
+        }
+        while ((observed & SharedGateBit) != 0);
+        return observed & SharedCountMask;
+    }
+
+    private int CloseSharedAndReadCount()
+    {
+        int observed = Interlocked.Or(ref _operationAdmission, SharedClosedBit);
+        if ((observed & SharedGateBit) == 0)
+        {
+            return observed & SharedCountMask;
+        }
+
+        SpinWait wait = default;
+        do
+        {
+            wait.SpinOnce(-1);
+            observed = Volatile.Read(ref _operationAdmission);
+        }
+        while ((observed & SharedGateBit) != 0);
+        return observed & SharedCountMask;
+    }
+
+    private void OpenSharedAdmission() =>
+        Interlocked.And(ref _operationAdmission, ~SharedClosedBit);
+
+    private int ExitSharedAdmission()
+    {
+        int exited = Interlocked.Decrement(ref _operationAdmission);
+        int count = exited & SharedCountMask;
+        if (count == SharedCountMask)
+        {
+            Interlocked.Increment(ref _operationAdmission);
+            throw new InvalidOperationException(
+                "The native operation count is already zero.");
+        }
+
+        return count;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -837,8 +942,7 @@ internal partial class NativeTransferControl<T>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ExitSharedTransferOperation()
     {
-        int remaining =
-            NativeOperationAdmission.Exit(ref _operationAdmission);
+        int remaining = ExitSharedAdmission();
         if (remaining == 0
             && CurrentControlState == Retiring)
         {
@@ -853,15 +957,16 @@ internal partial class NativeTransferControl<T>
     // and completes the retirement itself.
     private void CompleteRetirement()
     {
-        if (NativeOperationAdmission.Count(ref _operationAdmission) != 0)
+        long version = CurrentAuthorityVersion;
+        if (ReadSharedCountAfterGate() != 0)
         {
             return;
         }
 
-        if (Volatile.Read(ref _loneBorrow) != 0)
+        if (Volatile.Read(ref _loneBorrow) == version)
         {
             Interlocked.MemoryBarrierProcessWide();
-            if (Volatile.Read(ref _loneBorrow) != 0)
+            if (Volatile.Read(ref _loneBorrow) == version)
             {
                 return;
             }
@@ -883,8 +988,8 @@ internal partial class NativeTransferControl<T>
             ThrowInactive(nameof(Move), Refused(found));
         }
 
-        if (NativeOperationAdmission.Close(ref _operationAdmission) + Volatile.Read(ref _loneBorrow) != 0
-            && BorrowsRemainActive())
+        if (CloseSharedAndReadCount() + (Volatile.Read(ref _loneBorrow) == authorityVersion ? 1 : 0) != 0
+            && BorrowsRemainActive(authorityVersion))
         {
             try
             {
@@ -942,8 +1047,8 @@ internal partial class NativeTransferControl<T>
     private void PublishMove(long authorityVersion)
     {
         // Clear only the closed bit: an alias of the old version that is
-        // stepping out of a refused entry still holds its increment.
-        NativeOperationAdmission.Open(ref _operationAdmission);
+        // stepping out of a refused entry or holding the gate keeps its bits.
+        OpenSharedAdmission();
         NativeMemoryBudget? budget = _kernel?.BudgetForSharing ?? _block.Budget;
         TraceOwnership(budget, NativeMemoryTraceKind.Moved);
         Volatile.Write(ref _claim, Word(authorityVersion, Active));
@@ -1050,7 +1155,8 @@ internal partial class NativeTransferControl<T>
             return;
         }
 
-        if (NativeOperationAdmission.Close(ref _operationAdmission) + Volatile.Read(ref _loneBorrow) != 0
+        long version = CurrentAuthorityVersion;
+        if (CloseSharedAndReadCount() + (Volatile.Read(ref _loneBorrow) == version ? 1 : 0) != 0
             || !ReturnStorageFromFinalizer())
         {
             PublishControlState(Retiring);
@@ -1130,7 +1236,8 @@ internal partial class NativeTransferControl<T>
         _capacity = 0;
         // _loneBorrow is not reset: it is zero once disposal succeeded, and a
         // stale borrow refused since then clears only the slot it took.
-        NativeOperationAdmission.Reset(ref _operationAdmission);
+        // Clear only the closed bit so a stale reader holding the gate keeps its bit.
+        OpenSharedAdmission();
         _peakBorrows = 0;
         _borrowed = false;
         _returnFailures = 0;

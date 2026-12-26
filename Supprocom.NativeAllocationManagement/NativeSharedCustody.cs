@@ -20,7 +20,7 @@ internal partial class NativeTransferControl<T> where T : unmanaged
         // The claim and an entering unique callback's admission CAS or
         // increment are both full fences: the callback sees Moving and leaves,
         // or this sees it.
-        if (BorrowsRemainActive())
+        if (BorrowsRemainActive(authorityVersion))
         {
             PublishControlState(Active);
             return false;
@@ -40,10 +40,10 @@ internal partial class NativeTransferControl<T> where T : unmanaged
     {
         _sharingControl = control;
         if (!TryClaim(authorityVersion, Active, Moving, out int found)) ThrowInactive("NativeShared.Pin", Refused(found));
-        if (NativeOperationAdmission.Close(ref _operationAdmission) + Volatile.Read(ref _loneBorrow) != 0
-            && BorrowsRemainActive())
+        if (CloseSharedAndReadCount() + (Volatile.Read(ref _loneBorrow) == authorityVersion ? 1 : 0) != 0
+            && BorrowsRemainActive(authorityVersion))
         {
-            NativeOperationAdmission.Open(ref _operationAdmission);
+            OpenSharedAdmission();
             PublishControlState(Active);
             throw new InvalidOperationException("Shared custody cannot begin during an entered unique callback.");
         }
@@ -84,7 +84,7 @@ internal partial class NativeTransferControl<T> where T : unmanaged
         }
         catch
         {
-            NativeOperationAdmission.Open(ref _operationAdmission);
+            OpenSharedAdmission();
             PublishControlState(Active);
             throw;
         }
