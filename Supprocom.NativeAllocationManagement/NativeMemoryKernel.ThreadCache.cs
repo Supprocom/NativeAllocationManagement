@@ -90,7 +90,7 @@ internal sealed partial class NativeOwnerKernel
         {
             if (cache.NextId <= cache.LastId && cache.TakeFree(length) is NativeAllocation allocation)
             {
-                long allocationId = PublishCachedLease(cache, allocation, length, value, fill: true);
+                long allocationId = PublishCachedLease(cache, allocation, length, value, fill: true, fromFree: true);
                 cache.Exit();
                 return new NativePoolLease(allocationId, allocation);
             }
@@ -521,7 +521,7 @@ internal sealed partial class NativeOwnerKernel
                 && (!fill || (nuint)length * StorageSize<T>() <= InWindowFillBytes)
                 && cache.TakeFree(length) is NativeAllocation allocation)
             {
-                long allocationId = PublishCachedLease(cache, allocation, length, value, fill);
+                long allocationId = PublishCachedLease(cache, allocation, length, value, fill, fromFree: true);
                 cache.Exit();
                 return new NativePoolLease(allocationId, allocation);
             }
@@ -547,7 +547,7 @@ internal sealed partial class NativeOwnerKernel
                 && (!fill || (nuint)length * StorageSize<T>() <= InWindowFillBytes)
                 && TakeReturnedTransfer(cache, length) is NativeAllocation returned)
             {
-                long returnedId = PublishCachedLease(cache, returned, length, value, fill);
+                long returnedId = PublishCachedLease(cache, returned, length, value, fill, fromFree: false);
                 returned.TransferOwner = cache;
                 cache.Exit();
                 return new NativePoolLease(returnedId, returned);
@@ -582,7 +582,7 @@ internal sealed partial class NativeOwnerKernel
                     // transferable rent in place on the transfer list.
                     if (transferable && inWindow && TakeReturnedTransfer(cache, length) is NativeAllocation returned)
                     {
-                        long returnedId = PublishCachedLease(cache, returned, length, value, fill);
+                        long returnedId = PublishCachedLease(cache, returned, length, value, fill, fromFree: false);
                         returned.TransferOwner = cache;
                         cache.Exit();
                         return new NativePoolLease(returnedId, returned);
@@ -593,7 +593,7 @@ internal sealed partial class NativeOwnerKernel
                     {
                         if (inWindow)
                         {
-                            long allocationId = PublishCachedLease(cache, allocation, length, value, fill);
+                            long allocationId = PublishCachedLease(cache, allocation, length, value, fill, fromFree: false);
                             if (transferable)
                             {
                                 MoveToTransfers(cache, allocation);
@@ -649,12 +649,21 @@ internal sealed partial class NativeOwnerKernel
     // Begins, fills and publishes a cached lease in one busy window: no
     // initializer runs, so the lease never shows as initializing.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private long PublishCachedLease<T>(NativePoolThreadCache cache, NativeAllocation allocation, int length, T value, bool fill)
+    private long PublishCachedLease<T>(NativePoolThreadCache cache, NativeAllocation allocation, int length, T value, bool fill, bool fromFree)
     {
         NativeSlab slab = allocation.Slab!;
         long allocationId = cache.NextId++;
         nuint storageBytes = (nuint)length * StorageSize<T>();
-        allocation.ResetCached(allocationId, length, storageBytes, NativeAllocationLifecycle.Active);
+        // fromFree is a constant at the callers that took the record with TakeFree.
+        if (fromFree)
+        {
+            allocation.ResetFree(allocationId, length, storageBytes, NativeAllocationLifecycle.Active);
+        }
+        else
+        {
+            allocation.ResetCached(allocationId, length, storageBytes, NativeAllocationLifecycle.Active);
+        }
+
         if (slab.HasBeenUsed)
         {
             NativeMemoryAccounting.RecordReusedNativeSegment();
@@ -896,7 +905,7 @@ internal sealed partial class NativeOwnerKernel
                 && (nuint)length * StorageSize<T>() <= InWindowFillBytes
                 && found.TakeFree(length) is NativeAllocation taken)
             {
-                allocationId = PublishCachedLease(found, taken, length, value, fill: true);
+                allocationId = PublishCachedLease(found, taken, length, value, fill: true, fromFree: true);
                 taken.EnterOwnerOperation();
                 found.ActiveOperations++;
                 epoch = found.FoldEpoch;
