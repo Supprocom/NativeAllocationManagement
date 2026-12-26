@@ -28,12 +28,16 @@ public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
         CancellationToken cancellationToken = context.CancellationToken;
         SyntaxNode? root = await context.Document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
         SemanticModel? model = await context.Document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+        // UGG override: UGG3105
+        // Why: A document without a syntax tree or a semantic model has nothing a fix could change.
         if (root is null || model is null) return;
         foreach (Diagnostic diagnostic in context.Diagnostics)
         {
             cancellationToken.ThrowIfCancellationRequested();
             SyntaxNode node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
             LocalDeclarationStatementSyntax? declaration = node.FirstAncestorOrSelf<LocalDeclarationStatementSyntax>();
+            // UGG override: UGG3105
+            // Why: A declaration that cannot take a using gets no fix offered, and its diagnostic stays.
             if (declaration is null || !CanAddUsing(declaration, model, cancellationToken)) continue;
             LocalDeclarationStatementSyntax replacement = declaration
                 .WithUsingKeyword(SyntaxFactory.Token(SyntaxKind.UsingKeyword).WithTrailingTrivia(SyntaxFactory.Space))
@@ -47,6 +51,8 @@ public sealed class NativeOwnershipCodeFixProvider : CodeFixProvider
 
     private static bool CanAddUsing(LocalDeclarationStatementSyntax declaration, SemanticModel model, CancellationToken cancellationToken)
     {
+        // UGG override: UGG7001
+        // Why: The fix adds using to a declaration of one variable; with more, each would need its own proof.
         if (declaration.Parent is not BlockSyntax scope || declaration.Declaration.Variables.Count != 1
             || !declaration.UsingKeyword.IsKind(SyntaxKind.None) || !declaration.AwaitKeyword.IsKind(SyntaxKind.None)
             || declaration.Modifiers.Count != 0 || declaration.Declaration.Variables[0].Initializer is null) return false;

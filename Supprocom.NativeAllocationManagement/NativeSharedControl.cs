@@ -14,6 +14,8 @@ namespace Supprocom.NativeAllocationManagement;
 // reader's: a stale reader can only complete the current lifetime's release.
 internal sealed class NativeSharedControl<T> where T : unmanaged
 {
+    // UGG override: UGG7001
+    // Why: A thread keeps this many idle controls of one element type; more would keep more memory for each thread.
     private const int ParkCapacity = 8;
     private static readonly int s_parkedSlot = NativeThreadState.AllocateTypedSlot();
 
@@ -43,6 +45,8 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
     // by their binding slot, each on its own cache line, so threads reading
     // through their own bindings do not take one line from each other; the
     // reader count is the sum. With one, the count is this field.
+    // UGG override: UGG7001
+    // Why: Readers share stripes beyond this number, so it never limits how many can read.
     private const int MaxReaderStripes = 8;
     private int _activeReads;
     private readonly ReaderStripe[]? _readers;
@@ -75,8 +79,12 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
         _weakBank = preparation.WeakBindingCount == 0 ? NativeSharingBindingBank.Empty : new(preparation.WeakBindingCount);
         _strong = _strongBank;
         _weak = _weakBank;
+        // UGG override: UGG7001
+        // Why: There is at least one stripe and at most the maximum; binding slots beyond that share stripes and are still counted.
         int stripes = (int)System.Numerics.BitOperations.RoundUpToPowerOf2(
             (uint)Math.Clamp(preparation.StrongBindingCount, 1, MaxReaderStripes));
+        // UGG override: UGG7001
+        // Why: With one stripe the count of the control itself is used.
         if (stripes > 1)
         {
             _readers = new ReaderStripe[stripes];
@@ -172,6 +180,8 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
 
     // Weak references to returned payloads, recycled on the thread that
     // returned them so that preparing weak bindings allocates no GC handle.
+    // UGG override: UGG7001
+    // Why: A thread keeps at most this many weak references for reuse; further ones are left to the garbage collector.
     private const int PayloadReferencePoolCapacity = 4;
 
     [ThreadStatic]
@@ -193,7 +203,11 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
         int count = t_payloadReferenceCount;
         if (count != 0)
         {
+            // UGG override: UGG4003
+            // Why: The count is above zero only after a reference was stored, which created the array.
             WeakReference<NativeTransferControl<T>>?[] pool = t_payloadReferences!;
+            // UGG override: UGG4003
+            // Why: Every slot below this thread's count holds a reference, and only this thread changes the array.
             WeakReference<NativeTransferControl<T>> reference = pool[--count]!;
             pool[count] = null;
             t_payloadReferenceCount = count;
@@ -213,6 +227,8 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
     {
         int count = t_payloadReferenceCount;
         if (count == PayloadReferencePoolCapacity) return;
+        // UGG override: UGG4003
+        // Why: The kept weak reference is emptied so that it no longer names the returned payload; reuse sets a new target.
         reference.SetTarget(null!);
         (t_payloadReferences ??= new WeakReference<NativeTransferControl<T>>?[PayloadReferencePoolCapacity])[count] = reference;
         t_payloadReferenceCount = count + 1;
@@ -412,6 +428,8 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
 
     // Any slot maps into the stripes, so no bounds check reads the array header.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    // UGG override: UGG4003
+    // Why: The state tested before this statement is set together with this field.
     private ref int ReaderCount(int slot) =>
         ref _readerMask == 0
             ? ref _activeReads
@@ -426,6 +444,8 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
                 return Volatile.Read(ref _activeReads);
             }
 
+            // UGG override: UGG4003
+            // Why: The state tested before this statement is set together with this field.
             ref ReaderStripe stripe = ref MemoryMarshal.GetArrayDataReference(_readers!);
             int active = Volatile.Read(ref stripe.Count);
             for (int index = 1; index <= _readerMask; index++)
@@ -619,6 +639,8 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
             // is the likeliest to come back.
             if (Count == ParkCapacity)
             {
+                // UGG override: UGG7001
+                // Why: The oldest entry leaves, and the others move down by one.
                 Array.Copy(_items, 1, _items, 0, ParkCapacity - 1);
                 Count--;
             }
@@ -636,6 +658,8 @@ internal sealed class NativeSharedControl<T> where T : unmanaged
 
             for (int index = Count - 1; index >= 0; index--)
             {
+                // UGG override: UGG4003
+                // Why: Slots below the count hold an object; it is cleared only after the count has moved below it.
                 NativeSharedControl<T> control = _items[index]!;
                 if (control._preparation == preparation)
                 {

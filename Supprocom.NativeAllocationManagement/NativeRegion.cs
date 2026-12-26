@@ -25,6 +25,8 @@ public readonly ref struct NativeRegion
     /// <summary>Creates one active Region with the specified native reservation.</summary>
     /// <param name="preAllocateBytes">The initial native byte capacity.</param>
     /// <param name="returnMemoryOnDispose">The cleanup policy for the complete Region.</param>
+    // UGG override: UGG7002
+    // Why: The default is part of the documented public signature: no bytes are reserved unless the caller asks.
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "RS0027", Justification = "Preserve the published optional signature; the budget-first overload has only required arguments and strictly greater arity, so it cannot capture any existing call.")]
     public NativeRegion(
         nuint preAllocateBytes = 0,

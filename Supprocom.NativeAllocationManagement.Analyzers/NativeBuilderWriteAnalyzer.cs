@@ -69,6 +69,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         context.RegisterCompilationStartAction(startContext =>
         {
             Symbols symbols = new(startContext.Compilation);
+            // UGG override: UGG3105
+            // Why: A compilation that does not use the library has nothing for this analyzer to check.
             if (!symbols.IsAvailable)
             {
                 return;
@@ -114,6 +116,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         }
 
         IParameterSymbol[] parameters = anonymous.Symbol.Parameters.ToArray();
+        // UGG override: UGG7001
+        // Why: A callback whose only parameter is a writer is checked here as a plain write.
         if (parameters.Length == 1
             && symbols.IsWriter(parameters[0].Type))
         {
@@ -128,6 +132,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             return;
         }
 
+        // UGG override: UGG7001
+        // Why: A writer or borrow followed by a parameter that is not a borrow is the callback form with state.
         if (parameters.Length == 2
             && (symbols.IsWriter(parameters[0].Type)
                 || symbols.IsBorrow(parameters[0].Type))
@@ -148,6 +154,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             return;
         }
 
+        // UGG override: UGG7001
+        // Why: Beyond the forms above, only callbacks of one or two borrow parameters are checked as borrow callbacks.
         if (parameters.Length is not (1 or 2)
             || parameters.Any(parameter =>
                 !symbols.IsBorrow(parameter.Type)))
@@ -227,6 +235,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         IParameterSymbol[] borrows = method.Parameters
             .Where(parameter => symbols.IsBorrow(parameter.Type))
             .ToArray();
+        // UGG override: UGG7001
+        // Why: The form with state has two parameters, the authority and the state, so only then is one treated as state. A state parameter is looked for only when exactly one parameter is a writer or a borrow.
         IParameterSymbol[] states = writers.Length + borrows.Length == 1
                 && method.Parameters.Length == 2
             ? method.Parameters
@@ -461,6 +471,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         IArgumentOperation? callback = invocation.Arguments
             .FirstOrDefault(argument =>
                 isAction(argument.Parameter?.Type));
+        // UGG override: UGG7001
+        // Why: The state callback type has two type arguments, and the second is the state type.
         if (callback is null
             || callback.Parameter?.Type is not INamedTypeSymbol actionType
             || actionType.TypeArguments.Length != 2)
@@ -523,16 +535,21 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 "writer state",
                 "a callback without source code"));
         }
-        else if (action.IsAsync
-            || action.DeclaringSyntaxReferences.Length != 1
-            || HasDirectYield(action.DeclaringSyntaxReferences[0]
-                .GetSyntax()))
+        else
         {
-            report(Diagnostic.Create(
-                InvalidStateAuthority,
-                invocation.Syntax.GetLocation(),
-                "writer state",
-                "an asynchronous or iterator callback"));
+            // UGG override: UGG7001
+            // Why: A compile-time callback needs one source body to inspect; without it the write is reported as invalid.
+            if (action.IsAsync
+                || action.DeclaringSyntaxReferences.Length != 1
+                || HasDirectYield(action.DeclaringSyntaxReferences[0]
+                    .GetSyntax()))
+            {
+                report(Diagnostic.Create(
+                    InvalidStateAuthority,
+                    invocation.Syntax.GetLocation(),
+                    "writer state",
+                    "an asynchronous or iterator callback"));
+            }
         }
 
         IArgumentOperation? state = invocation.Arguments
@@ -585,6 +602,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
 
         IMethodSymbol method = reference.Method;
         IMethodSymbol declaration = method.OriginalDefinition;
+        // UGG override: UGG7001
+        // Why: A method group is accepted only when its method has one source declaration.
         return method.ReturnsVoid
             && method.IsStatic
             && !method.IsAsync
@@ -597,6 +616,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 authorityRefKind);
     }
 
+    // UGG override: UGG7001
+    // Why: A state callback takes two parameters, the scoped authority and the scoped read-only state.
     private static bool HasStateCallbackParameters(
         ImmutableArray<IParameterSymbol> parameters,
         Symbols symbols,
@@ -635,6 +656,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
         }
 
         IMethodSymbol declaration = reference.Method.OriginalDefinition;
+        // UGG override: UGG7001
+        // Why: A method group is accepted only when its method has one source declaration.
         return declaration.ReturnsVoid
             && !declaration.IsAsync
             && declaration.Parameters.Length == expectedParameterCount
@@ -808,6 +831,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             && method.Parameters.Any(parameter =>
                 IsWriteStateAction(parameter.Type));
 
+        // UGG override: UGG7001
+        // Why: The compile-time state write has two type arguments, the state type and the action type.
         internal bool IsBuilderCompileTimeStateWrite(
             IMethodSymbol method) => string.Equals(method.Name, "Write", StringComparison.Ordinal) && (Is(method.ContainingType, Builder)
                 || Is(method.ContainingType, Borrow))
@@ -822,8 +847,14 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             out ITypeSymbol stateType,
             out IMethodSymbol action)
         {
+            // UGG override: UGG4003
+            // Why: The out value is meaningful only when the method returns true; this placeholder satisfies the compiler until then.
             stateType = null!;
+            // UGG override: UGG4003
+            // Why: The out value is meaningful only when the method returns true; this placeholder satisfies the compiler until then.
             action = null!;
+            // UGG override: UGG7001
+            // Why: The builder type has one type argument, its element type, which is needed to match the action contract. Only an action struct with one source declaration is resolved; a partial or referenced one is rejected.
             if (!IsBuilderCompileTimeStateWrite(method)
                 || method.TypeArguments[1]
                     is not INamedTypeSymbol actionType
@@ -840,6 +871,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             INamedTypeSymbol? contract = null;
             foreach (INamedTypeSymbol candidate in actionType.AllInterfaces)
             {
+                // UGG override: UGG7001
+                // Why: The action contract has two type arguments, element and state, and both are compared here.
                 if (!Is(candidate, CompileTimeWriteAction)
                     || candidate.TypeArguments.Length != 2
                     || !SymbolEqualityComparer.Default.Equals(
@@ -882,6 +915,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 ? null
                 : actionType.FindImplementationForInterfaceMember(
                     contractMethod) as IMethodSymbol;
+            // UGG override: UGG7001
+            // Why: A compile-time write action takes two parameters, the scoped writer and the scoped read-only state.
             if (resolvedAction is null
                 || !resolvedAction.IsStatic
                 || !resolvedAction.ReturnsVoid
@@ -964,6 +999,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
 
             IMethodSymbol method = invocation.TargetMethod;
             IMethodSymbol definition = method.OriginalDefinition;
+            // UGG override: UGG7001
+            // Why: MemoryMarshal.Write takes two parameters, the destination span and the value. Span has one type argument, which must be byte here. MemoryMarshal.Write has one type parameter, the type of the value being written.
             return MemoryMarshal is not null
                 && Span is not null
                 && IsTrustedFrameworkMethod(definition)
@@ -1025,6 +1062,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             IParameterSymbol? parameter,
             ITypeSymbol stateType)
         {
+            // UGG override: UGG7001
+            // Why: Forwarding the state is trusted only when the parameter's method has one source declaration.
             if (parameter is null
                 || parameter.RefKind != RefKind.In
                 || parameter.ScopedKind == ScopedKind.None
@@ -1062,6 +1101,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             IParameterSymbol? parameter,
             Func<ITypeSymbol?, bool> isAuthority)
         {
+            // UGG override: UGG7001
+            // Why: Forwarding the authority is trusted only when the parameter's method has one source declaration.
             if (parameter is null
                 || parameter.RefKind != RefKind.Ref
                 || parameter.ScopedKind == ScopedKind.None
@@ -1085,6 +1126,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             IParameterSymbol? parameter,
             ITypeSymbol adapterType)
         {
+            // UGG override: UGG7001
+            // Why: Forwarding the adapter is trusted only when the parameter's method has one source declaration.
             if (parameter is null
                 || parameter.RefKind == RefKind.Out
                 || parameter.ScopedKind == ScopedKind.None
@@ -1511,6 +1554,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 current = conversion.Operand;
             }
 
+            // UGG override: UGG7001
+            // Why: An adapter type must have one source declaration; a partial or referenced type is rejected. A synthesized or referenced constructor has no source to check, so the adapter is rejected.
             if (current is not IObjectCreationOperation creation
                 || creation.Type is not INamedTypeSymbol adapterType
                 || !adapterType.IsRefLikeType
@@ -1530,6 +1575,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             IArgumentOperation[] viewArguments = creation.Arguments
                 .Where(argument => IsViewDerived(argument.Value))
                 .ToArray();
+            // UGG override: UGG7001
+            // Why: An adapter may receive exactly one argument derived from the view; none or several are rejected.
             if (viewArguments.Length != 1
                 || viewArguments[0].Parameter is not { } viewParameter
                 || !ValidateAdapterConstructor(
@@ -1555,6 +1602,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                     !field.IsStatic
                     && Symbols.IsViewLike(field.Type))
                 .ToArray();
+            // UGG override: UGG7001
+            // Why: The adapter must hold the view in exactly one view-like instance field.
             if (viewFields.Length != 1
                 || !SymbolEqualityComparer.Default.Equals(
                     viewFields[0].Type,
@@ -1606,6 +1655,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                         is not MethodKind.Constructor
                         and not MethodKind.StaticConstructor))
             {
+                // UGG override: UGG7001
+                // Why: A member without one source declaration cannot be checked, so the adapter is rejected.
                 if (method.IsAsync
                     || method.ReturnsByRef
                     || method.ReturnsByRefReadonly
@@ -1701,6 +1752,8 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
                 return true;
             }
 
+            // UGG override: UGG7001
+            // Why: A call on the adapter is allowed only for its own method with one source declaration.
             return parent is IInvocationOperation invocation
                 && ReferenceEquals(invocation.Instance, reference)
                 && invocation.TargetMethod.DeclaringSyntaxReferences.Length == 1
@@ -1788,11 +1841,15 @@ public sealed class NativeBuilderWriteAnalyzer : DiagnosticAnalyzer
             _viewField = viewField;
         }
 
+        // UGG override: UGG7001
+        // Why: The constructor must store the view parameter in the view field exactly once.
         internal bool IsValid => _validAssignments == 1;
 
         public override void VisitParameterReference(
             IParameterReferenceOperation operation)
         {
+            // UGG override: UGG3105
+            // Why: Only uses of the view parameter are examined here; other parameters are visited as usual.
             if (!SymbolEqualityComparer.Default.Equals(
                     operation.Parameter,
                     _viewParameter))

@@ -68,6 +68,8 @@ public sealed partial class NativeMemoryBudget
                 NativeMemoryTestHooks.CheckManagedPublicationBoundary("NativeMemoryBudget.TryReserve", 6, "application admission metadata");
                 ledger = _applicationAdmission ?? new NativeAdmissionLedger();
                 long ownerId = NativeOwnerIdentity.NextWithoutPreparation();
+                // UGG override: UGG4002
+                // Why: A layout is always reserved as bytes, and the layout control is a byte reservation control, so this cast succeeds.
                 control = layout is null ? new(this, ownerId, length)
                     : (NativeMemoryReservationControl<T>)(object)new NativeLayoutControl(this, ownerId, layout);
                 // Layout activation clears alignment padding and promises prepared
@@ -135,6 +137,8 @@ public sealed partial class NativeMemoryBudget
     {
         lock (_gate)
         {
+            // UGG override: UGG4003
+            // Why: Only reservations admitted by this budget call this method, admission stores the ledger first, and it is never cleared.
             NativeAdmissionLedger ledger = _applicationAdmission!;
             long bytes = checked((long)byteLength);
             ValidateReservation(bytes);
@@ -164,6 +168,8 @@ public sealed partial class NativeMemoryBudget
     {
         lock (_gate)
         {
+            // UGG override: UGG4003
+            // Why: Only reservations admitted by this budget call this method, admission stores the ledger first, and it is never cleared.
             IncrementHistory(ref _applicationAdmission!.PreparationFailures);
             if (backendFailure)
             {
@@ -179,6 +185,8 @@ public sealed partial class NativeMemoryBudget
     {
         lock (_gate)
         {
+            // UGG override: UGG4003
+            // Why: Only reservations admitted by this budget call this method, admission stores the ledger first, and it is never cleared.
             NativeAdmissionLedger ledger = _applicationAdmission!;
             long bytes = checked((long)byteLength);
             if (ledger.Outstanding == 0 || bytes > ledger.PreparedBytes)
@@ -195,6 +203,8 @@ public sealed partial class NativeMemoryBudget
     {
         lock (_gate)
         {
+            // UGG override: UGG4003
+            // Why: Only reservations admitted by this budget call this method, admission stores the ledger first, and it is never cleared.
             IncrementHistory(ref _applicationAdmission!.InitializationFailures);
             RecordTrace(NativeMemoryTraceKind.ReservationInitializationFailed, ownerId, bytes,
                 allocationOrdinal: bytes == 0 ? 0 : 1, correlationId: ownerId);
@@ -205,6 +215,8 @@ public sealed partial class NativeMemoryBudget
     {
         lock (_gate)
         {
+            // UGG override: UGG4003
+            // Why: Only reservations admitted by this budget call this method, admission stores the ledger first, and it is never cleared.
             IncrementHistory(ref _applicationAdmission!.ReturnFailures);
             RecordTrace(NativeMemoryTraceKind.ReservationReturnFailed, ownerId, bytes,
                 allocationOrdinal: allocationOrdinal, correlationId: ownerId);
@@ -216,6 +228,8 @@ public sealed partial class NativeMemoryBudget
     {
         lock (_gate)
         {
+            // UGG override: UGG4003
+            // Why: Only reservations admitted by this budget call this method, admission stores the ledger first, and it is never cleared.
             NativeAdmissionLedger ledger = _applicationAdmission!;
             long bytes = checked((long)byteLength);
             if (ledger.Outstanding == 0 || bytes > (prepared ? ledger.PreparedBytes : ledger.PendingBytes))

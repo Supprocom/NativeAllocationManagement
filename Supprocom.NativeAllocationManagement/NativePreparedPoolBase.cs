@@ -317,6 +317,8 @@ public abstract unsafe class NativePreparedPoolBase
     {
         foreach (ref readonly Slot slab in _slabs.AsSpan(page.FirstSlot, page.SlotCount))
         {
+            // UGG override: UGG7001
+            // Why: Free links are -1 or a slot index; the states below them are not free.
             if (slab.Next < -1 || slab.BorrowCount != 0)
             {
                 return false;
@@ -388,6 +390,8 @@ public abstract unsafe class NativePreparedPoolBase
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static nuint CalculateByteLength(int length, int elementSize)
     {
+        // UGG override: UGG7001
+        // Why: Only in a 32-bit process can this product exceed the native size, so it is checked there.
         if (IntPtr.Size == 4)
         {
             ulong bytes = (ulong)(uint)length

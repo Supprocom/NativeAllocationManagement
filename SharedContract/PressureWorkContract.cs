@@ -77,6 +77,8 @@ public readonly record struct GpuStageShape(
 
     public int TransparentBytes => checked(TotalBytes - OpaqueBytes);
 
+    // UGG override: UGG7001
+    // Why: Stages are identified by their record size in bytes; 160 selects the face count of the 160-byte stage. Stages are identified by their record size in bytes; 168 selects the face count of the 168-byte stage. Stages are identified by their record size in bytes; 176 selects the face count of the 176-byte stage. Stages are identified by their record size in bytes; 192 selects the face count of the 192-byte stage. Stages are identified by their record size in bytes; 224 selects the face count of the 224-byte stage.
     public int Count(int stageBytes) =>
         stageBytes switch
         {
@@ -91,6 +93,8 @@ public readonly record struct GpuStageShape(
                 "The GPU stage size is not registered.")
         };
 
+    // UGG override: UGG7001
+    // Why: Stages are identified by their record size in bytes; 160 selects the opaque face count of the 160-byte stage. Stages are identified by their record size in bytes; 168 selects the opaque face count of the 168-byte stage. Stages are identified by their record size in bytes; 176 selects the opaque face count of the 176-byte stage. Stages are identified by their record size in bytes; 192 selects the opaque face count of the 192-byte stage. Stages are identified by their record size in bytes; 224 selects the opaque face count of the 224-byte stage.
     public int OpaqueCountFor(int stageBytes) =>
         stageBytes switch
         {
@@ -117,6 +121,8 @@ public readonly record struct GpuStageShape(
         ArgumentOutOfRangeException.ThrowIfNegative(faceCount);
         ArgumentOutOfRangeException.ThrowIfNegative(
             payloadBytesPerFace);
+        // UGG override: UGG7001
+        // Why: The stage size in bytes picks the counters to raise; 160 adds the faces to the 160-byte stage. The stage size in bytes picks the counters to raise; 168 adds the faces to the 168-byte stage. The stage size in bytes picks the counters to raise; 176 adds the faces to the 176-byte stage. The stage size in bytes picks the counters to raise; 192 adds the faces to the 192-byte stage. The stage size in bytes picks the counters to raise; 224 adds the faces to the 224-byte stage.
         GpuStageShape result = stageBytes switch
         {
             160 => this with
@@ -205,6 +211,8 @@ public readonly record struct PressureChunkShape(
 
 public static class PressureWorkContract
 {
+    // UGG override: UGG7001
+    // Why: These sixteen source chunk indices decide which chunk contents the pressure plan repeats, so changing one changes the workload.
     private static readonly int[] CanonicalSourceCycle =
     [
         5096,
@@ -225,6 +233,8 @@ public static class PressureWorkContract
         6207
     ];
 
+    // UGG override: UGG7001
+    // Why: Each entry is a fixed managed resident byte count for one retention depth from 0 to 20, looked up by that depth.
     private static readonly long[] ManagedResidentBytesByDepth =
     [
         0,
@@ -252,6 +262,8 @@ public static class PressureWorkContract
 
     public const int DefaultRetentionDepth = 20;
     public const int DefaultResidentDepth = DefaultRetentionDepth;
+    // UGG override: UGG7001
+    // Why: The source chunk cycle has sixteen entries, and a pressure plan always ends on a whole cycle.
     public const int CanonicalPressureCycleLength = 16;
     public const int CanonicalManagedAdmissionDepth = 14;
     public const int DefaultProgressEveryChunks = 4;
@@ -279,6 +291,8 @@ public static class PressureWorkContract
     private static readonly byte[] PayloadPatterns =
         CreatePayloadPatterns();
     private static readonly ConcurrentDictionary<(int, int), PressureChunkShape> PlannedShapes = new();
+    // UGG override: UGG7001
+    // Why: The number of set bits of each four bit stage mask.
     private static readonly int[] EnabledByteCounts =
     [
         0, 1, 1, 2,
@@ -317,8 +331,14 @@ public static class PressureWorkContract
     public const long CanonicalArenaReservationBytes = 37_157_808;
     public const long CanonicalManagedPoolResidentBytes = 182_132_736;
     public const int GpuCommandPaddingBytesPerFace = 32;
+    // UGG override: UGG7001
+    // Why: A section has 4096 cells, one bit each, which fill 64 words of 64 bits.
     public const int OccupancyWordsPerSection = 64;
+    // UGG override: UGG7001
+    // Why: A face has 256 cells, one bit each, which fill 4 words of 64 bits.
     public const int BoundaryWordsPerFace = 4;
+    // UGG override: UGG7001
+    // Why: A section, like a cube, has six faces, and each has its own boundary bits.
     public const int BoundaryFaceCount = 6;
     public const int BoundaryWordsPerSection =
         BoundaryWordsPerFace * BoundaryFaceCount;
@@ -412,6 +432,8 @@ public static class PressureWorkContract
         return ManagedResidentBytesByDepth[retentionDepth];
     }
 
+    // UGG override: UGG7001
+    // Why: An empty upload still counts as one byte in this demand figure, which the managed and native sides share. An empty record range still counts as one record in this demand figure, which the managed and native sides share. An empty transparent-mask range still counts as one word in this demand figure, which the managed and native sides share. An empty section-value range still counts as one value in this demand figure, which the managed and native sides share. An empty section-word range still counts as one word in this demand figure, which the managed and native sides share. An empty section-state range still counts as one word in this demand figure, which the managed and native sides share. An empty vertex range still counts as one vertex in this demand figure, which the managed and native sides share. An empty index range still counts as one index in this demand figure, which the managed and native sides share. A chunk without faces still counts one payload slice in this demand figure, which the managed and native sides share.
     public static long CalculateLogicalDemand(PressureChunkShape shape) =>
         checked(
             (long)VoxelMath.CellsPerChunk * VoxelMath.VoxelCellBytes
@@ -427,6 +449,8 @@ public static class PressureWorkContract
             + (long)Math.Max(1, shape.FaceCount) * VoxelMath.PayloadSliceBytes
             + Math.Max(1, shape.UploadBytes));
 
+    // UGG override: UGG7001
+    // Why: An empty upload still counts as one byte in the retained bytes that the capacity check limits. An empty section-value range still counts as one value in the retained bytes that the capacity check limits. An empty section-word range still counts as one word in the retained bytes that the capacity check limits. An empty section-state range still counts as one word in the retained bytes that the capacity check limits. A chunk without faces still counts one payload slice in the retained bytes that the capacity check limits.
     public static long CalculateRetainedLogicalBytes(PressureChunkShape shape) =>
         checked(
             (long)shape.SectionDescriptorCount
@@ -561,6 +585,8 @@ public static class PressureWorkContract
             stackalloc int[VoxelMath.SectionsPerChunk * typeCount];
         Span<int> sectionTransparentCounts =
             stackalloc int[VoxelMath.SectionsPerChunk * typeCount];
+        // UGG override: UGG7001
+        // Why: One occupied-cell counter for each section of the chunk; the number is a small constant, so the stack holds it.
         Span<int> sectionOccupied = stackalloc int[VoxelMath.SectionsPerChunk];
         Span<ushort> rowMasks = stackalloc ushort[VoxelMath.ChunkDimension];
         int cell = 0;
@@ -584,7 +610,11 @@ public static class PressureWorkContract
                 // vector: a transparent block shows a face toward any other ID,
                 // air included; an opaque block toward air or transparent blocks;
                 // air shows none.
+                // UGG override: UGG7001
+                // Why: The vector compares take eight cells at a time.
                 const int Lanes = 8;
+                // UGG override: UGG7001
+                // Why: Each step handles sixteen cells, two vectors of eight, which is the part of one row inside one section.
                 for (int x = 0; x < VoxelMath.ChunkDimension; x += 2 * Lanes)
                 {
                     int at = padded + x;
@@ -598,6 +628,8 @@ public static class PressureWorkContract
                     // Count the half row's cells per type with one compare per type,
                     // not one counter update per cell.
                     int section = sectionRow + x / VoxelMath.SectionDimension;
+                    // UGG override: UGG7001
+                    // Why: The vectors cover sixteen cells, so after the complement only the low sixteen bits are kept, one for each cell.
                     uint visibleBits = ~HalfRowBits(
                         Vector128.Equals(lowMask, Vector128<ushort>.Zero),
                         Vector128.Equals(highMask, Vector128<ushort>.Zero)) & 0xFFFF;
@@ -657,6 +689,8 @@ public static class PressureWorkContract
 
                     // Unregistered IDs count as type 0, as TypeIndexById maps
                     // them; a visible one fails as the registry lookup does.
+                    // UGG override: UGG7001
+                    // Why: The vectors cover sixteen cells, so after the complement only the low sixteen bits are kept, one for each cell.
                     uint unregisteredBits = ~matchedBits & 0xFFFF;
                     if (unregisteredBits != 0)
                     {
@@ -690,6 +724,8 @@ public static class PressureWorkContract
         for (int typeIndex = 0; typeIndex < types.Length; typeIndex++)
         {
             int faceCount = facesByType[typeIndex];
+            // UGG override: UGG3105
+            // Why: A block type with no visible face adds nothing to the record, face or stage totals.
             if (faceCount == 0)
             {
                 continue;
@@ -735,6 +771,8 @@ public static class PressureWorkContract
                 sectionTransparentCounts.Slice(section * typeCount, typeCount),
                 cells[SectionBaseCell(section)].BlockId);
             sectionSummaries[section] = summary;
+            // UGG override: UGG3105
+            // Why: All five representation kinds have a case here, so every section is counted under its kind.
             switch (summary.Kind)
             {
                 case SectionRepresentationKind.Empty: empty++; break;
@@ -883,6 +921,8 @@ public static class PressureWorkContract
     // The border is never written, so it stays air across chunks.
     private sealed class FaceScratch
     {
+        // UGG override: UGG7001
+        // Why: One air cell on every side of the canonical chunk.
         internal const int Side = VoxelMath.ChunkDimension + 2;
         internal const int RowStride = Side;
         internal const int PlaneStride = Side * Side;
@@ -897,6 +937,8 @@ public static class PressureWorkContract
         internal readonly ushort[] SectionRows = new ushort[VoxelMath.CellsPerSection];
 
         // Densities of two planes for GeneratedFacePlanes: z and z + 1.
+        // UGG override: UGG7001
+        // Why: Densities are held for two planes of the chunk at a time, z and z plus one.
         internal readonly short[] Densities =
             new short[2 * VoxelMath.ChunkDimension * VoxelMath.ChunkDimension];
 
@@ -1178,6 +1220,8 @@ public static class PressureWorkContract
 
         states.Clear();
         for (int sectionIndex = 0;
+            // UGG override: UGG7001
+            // Why: Every section of the chunk is built, in index order, because each one's ranges start where the previous ones end.
             sectionIndex < VoxelMath.SectionsPerChunk;
             sectionIndex++)
         {
@@ -1411,6 +1455,8 @@ public static class PressureWorkContract
         int wordCursor = 0;
         int stateCursor = 0;
         for (int sectionIndex = 0;
+            // UGG override: UGG7001
+            // Why: Every section of the chunk is verified, in index order, because each one's ranges start where the previous ones end.
             sectionIndex < VoxelMath.SectionsPerChunk;
             sectionIndex++)
         {
@@ -1604,6 +1650,8 @@ public static class PressureWorkContract
         PressureChunkShape shape,
         Span<FaceRecord> records)
     {
+        // UGG override: UGG7001
+        // Why: A chunk with no face records still has a buffer of one record, so one is the expected length then.
         if (records.Length != Math.Max(1, shape.RecordCount))
         {
             throw new ArgumentException("The face record buffer does not match the derived pressure shape.", nameof(records));
@@ -1622,11 +1670,17 @@ public static class PressureWorkContract
         ReadOnlySpan<bool> transparentById = VoxelMath.TransparentById;
 
         // Each section's bits of the record stage mask, read once.
+        // UGG override: UGG7001
+        // Why: One entry of record stage-mask bits for each section of the chunk, few enough to keep on the stack.
         Span<int> sectionStageBits = stackalloc int[VoxelMath.SectionsPerChunk];
+        // UGG override: UGG7001
+        // Why: One empty flag for each section of the chunk, few enough to keep on the stack.
         Span<bool> sectionEmpty = stackalloc bool[VoxelMath.SectionsPerChunk];
         for (int index = 0; index < sections.Length; index++)
         {
             ref readonly SectionPrerenderDescriptor section = ref sections[index];
+            // UGG override: UGG7001
+            // Why: The section's kind starts at bit 8 of the mask and the low twenty bits of its content tag at bit 12.
             sectionStageBits[index] = unchecked(
                 ((int)section.Kind << 8)
                 | ((section.ContentTag & 0x000F_FFFF) << 12));
@@ -1635,6 +1689,8 @@ public static class PressureWorkContract
 
         // Visibility of eight cells at a time goes into a bit set without
         // branching; only the visible cells are then visited.
+        // UGG override: UGG7001
+        // Why: Faces are scanned eight cells to a bit group, a choice of this loop alone.
         const int GroupCells = 8;
         int opaque = 0;
         int transparent = 0;
@@ -1745,6 +1801,8 @@ public static class PressureWorkContract
         int indexCount = 0;
         int sliceCount = 0;
         int enabledStageBytes = 0;
+        // UGG override: UGG7001
+        // Why: One record counter for each of the five stage sizes; it places each face in its stage and is checked at the end.
         Span<int> stageCursors = stackalloc int[5];
         foreach (ref readonly var recordIndexValue in records)
         {
@@ -1784,6 +1842,8 @@ public static class PressureWorkContract
                 Span<Vertex> faceVertices = vertices.Slice(
                     vertexOffset,
                     VoxelMath.VerticesPerFace);
+                // UGG override: UGG4002
+                // Why: A vertex is six integers, and the face vertex writer fills integers, so the vertex span is viewed as integers.
                 WriteFaceVertices(
                     face,
                     origin,
@@ -1854,7 +1914,11 @@ public static class PressureWorkContract
         int vertexCount = 0;
         int indexCount = 0;
         int sliceCount = 0;
+        // UGG override: UGG7001
+        // Why: One byte offset for each of the five stage sizes, giving where the next face of that size starts.
         Span<int> stageCursors = stackalloc int[5];
+        // UGG override: UGG4002
+        // Why: A vertex is six integers, so the vertex span is viewed as integers that are written directly.
         Span<int> vertexInts = MemoryMarshal.Cast<Vertex, int>(vertices);
         ref PayloadSlice sliceBase = ref MemoryMarshal.GetReference(slices);
         foreach (ref readonly var recordIndexValue in records)
@@ -1918,6 +1982,8 @@ public static class PressureWorkContract
         }
     }
 
+    // UGG override: UGG7001
+    // Why: Stages are identified by their record size in bytes; 160 is the smallest stage size. Stages are identified by their record size in bytes; 168 is the second stage size. Stages are identified by their record size in bytes; 176 is the third stage size. Stages are identified by their record size in bytes; 192 is the fourth stage size. Stages are identified by their record size in bytes; 224 is the largest stage size. The 168-byte stage uses cursor index 1; the indices run from 0 to 4 in order of stage size. The 176-byte stage uses cursor index 2; the indices run from 0 to 4 in order of stage size. The 192-byte stage uses cursor index 3; the indices run from 0 to 4 in order of stage size. The 224-byte stage uses cursor index 4, the last of the five stage indices.
     private static int StageClassIndex(int stageBytes) =>
         stageBytes switch
         {
@@ -2365,6 +2431,8 @@ public static class PressureWorkContract
         ReadOnlySpan<PayloadSlice> slices,
         GpuStageBuffers stages)
     {
+        // UGG override: UGG7001
+        // Why: One expected byte offset for each of the five stage sizes, used to check that the slices follow without gaps.
         Span<int> cursors = stackalloc int[5];
         foreach (ref readonly var indexValue in slices)
         {
@@ -2718,6 +2786,8 @@ public static class PressureWorkContract
                 : 0)
             + (summary.EmptyCount > 0 ? OccupancyWordsPerSection : 0));
 
+    // UGG override: UGG7001
+    // Why: Packed values are stored in words of 32 bits.
     private static int PackedWordCount(int bitsPerIndex) =>
         checked(
             (VoxelMath.CellsPerSection * bitsPerIndex + 31)
@@ -3000,6 +3070,8 @@ public static class PressureWorkContract
             int paletteIndex = paletteByType[VoxelMath.TypeIndexById[blockId]];
             pending |= unchecked((ulong)(uint)paletteIndex) << pendingBits;
             pendingBits += descriptor.BitsPerIndex;
+            // UGG override: UGG7001
+            // Why: Packed values are stored in words of 32 bits.
             if (pendingBits < 32)
             {
                 continue;
@@ -3161,14 +3233,22 @@ public static class PressureWorkContract
         Span<ulong> transparentMasks,
         ReadOnlySpan<int> transparentMaskSlots)
     {
+        // UGG override: UGG7001
+        // Why: A plane's cells packed into 64 bit words.
         const int WordsPerPlane =
             VoxelMath.SectionDimension * VoxelMath.SectionDimension / 64;
         const int Empty = 0;
+        // UGG override: UGG7001
+        // Why: Index of the transparent plane in this method's occupancy buffer and offset list, between empty at 0 and opaque at 2.
         const int Transparent = 1;
+        // UGG override: UGG7001
+        // Why: Index of the opaque plane in this method's occupancy buffer and offset list, after empty at 0 and transparent at 1.
         const int Opaque = 2;
         ReadOnlySpan<BlockTypeDescriptor> types = VoxelMath.BlockTypes;
         ReadOnlySpan<bool> transparentByType = TransparentByType;
         bool buildMasks = !transparentMaskSlots.IsEmpty;
+        // UGG override: UGG7001
+        // Why: One plane of bits for each of the three occupancy kinds: empty, transparent and opaque.
         Span<ulong> occupancy = stackalloc ulong[3 * WordsPerPlane];
         Span<ulong> planeMasks = stackalloc ulong[types.Length * WordsPerPlane];
         Span<int> occupancyOffsets =
@@ -3222,6 +3302,8 @@ public static class PressureWorkContract
                     }
                 }
 
+                // UGG override: UGG7001
+                // Why: A row is sixteen cells, one bit each.
                 uint opaqueBits = ~(emptyBits | transparentBits) & 0xFFFF;
                 RequireStateRange(occupancyOffsets[Empty], emptyBits, occupancy: true);
                 RequireStateRange(occupancyOffsets[Transparent], transparentBits, occupancy: true);
@@ -3322,6 +3404,8 @@ public static class PressureWorkContract
                 $"Section {sectionIndex} palette is not canonical.");
         }
 
+        // UGG override: UGG7001
+        // Why: At most three index bits for each of 4096 cells fill 384 words, the largest packed section.
         Span<uint> expectedPacked = stackalloc uint[384];
         expectedPacked = expectedPacked.Slice(
             0,
@@ -3417,6 +3501,8 @@ public static class PressureWorkContract
         int localY,
         int localZ)
     {
+        // UGG override: UGG3105
+        // Why: An empty row sets no face bit.
         if (rowBits == 0)
         {
             return;
@@ -3483,6 +3569,8 @@ public static class PressureWorkContract
         int sectionStateStart,
         int sectionStateLength)
     {
+        // UGG override: UGG7001
+        // Why: No section needs more than 240 state words: three occupancy sets of 64 words and two face sets of 24.
         Span<ulong> expected = stackalloc ulong[240];
         expected = expected.Slice(0, sectionStateLength);
         SectionPrerenderDescriptor relative = descriptor with
@@ -3638,11 +3726,19 @@ public static class PressureWorkContract
         // Each row contributes its first and last occupied X; min and max do
         // not depend on the visiting order.
         const int Side = VoxelMath.SectionDimension;
+        // UGG override: UGG7001
+        // Why: A section is sixteen cells on each side, so the bounds search visits every Z layer of it.
         for (int localZ = 0; localZ < Side; localZ++)
         {
+            // UGG override: UGG7001
+            // Why: A section is sixteen cells on each side, so the bounds search visits every row of the layer.
             for (int localY = 0; localY < Side; localY++)
             {
+                // UGG override: UGG7001
+                // Why: The rows are stored with X fastest, so each slice of sixteen IDs is one row along X.
                 ReadOnlySpan<ushort> row = sectionRows.Slice((localZ * Side + localY) * Side, Side);
+                // UGG override: UGG7001
+                // Why: A row is sixteen cells, one bit each.
                 uint occupied = ~RowBits(
                     Vector128.Create<ushort>(row),
                     Vector128.Create<ushort>(row[Vector128<ushort>.Count..]),
@@ -3714,11 +3810,19 @@ public static class PressureWorkContract
         Span<ushort> localIds)
     {
         const int Side = VoxelMath.SectionDimension;
+        // UGG override: UGG7001
+        // Why: A section is sixteen cells on each side, so every Z layer of it is copied.
         for (int localZ = 0; localZ < Side; localZ++)
         {
+            // UGG override: UGG7001
+            // Why: A Z layer holds sixteen by sixteen IDs in both orders, so the target is taken one layer at a time.
             Span<ushort> plane = localIds.Slice(localZ * Side * Side, Side * Side);
+            // UGG override: UGG7001
+            // Why: Every row of the layer is copied, and each ID moves to its place in the Y-fastest order.
             for (int localY = 0; localY < Side; localY++)
             {
+                // UGG override: UGG7001
+                // Why: The source rows are stored with X fastest, so each slice of sixteen IDs is one row along X.
                 ReadOnlySpan<ushort> row = sectionRows.Slice((localZ * Side + localY) * Side, Side);
                 for (int localX = 0; localX < row.Length; localX++)
                 {
@@ -3926,6 +4030,8 @@ public static class PressureWorkContract
     {
         if (typeof(T) == typeof(ushort))
         {
+            // UGG override: UGG4002
+            // Why: The test above shows that T is ushort, so the cast only changes the static type and leaves the bits unchanged.
             foreach (ref readonly ushort value in MemoryMarshal.Cast<T, ushort>(values))
             {
                 hash = Mix(hash, value);
@@ -3936,6 +4042,8 @@ public static class PressureWorkContract
 
         if (typeof(T) == typeof(uint))
         {
+            // UGG override: UGG4002
+            // Why: The test above shows that T is uint, so the cast only changes the static type and leaves the bits unchanged.
             foreach (ref readonly uint value in MemoryMarshal.Cast<T, uint>(values))
             {
                 hash = Mix(hash, value);
@@ -3946,6 +4054,8 @@ public static class PressureWorkContract
 
         if (typeof(T) == typeof(ulong))
         {
+            // UGG override: UGG4002
+            // Why: The test above shows that T is ulong, so the cast only changes the static type and leaves the bits unchanged.
             foreach (ref readonly ulong value in MemoryMarshal.Cast<T, ulong>(values))
             {
                 hash = Mix(hash, unchecked((uint)value));
@@ -4085,6 +4195,8 @@ public static class PressureWorkContract
     {
         int vertexCursor = 0;
         int sliceCursor = 0;
+        // UGG override: UGG7001
+        // Why: One expected byte offset for each of the five stage sizes, advanced face by face during verification.
         Span<int> stageCursors = stackalloc int[5];
         foreach (ref readonly var recordIndexValue in records)
         {
@@ -4123,6 +4235,8 @@ public static class PressureWorkContract
                     + record.StageMask * 13);
                 for (int slot = 0; slot < record.PayloadBytes; slot++)
                 {
+                    // UGG override: UGG7001
+                    // Why: The stage mask has four enable bits, and each payload byte takes the bit at its position modulo four.
                     byte expected = (record.StageMask & (1 << (slot % 4))) != 0
                         ? (byte)(unchecked(payloadSeed + slot * 17) & 0xFF)
                         : (byte)0;
@@ -4200,6 +4314,8 @@ public static class PressureWorkContract
         ReadOnlySpan<byte> payloadPatterns)
     {
         int sliceCursor = 0;
+        // UGG override: UGG7001
+        // Why: One expected byte offset for each of the five stage sizes, advanced face by face during verification.
         Span<int> stageCursors = stackalloc int[5];
         foreach (ref readonly var recordIndexValue in records)
         {
@@ -4242,6 +4358,8 @@ public static class PressureWorkContract
                     slot < record.PayloadBytes;
                     slot++)
                 {
+                    // UGG override: UGG7001
+                    // Why: The stage mask has four enable bits, and each payload byte takes the bit at its position modulo four.
                     byte expected =
                         (record.StageMask
                             & (1 << (slot % 4))) != 0
@@ -4288,6 +4406,8 @@ public static class PressureWorkContract
 
     private static int ReadInt32(ReadOnlySpan<byte> source, ref int offset)
     {
+        // UGG override: UGG4002
+        // Why: The upload holds vertex and index values as little-endian 32-bit integers, which callers compare with the expected values.
         int value = BinaryPrimitives.ReadInt32LittleEndian(source.Slice(offset, sizeof(int)));
         offset += sizeof(int);
         return value;
@@ -4383,30 +4503,40 @@ public static class PressureWorkContract
                 destination[2] = new(x, y + 1, z + 1, face, 2, blockId);
                 destination[3] = new(x, y + 1, z, face, 3, blockId);
                 return;
+            // UGG override: UGG7001
+            // Why: Face 1 is the +X side of the cell, so its four vertices use x plus one.
             case 1:
                 destination[0] = new(x + 1, y, z, face, 0, blockId);
                 destination[1] = new(x + 1, y, z + 1, face, 1, blockId);
                 destination[2] = new(x + 1, y + 1, z + 1, face, 2, blockId);
                 destination[3] = new(x + 1, y + 1, z, face, 3, blockId);
                 return;
+            // UGG override: UGG7001
+            // Why: Face 2 is the -Y side of the cell, so its four vertices keep y.
             case 2:
                 destination[0] = new(x, y, z, face, 0, blockId);
                 destination[1] = new(x + 1, y, z + 1, face, 1, blockId);
                 destination[2] = new(x, y, z + 1, face, 2, blockId);
                 destination[3] = new(x + 1, y, z, face, 3, blockId);
                 return;
+            // UGG override: UGG7001
+            // Why: Face 3 is the +Y side of the cell, so its four vertices use y plus one.
             case 3:
                 destination[0] = new(x, y + 1, z, face, 0, blockId);
                 destination[1] = new(x + 1, y + 1, z + 1, face, 1, blockId);
                 destination[2] = new(x, y + 1, z + 1, face, 2, blockId);
                 destination[3] = new(x + 1, y + 1, z, face, 3, blockId);
                 return;
+            // UGG override: UGG7001
+            // Why: Face 4 is the -Z side of the cell, so its four vertices keep z.
             case 4:
                 destination[0] = new(x, y, z, face, 0, blockId);
                 destination[1] = new(x + 1, y, z, face, 1, blockId);
                 destination[2] = new(x, y + 1, z, face, 2, blockId);
                 destination[3] = new(x + 1, y + 1, z, face, 3, blockId);
                 return;
+            // UGG override: UGG7001
+            // Why: Face 5 is the +Z side of the cell, so its four vertices use z plus one.
             case 5:
                 destination[0] = new(x, y, z + 1, face, 0, blockId);
                 destination[1] = new(x + 1, y, z + 1, face, 1, blockId);
@@ -4419,6 +4549,8 @@ public static class PressureWorkContract
         }
     }
 
+    // UGG override: UGG7001
+    // Why: A vertex is six integers: x, y, z, face, corner and block ID.
     private const int VertexInts = 6;
 
     // A face's four vertices at (0, 0, 0) with block 0, from the scalar writer;
@@ -4442,6 +4574,8 @@ public static class PressureWorkContract
                     VoxelMath.VerticesPerFace));
         }
 
+        // UGG override: UGG4002
+        // Why: The templates are kept as integers so that the vector writer can add each cell's offsets to them.
         return MemoryMarshal.Cast<Vertex, int>(vertices).ToArray();
     }
 
@@ -4571,6 +4705,8 @@ public static class PressureWorkContract
         byte[] patterns = GC.AllocateUninitializedArray<byte>(
             checked(16 * 256 * MaximumPayloadBytes));
         for (int enabledBits = 0;
+            // UGG override: UGG7001
+            // Why: Four stage mask bits give sixteen combinations, and payload patterns are built for each of them.
             enabledBits < 16;
             enabledBits++)
         {

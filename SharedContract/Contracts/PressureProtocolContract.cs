@@ -261,6 +261,8 @@ public readonly record struct PressureRuntimeSnapshot(
                 CultureInfo.InvariantCulture) ?? string.Empty;
         }
 
+        // UGG override: UGG7001
+        // Why: The runtime lists the large object heap as entry three.
         return new PressureRuntimeSnapshot(
             DateTime.UtcNow,
             GC.GetTotalAllocatedBytes(precise: true),
@@ -319,6 +321,8 @@ public static class PressureCompilationPolicy
             StringComparison.Ordinal);
 }
 
+// UGG override: UGG7002
+// Why: A result whose creator names no worker count reports one active worker.
 public readonly record struct PressureProfileResult(
     string Implementation,
     PressureProfileOutcome Outcome,

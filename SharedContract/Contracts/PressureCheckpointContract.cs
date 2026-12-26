@@ -101,6 +101,8 @@ public static class AtomicPressureArtifactFile
         {
             // The explicit FileStream binding is required throughout the durable-write scope.
 #pragma warning disable CA2007
+            // UGG override: UGG7001
+            // Why: The file stream buffers 64 KiB while the JSON is written; the buffer size does not change what is written.
             await using (FileStream stream = new FileStream(
 #pragma warning restore CA2007
                 temporaryPath,

@@ -8,9 +8,17 @@ internal static class AllocatorPerformanceRegression
 {
     // GitHub-hosted x64 runners measure 1.3x with tiering off, the published 0.2.3
     // runtime included, so 1.50 failed every build there.
+    // UGG override: UGG7001
+    // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double RegionMinimumSpeedup = 1.10d;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     private const int RegionIterations = 512;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     private const int RegionBatchWidth = 128;
+    // UGG override: UGG7001
+    // Why: The number of paired samples; it is even so that each side runs first equally often.
     private const int SampleCount = 8;
     private const int MaximumSampleAttempts = 3;
     private const int RegionReservationBytesPerIteration = 320;
@@ -255,10 +263,20 @@ internal static class AllocatorPerformanceRegression
                 longArrays[slot] = longArray;
                 doubleArrays[slot] = doubleArray;
                 cellArrays[slot] = cellArray;
+                // UGG override: UGG7001
+                // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
                 Span<byte> bytes = byteArray.AsSpan(0, 32);
+                // UGG override: UGG7001
+                // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
                 Span<int> integers = intArray.AsSpan(0, 16);
+                // UGG override: UGG7001
+                // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
                 Span<long> longs = longArray.AsSpan(0, 8);
+                // UGG override: UGG7001
+                // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
                 Span<double> doubles = doubleArray.AsSpan(0, 8);
+                // UGG override: UGG7001
+                // Why: A fixed part of this workload; changing it would make results incomparable with earlier runs.
                 Span<MixedCell> cells = cellArray.AsSpan(0, 4);
                 bytes.Fill(3);
                 integers.Fill(5);
@@ -325,6 +343,8 @@ internal static class AllocatorPerformanceRegression
             32_000,
             NativeMemoryReturn.ToNativeMemory);
 #pragma warning restore CS0618
+        // UGG override: UGG7001
+        // Why: A fixed number of warm-up rounds that runs the region path before any sample is measured.
         for (int iteration = 0; iteration < 32; iteration++)
         {
             Local<byte> bytes = region.Lease<byte>(32, FillBytes);
@@ -344,6 +364,8 @@ internal static class AllocatorPerformanceRegression
 
     private static void WarmArrayPools()
     {
+        // UGG override: UGG7001
+        // Why: A fixed number of warm-up batches that runs the array pool path before any sample is measured.
         for (int iteration = 0; iteration < 16; iteration++)
         {
             WarmArrayPoolBatch();

@@ -69,6 +69,8 @@ public static class CompilationGatePolicy
 {
     public const int DefaultWarmupPairCount = 1;
     public const int DefaultMeasuredPairCount = 6;
+    // UGG override: UGG7001
+    // Why: Fixed by the predeclared rules of the comparison, which a run must not be able to move.
     public const double MaximumNamToSafeRatio = 1.10;
 
     public static PressureCompilationConfiguration
@@ -180,6 +182,8 @@ public static class CompilationGatePolicy
                 .Where(sample => sample.Pair == pair)
                 .OrderBy(sample => sample.Position)
                 .ToArray();
+            // UGG override: UGG7001
+            // Why: A pair is one safe and one native compilation. A pair has two compilations at positions zero and one, so the second must be at position one.
             if (pairSamples.Length != 2
                 || pairSamples[0].Position != 0
                 || pairSamples[1].Position != 1)

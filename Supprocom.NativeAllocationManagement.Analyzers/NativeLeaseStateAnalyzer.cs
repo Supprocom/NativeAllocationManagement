@@ -49,6 +49,8 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
         context.RegisterCompilationStartAction(startContext =>
         {
             Symbols symbols = new(startContext.Compilation);
+            // UGG override: UGG3105
+            // Why: A compilation that does not use the library has nothing for this analyzer to check.
             if (!symbols.IsAvailable)
             {
                 return;
@@ -66,6 +68,8 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
         SyntaxNodeAnalysisContext context,
         Symbols symbols)
     {
+        // UGG override: UGG3105
+        // Why: Only an invocation that could be a lease state Process call is analyzed further.
         if (context.Node is not InvocationExpressionSyntax syntax
             || !IsPotentialProcess(syntax))
         {
@@ -91,6 +95,8 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
         IArgumentOperation? stateArgument = invocation.Arguments
             .FirstOrDefault(argument =>
                 argument.Parameter?.RefKind == RefKind.In);
+        // UGG override: UGG3105, UGG7001
+        // Why: The checks below need a callback type with three type arguments and a state passed by in. The state callback type has three type arguments, and the second is the state type.
         if (callbackArgument?.Parameter?.Type
                 is not INamedTypeSymbol callbackType
             || callbackType.TypeArguments.Length != 3
@@ -210,6 +216,8 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
         };
         // Roslyn syntax queries can produce no callback despite CA1508's local-flow inference.
 #pragma warning disable CA1508
+        // UGG override: UGG7001
+        // Why: The callback takes a view and a state parameter; without exactly two there is nothing to map to them.
         if (callback is null || parameters.Length != 2)
 #pragma warning restore CA1508
         {
@@ -340,6 +348,8 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
         Symbols symbols)
     {
         IMethodSymbol declaration = method.OriginalDefinition;
+        // UGG override: UGG7001
+        // Why: A method group is accepted only when its method has one source declaration to check for iterators.
         return method.IsStatic
             && !method.IsAsync
             && declaration.DeclaringSyntaxReferences.Length == 1
@@ -351,6 +361,8 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
                 symbols);
     }
 
+    // UGG override: UGG7001
+    // Why: A state callback takes two parameters by value, the lease view and the state.
     private static bool HasCallbackParameters(
         ImmutableArray<IParameterSymbol> parameters,
         ITypeSymbol stateType,
@@ -403,6 +415,8 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
         HashSet<IMethodSymbol> visitedMethods)
     {
         IMethodSymbol declaration = method.OriginalDefinition;
+        // UGG override: UGG7001
+        // Why: Only a method with one source declaration has a body to analyze here.
         if (!visitedMethods.Add(declaration)
             || declaration.DeclaringSyntaxReferences.Length != 1)
         {
@@ -562,6 +576,8 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
             && StateCallback is not null
             && LeaseView is not null;
 
+        // UGG override: UGG7001
+        // Why: The lease state Process method takes three parameters: an int, the state by in, and the callback.
         internal bool IsLeaseStateProcess(IMethodSymbol method) => string.Equals(method.Name, "Process", StringComparison.Ordinal) && Is(method.ContainingType, ConcurrentPooled)
             && method.Parameters.Length == 3
             && method.Parameters[0].Type.SpecialType
@@ -989,6 +1005,8 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
         {
             IMethodSymbol method = invocation.TargetMethod;
             IMethodSymbol declaration = method.OriginalDefinition;
+            // UGG override: UGG7001
+            // Why: A helper is authorized only when it has one source declaration, so its body can be analyzed.
             if (!method.IsStatic
                 || method.IsAsync
                 || declaration.DeclaringSyntaxReferences.Length != 1
@@ -1034,6 +1052,8 @@ public sealed class NativeLeaseStateAnalyzer : DiagnosticAnalyzer
                 stateOrdinals.Add(parameter.Ordinal);
             }
 
+            // UGG override: UGG7001
+            // Why: A helper is authorized only when it receives at most one view and at most one state.
             if (viewOrdinals.Count > 1
                 || stateOrdinals.Count > 1)
             {

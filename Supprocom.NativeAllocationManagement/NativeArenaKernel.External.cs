@@ -36,6 +36,8 @@ internal sealed unsafe partial class NativeArenaKernel
         {
             throw new ArgumentException("The ordinary bound must align the scoped lane to 64 bytes.", nameof(preparation));
         }
+        // UGG override: UGG3105
+        // Why: A preparation of zero bytes needs no header or borrowed memory; only the budget's trace, if it has one, records it.
         if (totalBytes == 0)
         {
             budget.RecordPreparation(0, Id);
@@ -82,12 +84,16 @@ internal sealed unsafe partial class NativeArenaKernel
             _segmentCount = headerCount;
             _freshSegmentAllocationCount = 1;
             _nextAllocationOrdinal = 1;
+            // UGG override: UGG4002
+            // Why: The allocation is new untyped memory, and this is where it gets its type.
             ArenaSegmentHeader* nextHeader = (ArenaSegmentHeader*)headers;
             byte* data = (byte*)external.Pointer;
             if (preparation.OrdinaryBytes != 0)
             {
                 InitializeExternalLane(ref _ordinary, nextHeader, data,
                     preparation.OrdinaryBytes, metricsEpoch);
+                // UGG override: UGG4002
+                // Why: Headers are spaced by HeaderBytes, which is wider than the struct, so the step is counted in bytes.
                 nextHeader = (ArenaSegmentHeader*)((byte*)nextHeader + HeaderBytes);
             }
             if (preparation.ScopedBytes != 0)

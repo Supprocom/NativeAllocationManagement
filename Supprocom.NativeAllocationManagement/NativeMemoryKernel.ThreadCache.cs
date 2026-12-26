@@ -42,6 +42,8 @@ internal sealed partial class NativeOwnerKernel
     // revocation compares the revoker with each cache's owner by thread serial
     // (OwnerThreadSerial), so it never skips the barrier for a cache that
     // another thread may be using.
+    // UGG override: UGG7001
+    // Why: A thread whose entry was taken by another one finds its cache on the slower path, so the size never limits threads.
     private const int CacheBlockTableSize = 64;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -52,6 +54,8 @@ internal sealed partial class NativeOwnerKernel
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private NativePoolThreadCache? FindOwnCache(nuint block)
     {
+        // UGG override: UGG4003
+        // Why: Only owners with a cache table call this; thread-cache pools and arenas create theirs when they are constructed.
         NativePoolThreadCache? cache = Unsafe.Add(
             ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_cacheByBlock!),
             (nint)(block & (CacheBlockTableSize - 1)));
@@ -67,6 +71,8 @@ internal sealed partial class NativeOwnerKernel
         if (cache is not null)
         {
             cache.OwnerBlock = block;
+            // UGG override: UGG4003
+            // Why: Only owners with a cache table call this; thread-cache pools and arenas create theirs when they are constructed.
             _cacheByBlock![(int)(block & (CacheBlockTableSize - 1))] = cache;
         }
 
@@ -249,6 +255,8 @@ internal sealed partial class NativeOwnerKernel
 
         for (int index = 0; index < cache.StashCount; index++)
         {
+            // UGG override: UGG4003
+            // Why: The index is below the stash count, and every stash slot below the count holds a record.
             if (cache.Stash[index]!.Capacity >= length)
             {
                 return true;
@@ -265,6 +273,8 @@ internal sealed partial class NativeOwnerKernel
         remote.Enter();
         for (int index = 0; index < remote.Count && !fits; index++)
         {
+            // UGG override: UGG4003
+            // Why: The index is below the remote count while the gate is held, so the slot holds a record.
             fits = remote.Items[index]!.Capacity >= length;
         }
 
@@ -344,6 +354,8 @@ internal sealed partial class NativeOwnerKernel
         long payload = cache.PayloadDelta;
         for (int index = first; index < last; index++)
         {
+            // UGG override: UGG4003
+            // Why: The loop covers only the records just moved into the stash, so each of these slots holds one.
             payload -= (long)cache.Stash[index]!.StorageBytes;
         }
 
@@ -354,6 +366,8 @@ internal sealed partial class NativeOwnerKernel
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void BeginCachedLease(NativePoolThreadCache cache, NativeAllocation allocation, int length)
     {
+        // UGG override: UGG4003
+        // Why: A free record held by a pool's thread cache keeps its slab, so the slab isn't null here.
         NativeSlab slab = allocation.Slab!;
         allocation.ResetCached(
             cache.NextId++, length, (nuint)length * (nuint)_storageElementSize,
@@ -617,6 +631,8 @@ internal sealed partial class NativeOwnerKernel
             // caller does, so the value lands before publication without a closure.
             if (ClaimForThreadCache(length, ref cache) is NativeAllocation claimed)
             {
+                // UGG override: UGG4003
+                // Why: A claim that returns a record has also set the cache, so the cache isn't null here.
                 return NativeMemoryTestHooks.AfterSlowFilledRent(FillCached(cache!, claimed, value, fill, transferable));
             }
         }
@@ -629,11 +645,15 @@ internal sealed partial class NativeOwnerKernel
 
     private static class DefaultInitializer<T>
     {
+        // UGG override: UGG4003
+        // Why: The initializer writes the element type's default, which is a valid value even when that default is null.
         internal static readonly NativeLeaseInitializer<T> Instance = static writer => writer.Fill(default!);
     }
 
     // A fill this small finishes inside the rent's busy window, so a revoking
     // thread waits at most that long.
+    // UGG override: UGG7001
+    // Why: A fill this small ends quickly enough for another thread to wait for it.
     private const nuint InWindowFillBytes = 16 * 1024;
 
     // The storage size of the pool's element type, which every generic rent
@@ -651,6 +671,8 @@ internal sealed partial class NativeOwnerKernel
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private long PublishCachedLease<T>(NativePoolThreadCache cache, NativeAllocation allocation, int length, T value, bool fill, bool fromFree)
     {
+        // UGG override: UGG4003
+        // Why: A free record held by a pool's thread cache keeps its slab, so the slab isn't null here.
         NativeSlab slab = allocation.Slab!;
         long allocationId = cache.NextId++;
         nuint storageBytes = (nuint)length * StorageSize<T>();
@@ -731,6 +753,8 @@ internal sealed partial class NativeOwnerKernel
 
     // The storage of a cached lease, which holds values without references.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    // UGG override: UGG4002
+    // Why: The cached record holds its storage address as an integer; this makes a typed span over it.
     internal static unsafe Span<T> CachedSpan<T>(NativeAllocation allocation, int length) =>
         new((void*)allocation.CachedAddress, length);
 
@@ -1526,6 +1550,8 @@ internal sealed partial class NativeOwnerKernel
             if (allocation is not null)
             {
                 generation.ReusableAllocations.Add(allocation);
+                // UGG override: UGG4003
+                // Why: A free record held by a pool's thread cache keeps its slab, so the slab isn't null here.
                 generation.AddAvailableSlabOrdered(allocation.Slab!);
                 generation.HotPoolAllocation = null;
             }
@@ -1537,6 +1563,8 @@ internal sealed partial class NativeOwnerKernel
         NativePoolThreadCache cache = new(this, Thread.CurrentThread);
         if (_threadCacheCount == _threadCaches.Length)
         {
+            // UGG override: UGG7001
+            // Why: A starting size; the array grows as it fills.
             NativePoolThreadCache[] grown = new NativePoolThreadCache[Math.Max(4, _threadCacheCount * 2)];
             _threadCaches.AsSpan(0, _threadCacheCount).CopyTo(grown);
             _threadCaches = grown;
@@ -1556,6 +1584,8 @@ internal sealed partial class NativeOwnerKernel
         }
 
         _threadCaches[index] = _threadCaches[--_threadCacheCount];
+        // UGG override: UGG4003
+        // Why: The slot is cleared so that the object can be collected; every reader stops before it.
         _threadCaches[_threadCacheCount] = null!;
     }
 
@@ -1633,13 +1663,19 @@ internal sealed partial class NativeOwnerKernel
         for (int index = 0; index < cache.FreeCount; index++)
         {
             int slot = (int)cache.FreeAt(index);
+            // UGG override: UGG4003
+            // Why: Each free slot below the free count names a record the cache still holds, so that entry isn't null.
             NativeAllocation allocation = cache.Records[slot]!;
             cache.Records[slot] = null;
             allocation.CacheOwner = null;
             if (current)
             {
                 generation.ReusableAllocations.Add(allocation);
+                // UGG override: UGG4003
+                // Why: A free record held by a pool's thread cache keeps its slab, so the slab isn't null here.
                 generation.AddAvailableSlabOrdered(allocation.Slab!);
+                // UGG override: UGG7001
+                // Why: If this is now the only reusable record and the only available slab, it is remembered for the pool's fast path.
                 generation.HotPoolAllocation =
                     generation.ReusableAllocations.Count == 1
                     && generation.AvailableSlabs.Count == 1
@@ -1674,6 +1710,8 @@ internal sealed partial class NativeOwnerKernel
         {
             for (int index = 0; index < cache.TransferCount; index++)
             {
+                // UGG override: UGG4003
+                // Why: Every slot below the transfer count holds a record, and each is read here before it is cleared.
                 NativeAllocation allocation = cache.Transfers[index]!;
                 cache.Transfers[index] = null;
                 if (ReferenceEquals(allocation.TransferOwner, cache))
@@ -1686,6 +1724,8 @@ internal sealed partial class NativeOwnerKernel
             cache.TransferCount = 0;
             for (int index = 0; index < cache.StashCount; index++)
             {
+                // UGG override: UGG4003
+                // Why: Every slot below the stash count holds a record, and each is read here before it is cleared.
                 NativeAllocation allocation = cache.Stash[index]!;
                 cache.Stash[index] = null;
                 ReuseFoldedTransfer(generation, allocation, current);
@@ -1694,6 +1734,8 @@ internal sealed partial class NativeOwnerKernel
             cache.StashCount = 0;
             for (int index = 0; index < remote.Count; index++)
             {
+                // UGG override: UGG4003
+                // Why: Every slot below the remote count holds a record, and each is read here before it is cleared.
                 NativeAllocation allocation = remote.Items[index]!;
                 remote.Items[index] = null;
                 cache.PayloadDelta -= (long)allocation.StorageBytes;
@@ -1755,6 +1797,8 @@ internal sealed partial class NativeOwnerKernel
         if (current)
         {
             generation.ReusableAllocations.Add(allocation);
+            // UGG override: UGG4003
+            // Why: A returned transfer's record still holds its slab, which is made available again here.
             generation.AddAvailableSlabOrdered(allocation.Slab!);
             generation.HotPoolAllocation = null;
         }
@@ -1854,6 +1898,8 @@ internal sealed partial class NativeOwnerKernel
                     IntPtr direct = AddPointer(cache.LaneBase, aligned);
                     if (fill)
                     {
+                        // UGG override: UGG4002
+                        // Why: The range is a raw address; a typed span over it lets the fill write the value to every element.
                         new Span<T>((void*)direct, length).Fill(value);
                     }
 
@@ -1864,6 +1910,8 @@ internal sealed partial class NativeOwnerKernel
                         cache.MaxPayloadDelta = payload;
                     }
 
+                    // UGG override: UGG4003
+                    // Why: An attached cache carries its generation and lane until it is folded.
                     NativeGeneration generation = cache.Generation!;
                     cache.Exit();
                     allocation = new NativeArenaAllocation(generation, direct, cursor, length);
@@ -1884,6 +1932,8 @@ internal sealed partial class NativeOwnerKernel
         IntPtr pointer = AddPointer(reservation.Base, reservation.Offset);
         if (fill)
         {
+            // UGG override: UGG4002
+            // Why: The range is a raw address; a typed span over it lets the fill write the value to every element.
             new Span<T>((void*)pointer, length).Fill(value);
         }
 
@@ -1923,6 +1973,8 @@ internal sealed partial class NativeOwnerKernel
             {
                 cache.LaneCursor = aligned + byteLength;
                 cache.Initializing++;
+                // UGG override: UGG4003
+                // Why: An attached cache carries its generation and lane until it is folded.
                 reservation = new ArenaLaneReservation(cache.Generation!, lane, cache.LaneBase, aligned, cursor, cache.FoldEpoch);
                 cache.Exit();
                 return true;
@@ -2034,6 +2086,8 @@ internal sealed partial class NativeOwnerKernel
     }
 
     // Arena lane chunks double per claim up to this size.
+    // UGG override: UGG7001
+    // Why: Chunks double up to this size; a larger one would leave more unused memory with each thread.
     private const nuint ArenaLaneChunkLimit = 64 * 1024;
 
     // The unused tail of a thread's chunk goes back to its segment when nothing
@@ -2041,6 +2095,8 @@ internal sealed partial class NativeOwnerKernel
     // generation resets.
     private static void ReturnArenaLaneTailLocked(NativePoolThreadCache cache)
     {
+        // UGG override: UGG4003
+        // Why: Both callers check that the cache has a lane segment before they call this.
         NativeBumpSegment segment = cache.LaneSegment!;
         if (segment.LowCursor == cache.LaneLimit)
         {

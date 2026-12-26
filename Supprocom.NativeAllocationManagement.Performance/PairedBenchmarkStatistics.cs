@@ -5,6 +5,8 @@ internal static class PairedBenchmarkStatistics
     internal static double ConfidenceLower95(
         IReadOnlyCollection<double> samples)
     {
+        // UGG override: UGG7001
+        // Why: A spread needs at least two samples.
         if (samples.Count < 2)
         {
             return double.NaN;
@@ -23,6 +25,8 @@ internal static class PairedBenchmarkStatistics
     internal static (double Lower, double Upper) RatioConfidence95(
         IReadOnlyCollection<double> ratios)
     {
+        // UGG override: UGG7001
+        // Why: A spread needs at least two samples.
         if (ratios.Count < 2
             || ratios.Any(static value =>
                 value <= 0d || !double.IsFinite(value)))

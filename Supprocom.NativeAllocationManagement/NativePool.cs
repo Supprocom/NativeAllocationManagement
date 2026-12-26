@@ -99,6 +99,8 @@ public sealed partial class NativePool<T> : IDisposable
     /// <summary>Creates one active typed slab pool.</summary>
     /// <param name="preLease">The typed element capacity to reserve.</param>
     /// <param name="returnMemoryOnDispose">The final storage cleanup policy.</param>
+    // UGG override: UGG7002
+    // Why: The default is part of the public signature: no element capacity is reserved in advance unless the caller asks.
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "RS0027", Justification = "Preserve the published optional signature; the budget-first overload has only required arguments and strictly greater arity, so it cannot capture any existing call.")]
     public NativePool(
         int preLease = 0,
@@ -144,6 +146,8 @@ public sealed partial class NativePool<T> : IDisposable
         TrimRetainedMemory(bytesToRelease);
 
     /// <summary>Frees idle slabs for one typed request budget.</summary>
+    // UGG override: UGG7002
+    // Why: The public default targets one element's bytes, so trimming stops as soon as the freed idle slabs cover that.
     public nuint TrimRetainedMemoryByLeaseSize(int leaseLength = 1)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(leaseLength);

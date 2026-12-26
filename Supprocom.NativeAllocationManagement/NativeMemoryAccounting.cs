@@ -78,12 +78,16 @@ internal static class NativeMemoryAccounting
         internal bool HistoryOverflowed;
     }
 
+    // UGG override: UGG7001
+    // Why: The bank is fixed metadata; threads beyond it use the shared counters, so it never limits threads.
     internal const int ThreadMetricSlotCapacity = 64;
     private static bool _hotAccountingInitialized;
 
     private static class HotAccounting
     {
         internal static readonly Lock Gate = new();
+        // UGG override: UGG7001
+        // Why: The shared counters start in measurement epoch zero, the first one, and each reset moves them to the next.
         internal static readonly NativeHotMetrics SharedMetrics = new() { Shared = true, Epoch = 0 };
 
         // Strict initialization keeps physical-only counters allocation-free.
@@ -126,6 +130,8 @@ internal static class NativeMemoryAccounting
     // publishes its high-water mark when its change falls back to zero, which keeps
     // single-threaded peaks exact. Concurrent peaks can miss up to FlushBytes of
     // another thread's unflushed allocations.
+    // UGG override: UGG7001
+    // Why: A larger value leaves the shared total and peak further behind; a smaller one means more atomic writes to shared counters.
     private const long FlushBytes = 256 * 1024;
     private const int GaugeStripeLimit = 1024;
 
@@ -291,6 +297,8 @@ internal static class NativeMemoryAccounting
         GaugeStripe[] stripes = GaugeRegistry.Stripes;
         if (count == stripes.Length)
         {
+            // UGG override: UGG7001
+            // Why: A starting size; the array grows when threads need more.
             GaugeStripe[] grown = new GaugeStripe[Math.Max(8, count * 2)];
             stripes.AsSpan().CopyTo(grown);
             stripes = grown;
@@ -724,6 +732,8 @@ internal static class NativeMemoryAccounting
             return;
         }
 
+        // UGG override: UGG3105
+        // Why: An empty range has nothing to clear or count.
         if (values.IsEmpty)
         {
             return;

@@ -132,6 +132,8 @@ internal static class NativeBuilderBenchmark
                 pair.FirstImplementation
                     == options.NativeBaseline)
                 == options.SampleCount / 2;
+        // UGG override: UGG7001
+        // Why: A speedup of 1 means both sides are equally fast, so the mean and its lower bound must exceed it.
         return new NativeBuilderBenchmarkReport(
             options,
             pairs,
@@ -416,6 +418,8 @@ internal static class NativeBuilderBenchmark
             int iterations,
             NativeBuilderBenchmarkImplementation implementation)
     {
+        // UGG override: UGG7001
+        // Why: A capacity of one lets only one packet wait, so the producer cannot run far ahead of the consumer.
         Channel<ManagedBuilderVoxelPacket> channel =
             Channel.CreateBounded<ManagedBuilderVoxelPacket>(
                 new BoundedChannelOptions(1)
@@ -467,6 +471,8 @@ internal static class NativeBuilderBenchmark
             int iterations, NativeMemoryBudget? budget,
             NativeBuilderBenchmarkImplementation implementation = NativeBuilderBenchmarkImplementation.NativeBuilder)
     {
+        // UGG override: UGG7001
+        // Why: A capacity of one lets only one packet wait, so the producer cannot run far ahead of the consumer.
         Channel<NativeBuilderVoxelPacket> channel =
             Channel.CreateBounded<NativeBuilderVoxelPacket>(
                 new BoundedChannelOptions(1)
@@ -555,10 +561,14 @@ internal static class NativeBuilderBenchmark
     {
         if (implementation != NativeBuilderBenchmarkImplementation.ManagedExactArray)
         {
+            // UGG override: UGG4002
+            // Why: Only the exact-array implementation stores an array; the others store a list, so here it is a list.
             AppendToList((List<uint>)storage, count, options, transparentOutput);
             return;
         }
 
+        // UGG override: UGG4002
+        // Why: Only the exact-array implementation reaches this line, and its storage is a uint array.
         Span<uint> values = (uint[])storage;
         for (int offset = 0; offset < count; offset += options.BatchSize)
         {
@@ -567,6 +577,8 @@ internal static class NativeBuilderBenchmark
         }
     }
 
+    // UGG override: UGG4002
+    // Why: This branch is for the ManagedList implementation, whose storage objects are lists.
     private static ManagedBuilderVoxelPacket PublishManagedPacket(object opaque,
         object transparent, NativeBuilderBenchmarkImplementation implementation) =>
         implementation == NativeBuilderBenchmarkImplementation.ManagedList
@@ -812,6 +824,8 @@ internal static class NativeBuilderBenchmark
             offset <= upload.Length - sizeof(ulong);
             offset += sizeof(ulong))
         {
+            // UGG override: UGG4002
+            // Why: The checksum reads the upload eight bytes at a time in a fixed byte order.
             ulong value = BinaryPrimitives.ReadUInt64LittleEndian(
                 upload.Slice(offset, sizeof(ulong)));
             hash = unchecked(
@@ -1322,10 +1336,14 @@ internal static class NativeBuilderBenchmark
     {
         internal long Consume() => ConsumeUploads(GetUpload(Opaque), GetUpload(Transparent));
 
+        // UGG override: UGG4002
+        // Why: The bytes are read as the element type they were written with.
         internal NativeBuilderExactOutput CopyExactOutput() => new(
             MemoryMarshal.Cast<byte, uint>(GetUpload(Opaque)).ToArray(),
             MemoryMarshal.Cast<byte, uint>(GetUpload(Transparent)).ToArray());
 
+        // UGG override: UGG4002
+        // Why: The value comes from one place, which always stores this type; any other type throws here. For the exact-array implementation the packet holds the uint array itself, so this cast matches what was stored. For the list-prefix implementation the packet holds the list itself, so this cast matches what was stored.
         private ReadOnlySpan<byte> GetUpload(object storage) => Implementation switch
         {
             NativeBuilderBenchmarkImplementation.ManagedList => (byte[])storage,
@@ -1384,6 +1402,8 @@ internal static class NativeBuilderBenchmark
             }
         }
 
+        // UGG override: UGG4003
+        // Why: The constructor moves a transfer into this field or throws, and nothing clears the field afterwards.
         internal NativeBuilderExactOutput CopyExactOutput() => new(
             _opaque!.Value.Read(
                 static view => view.AsSpan().ToArray()),
@@ -1392,9 +1412,13 @@ internal static class NativeBuilderBenchmark
 
         internal long Consume()
         {
+            // UGG override: UGG4003
+            // Why: The constructor moves a transfer into this field or throws, and nothing clears the field afterwards.
             long opaque = _opaque!.Value.Read(
                 static view => ConsumeUpload(
                     MemoryMarshal.AsBytes(view.AsSpan())));
+            // UGG override: UGG4003
+            // Why: The constructor moves a transfer into this field or throws, and nothing clears the field afterwards.
             long transparent = _transparent!.Value.Read(
                 static view => ConsumeUpload(
                     MemoryMarshal.AsBytes(view.AsSpan())));

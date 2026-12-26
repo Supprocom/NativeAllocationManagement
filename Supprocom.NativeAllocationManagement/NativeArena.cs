@@ -17,6 +17,8 @@ public sealed class NativeArena : IDisposable
     private readonly int _lifetime;
 
     /// <summary>Creates one active Arena with an optional raw byte reservation.</summary>
+    // UGG override: UGG7002
+    // Why: The default is part of the documented public signature: no bytes are reserved unless the caller asks.
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "RS0027", Justification = "Preserve the published optional signature; the budget-first overload has only required arguments and strictly greater arity, so it cannot capture any existing call.")]
     public NativeArena(
         nuint preAllocateBytes = 0,
@@ -263,6 +265,8 @@ public readonly ref struct ArenaLease<T>
     public unsafe Span<T> AsSpan()
     {
         GetKernel(nameof(AsSpan)).ValidateHandle(_generation, _scopeEpoch, _scoped, nameof(AsSpan));
+        // UGG override: UGG4002
+        // Why: The lease keeps its memory as a raw address; after the owner and lease checks, this makes a typed span over it.
         return new Span<T>((void*)_pointer, _length);
     }
 
@@ -362,6 +366,8 @@ public readonly ref struct ArenaLease<T>
         {
             unsafe
             {
+                // UGG override: UGG4002
+                // Why: The lease keeps its memory as a raw address; during the borrow, the processor gets a typed span over it.
                 return TProcessor.Invoke(
                     new Span<T>((void*)_pointer, _length),
                     in state);

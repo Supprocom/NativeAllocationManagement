@@ -9,9 +9,17 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class NativeBuilderPairRegression
 {
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int OpaqueWords = 33_657_622;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int TransparentWords = 14_800;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int ChunkCount = 1_179;
+    // UGG override: UGG7001
+    // Why: The number of paired samples; it is even so that each side runs first equally often.
     internal const int SampleCount = 6;
     private const uint OpaqueSalt = 0x6A09E667U;
     private const uint TransparentSalt = 0xBB67AE85U;
@@ -146,6 +154,8 @@ internal static class NativeBuilderPairRegression
             && pair.CompositeBorrow.OpaqueWords == OpaqueWords
             && pair.CompositeBorrow.TransparentWords == TransparentWords
             && pair.CompositeBorrow.ChunkCount == ChunkCount);
+        // UGG override: UGG7001
+        // Why: A full Git commit id has forty characters.
         bool binaryIdentity = pairs.All(static pair =>
             pair.ManagedStaging.SourceCommit.Length == 40
             && string.Equals(pair.ManagedStaging.SourceCommit
@@ -196,6 +206,8 @@ internal static class NativeBuilderPairRegression
     internal static CompositeBuilderWorkerEvidence RunWorker(
         CompositeBuilderImplementation implementation)
     {
+        // UGG override: UGG7001
+        // Why: This small run only warms up the code before the measured one, so it uses a small fixed size.
         RunExecution(
             implementation,
             opaqueWords: 65_536,
@@ -266,6 +278,8 @@ internal static class NativeBuilderPairRegression
             ? CompositeBuilderImplementation.ManagedStaging
             : CompositeBuilderImplementation.CompositeBorrow;
 
+    // UGG override: UGG7001
+    // Why: A speedup of 1 means both sides are equally fast, so each of the three figures must exceed it.
     internal static bool EvaluateGate(
         bool exactParity,
         bool balancedOrder,
@@ -332,6 +346,8 @@ internal static class NativeBuilderPairRegression
         }
         else
         {
+            // UGG override: UGG4003
+            // Why: Of the two named implementations only managed staging reaches this branch, and it created this writer above.
             GenerateManaged(
                 opaqueManaged!,
                 transparentManaged!,
@@ -347,7 +363,11 @@ internal static class NativeBuilderPairRegression
         long copiedBytes = 0;
         if (implementation == CompositeBuilderImplementation.ManagedStaging)
         {
+            // UGG override: UGG4003
+            // Why: This block runs only for managed staging, which created this writer above.
             opaqueBuilder.Append(opaqueManaged!.WrittenSpan);
+            // UGG override: UGG4003
+            // Why: This block runs only for managed staging, which created this writer above.
             transparentBuilder.Append(transparentManaged!.WrittenSpan);
             copiedBytes = checked(
                 ((long)opaqueWords + transparentWords)
@@ -643,6 +663,8 @@ internal static class NativeBuilderPairRegression
         Task<string> errorTask =
             process.StandardError.ReadToEndAsync();
         Task exitTask = process.WaitForExitAsync();
+        // UGG override: UGG7001
+        // Why: A limit on waiting for another process; a run that reaches it is reported as failed.
         if (await Task.WhenAny(
                 exitTask,
                 Task.Delay(WorkerDeadline.Hang)).ConfigureAwait(false) != exitTask)

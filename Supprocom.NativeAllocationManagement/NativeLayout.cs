@@ -25,14 +25,20 @@ public sealed class NativeLayoutBuilder
     }
 
     /// <summary>Adds one region with checked dimensions and optional power-of-two alignment, at most 64 bytes.</summary>
+    // UGG override: UGG7002
+    // Why: The default is part of the documented public signature: zero selects the natural alignment of the element type.
     public NativeLayoutField<T> Add<T>(int length, int alignment = 0) where T : unmanaged
     {
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         if (_frozen is not null) throw new InvalidOperationException("A frozen layout cannot change shape.");
         if (_count == _regions.Length) throw new InvalidOperationException("The prepared layout metadata capacity is exhausted.");
         AlignmentProbe<T> probe = new() { Prefix = 0, Value = default };
+        // UGG override: UGG4002
+        // Why: The offset of a field of an unknown type is measured between two byte references.
         int natural = checked((int)Unsafe.ByteOffset(ref probe.Prefix, ref Unsafe.As<T, byte>(ref probe.Value)));
         int effective = alignment == 0 ? natural : alignment;
+        // UGG override: UGG1003
+        // Why: A caller's alignment must be a power of two from the type's alignment to 64; the zero default passes the same check.
         if (effective < natural || effective > 64 || (effective & (effective - 1)) != 0)
             throw new ArgumentOutOfRangeException(nameof(alignment), "Alignment must be a power of two between the type's alignment and 64 bytes.");
         int bytes = checked(length * Unsafe.SizeOf<T>());
@@ -117,6 +123,8 @@ public sealed class NativeLayout
             reservation = null;
             return false;
         }
+        // UGG override: UGG4002, UGG4003
+        // Why: A layout reservation is always built on a layout control, so this cast succeeds. A successful reservation is constructed with its control, so the permission returned above holds one.
         reservation = new((NativeLayoutControl)permission.Value.ControlForTest!, authorityVersion: 1);
         return true;
     }
@@ -187,6 +195,8 @@ public readonly ref struct NativeLayoutView
     public Span<T> Region<T>(NativeLayoutField<T> field) where T : unmanaged
     {
         NativeLayoutRegion region = (_layout ?? throw new NativeAllocationUninitializedException(nameof(NativeLayoutView), nameof(Region))).Region(field);
+        // UGG override: UGG4002
+        // Why: The payload is untyped bytes; this views one region's checked byte range as its declared element type.
         return MemoryMarshal.Cast<byte, T>(_payload.Slice(region.Offset, region.Bytes));
     }
 }

@@ -12,10 +12,20 @@ public readonly record struct VoxelWorkloadOptions(
     int Iterations,
     int WarmupChunksPerWorker = 2)
 {
+    // UGG override: UGG7001
+    // Why: The default of an option that the command line can set.
     public const int DefaultSeed = 1_706_251;
+    // UGG override: UGG7001
+    // Why: The default of an option that the command line can set.
     public const int DefaultChunkCount = 4;
+    // UGG override: UGG7001
+    // Why: The default of an option that the command line can set.
     public const int DefaultWorkerCount = 2;
+    // UGG override: UGG7001
+    // Why: The default of an option that the command line can set.
     public const int DefaultIterations = 1;
+    // UGG override: UGG7001
+    // Why: The default of an option that the command line can set.
     public const int DefaultWarmupChunksPerWorker = 2;
 
     public static VoxelWorkloadOptions Default => new(

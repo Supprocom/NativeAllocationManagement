@@ -22,6 +22,8 @@ public static class ExternalObservation
             while (reader.ReadLine() is { } line)
             {
                 string[] parts = line.Split(':', 3);
+                // UGG override: UGG3105, UGG7001
+                // Why: Lines that are malformed or belong to another hierarchy or controller are not the membership asked for, and are passed over. A cgroup membership line has three colon-separated fields: the hierarchy, the controllers and the path.
                 if (parts.Length != 3 || (controller is null
                     ? !string.Equals(parts[0], "0", StringComparison.Ordinal) || parts[1].Length != 0
                     : !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int hierarchy)
@@ -42,25 +44,38 @@ public static class ExternalObservation
             string[] halves = line.Split(" - ", 2, StringSplitOptions.None);
             // Without its separator a line cannot say which mount it describes. It may be the
             // most specific one, so choosing among the others could observe the wrong cgroup.
+            // UGG override: UGG7001
+            // Why: A mountinfo line has two parts around one separator: the mount fields and the filesystem fields.
             if (halves.Length != 2) return null;
             string[] fields = halves[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
             string[] filesystem = halves[1].Split(' ');
             // A line that is cut short is as unreadable as one without its separator.
+            // UGG override: UGG7001
+            // Why: A mountinfo line has at least six fields before the separator, among them the mount root and the mount point. After the separator a mountinfo line has three fields: the filesystem type, the mount source and the super options.
             if (fields.Length < 6 || filesystem.Length < 3) return null;
+            // UGG override: UGG3105, UGG7001
+            // Why: Mounts that are malformed or are not the cgroup hierarchy asked for are passed over; with no match the result is null. After the separator a mountinfo line has three fields: the filesystem type, the mount source and the super options.
             if (filesystem.Length != 3 || (controller is null
                 ? !string.Equals(filesystem[0], "cgroup2", StringComparison.Ordinal)
                 : !string.Equals(filesystem[0], "cgroup", StringComparison.Ordinal) || !filesystem[2].Split(',').Contains(controller, StringComparer.Ordinal))) continue;
             string? root = DecodeMountPath(fields[3]);
             string? point = DecodeMountPath(fields[4]);
             if (root is null || point is null) return null;
+            // UGG override: UGG3105
+            // Why: A mount whose paths are not plain absolute paths is passed over rather than guessed at.
             if (!ValidCgroupPath(root) || !ValidCgroupPath(point)) continue;
             root = root.TrimEnd('/');
             if (root.Length == 0) root = "/";
             string relative;
             if (string.Equals(root, "/", StringComparison.Ordinal)) relative = memberPath[1..];
             else if (string.Equals(memberPath, root, StringComparison.Ordinal)) relative = string.Empty;
-            else if (memberPath.StartsWith(root + "/", StringComparison.Ordinal)) relative = memberPath[(root.Length + 1)..];
-            else continue;
+            else
+            {
+                // UGG override: UGG3105
+                // Why: A mount whose root does not contain the membership path cannot show that cgroup, so it is passed over.
+                if (memberPath.StartsWith(root + "/", StringComparison.Ordinal)) relative = memberPath[(root.Length + 1)..];
+                else continue;
+            }
             string candidate = point.TrimEnd('/') + (relative.Length == 0 ? string.Empty : "/" + relative);
             if (candidate.Length == 0) candidate = "/";
             if (root.Length > specificity)
@@ -87,7 +102,11 @@ public static class ExternalObservation
             if (value[index] != '\\') decoded.Append(value[index]);
             else
             {
+                // UGG override: UGG7001
+                // Why: An octal escape in mountinfo is three digits long.
                 if (index + 3 >= value.Length) return null;
+                // UGG override: UGG7001
+                // Why: An octal escape in mountinfo is three digits long.
                 char? character = value.AsSpan(index + 1, 3) switch
                 {
                     "040" => ' ',
@@ -96,8 +115,12 @@ public static class ExternalObservation
                     "134" => '\\',
                     _ => null
                 };
+                // UGG override: UGG1003
+                // Why: Only space, tab, newline and backslash escapes are decoded; any other escape gives null, which makes the path unusable.
                 if (character is null) return null;
                 decoded.Append(character.Value);
+                // UGG override: UGG7001
+                // Why: An octal escape in mountinfo is three digits long.
                 index += 3;
             }
         }
@@ -145,11 +168,15 @@ public static class ExternalObservation
         while (reader.ReadLine() is { } line)
         {
             string[] parts = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            // UGG override: UGG3105
+            // Why: A blank line holds no counter.
             if (parts.Length == 0)
             {
                 continue;
             }
 
+            // UGG override: UGG7001
+            // Why: A counter line is a name and a value; a line of any other shape records its name with no value.
             long? value = parts.Length == 2 ? string.Equals(parts[0], nanosecondKey, StringComparison.Ordinal)
                 ? ParseNanoseconds(parts[1]) : ParseCounter(parts[1]) : null;
             if (!values.TryAdd(parts[0], value))
@@ -175,6 +202,8 @@ public static class ExternalObservation
         StringBuilder content = new();
         while (reader.ReadLine() is { } line)
         {
+            // UGG override: UGG7001
+            // Why: A section header is a name inside two brackets.
             if (line.Length > 2 && line[0] == '[' && line[^1] == ']')
             {
                 CommitSection();
@@ -217,6 +246,8 @@ public static class ExternalObservation
     public static (long? First, long? Second) ParseUsage(string? text)
     {
         string[] parts = (text ?? string.Empty).Split('/', StringSplitOptions.TrimEntries);
+        // UGG override: UGG7001
+        // Why: A usage text is two sizes separated by a slash; any other shape gives no values.
         return parts.Length == 2 ? (ParseByteSize(parts[0]), ParseByteSize(parts[1])) : (null, null);
     }
 

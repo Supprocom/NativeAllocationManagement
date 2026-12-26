@@ -60,6 +60,8 @@ internal sealed class NativeThreadState
     internal NativeFinalizationGuard? SpareFinalizationGuard;
 
     // Per element type state, such as parked transfer controls, by slot index.
+    // UGG override: UGG7001
+    // Why: A starting size; the array grows to the highest slot used.
     private object?[] _typed = new object?[8];
 
     // The calling thread's serial, or zero, which no thread is given, when the
@@ -91,6 +93,8 @@ internal sealed class NativeThreadState
         where TSlot : class
     {
         object?[] typed = _typed;
+        // UGG override: UGG4002
+        // Why: Each slot number belongs to one type, so the read needs no type test.
         return (uint)slot < (uint)typed.Length ? Unsafe.As<TSlot>(typed[slot]) : null;
     }
 
@@ -105,12 +109,16 @@ internal sealed class NativeThreadState
             NativeArenaKernel.ReleaseRetained(this);
             foreach (object? typed in _typed)
             {
+                // UGG override: UGG4002
+                // Why: The slots hold objects of many types, and only those with thread storage take part.
                 (typed as INativeThreadStorage)?.ReleaseStorageOfEndedThread();
             }
 
             SpareFinalizationGuard?.Disarm();
             SpareFinalizationGuard = null;
         }
+        // UGG override: UGG3106
+        // Why: This cleanup of an ended thread must not fail the thread running it, so an error ends the cleanup without being rethrown.
         catch
         {
         }
@@ -125,6 +133,8 @@ internal sealed class NativeThreadState
         NativeKeptStorage.Release(ref KeptBudgetedArena, budget);
         foreach (object? typed in Volatile.Read(ref _typed))
         {
+            // UGG override: UGG4002
+            // Why: The slots hold objects of many types, and only those with kept storage take part.
             (typed as INativeKeptBudgetStorage)?.ReleaseKeptFor(budget);
         }
     }
@@ -134,6 +144,8 @@ internal sealed class NativeThreadState
     {
         if ((uint)slot >= (uint)_typed.Length)
         {
+            // UGG override: UGG7001
+            // Why: The array needs one element more than the slot index, and at least doubles to avoid repeated resizing.
             Array.Resize(ref _typed, Math.Max(slot + 1, _typed.Length * 2));
         }
 

@@ -61,6 +61,8 @@ internal ref struct NativeArenaTransferBatchInitialization<T>
             _ = _state
                 ?? throw new ObjectDisposedException(
                     nameof(NativeArenaTransferBatchInitialization<T>));
+            // UGG override: UGG4002
+            // Why: The batch keeps a raw address; after the state check, this makes a typed span over it.
             return new Span<T>((void*)_pointer, _length);
         }
     }
@@ -294,6 +296,8 @@ internal ref struct NativeArenaTransferBatchRead<T>
         _length = length;
     }
 
+    // UGG override: UGG4002
+    // Why: The read keeps a raw address beside its operation token; this makes a read-only typed span over it.
     internal unsafe ReadOnlySpan<T> Values =>
         new((void*)_pointer, _length);
 

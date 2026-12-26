@@ -170,6 +170,8 @@ public readonly struct NativeTransfer<T> : IDisposable
 internal partial class NativeTransferControl<T>
     where T : unmanaged
 {
+    // UGG override: UGG7001
+    // Why: A state value; it only has to differ from the other states.
     private protected const int Active = 1;
     private protected const int Moving = 2;
     private const int Moved = 3;
@@ -243,6 +245,8 @@ internal partial class NativeTransferControl<T>
     {
         NativeSegment? segment = allocationState.Segment;
         borrowedBacking = segment is { AllocationByteLength: 0 };
+        // UGG override: UGG4003
+        // Why: Backing is borrowed only when there is a segment.
         nuint backingBytes = borrowedBacking ? segment!.ByteLength : segment?.AllocationByteLength ?? 0;
         _ = checked((long)backingBytes);
         return new NativeBlock(IntPtr.Zero, backingBytes, generation, kernel.BudgetForSharing, allocationId);
@@ -380,6 +384,8 @@ internal partial class NativeTransferControl<T>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AccessKernelLease(NativeOwnerKernel kernel, NativeLeaseAction<T> action)
     {
+        // UGG override: UGG4003
+        // Why: This runs only for a control with an owner, and the entered borrow keeps its record from being cleared.
         NativeAllocation allocation = _allocationState!;
         if (kernel.TryEnterCachedTransferOperation(allocation, _block.MetricsEpoch, _block.OwnerId, out NativePoolThreadCache? cache, out int epoch))
         {
@@ -436,6 +442,8 @@ internal partial class NativeTransferControl<T>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private TResult ReadKernelLease<TResult>(NativeOwnerKernel kernel, NativeLeaseFunc<T, TResult> action)
     {
+        // UGG override: UGG4003
+        // Why: This runs only for a control with an owner, and the entered borrow keeps its record from being cleared.
         NativeAllocation allocation = _allocationState!;
         if (kernel.TryEnterCachedTransferOperation(allocation, _block.MetricsEpoch, _block.OwnerId, out NativePoolThreadCache? cache, out int epoch))
         {
@@ -482,11 +490,15 @@ internal partial class NativeTransferControl<T>
         {
             unsafe
             {
+                // UGG override: UGG4002
+                // Why: Leased memory is an address until the lease that knows its element type refers to it.
                 span = new Span<T>((void*)_block.Pointer, _length);
             }
         }
         else
         {
+            // UGG override: UGG4003
+            // Why: This branch has an owner, and the entered borrow keeps the control's record from being cleared.
             allocation = _allocationState!;
             if (!kernel.TryEnterCachedTransferOperation(allocation, _block.MetricsEpoch, _block.OwnerId, out cache, out epoch))
             {
@@ -504,6 +516,8 @@ internal partial class NativeTransferControl<T>
         {
             if (cache is not null)
             {
+                // UGG override: UGG4003
+                // Why: The cache is set only in the branch that has an owner, so the owner is not null here. The branch that can set the cache assigned the record just before.
                 ExitCachedProcess(kernel!, allocation!, cache, epoch);
             }
 
@@ -683,6 +697,8 @@ internal partial class NativeTransferControl<T>
         }
     }
 
+    // UGG override: UGG4003
+    // Why: Callers come here only for a control with an owner, which is cleared only when the storage is returned. Callers come here only for a control with an owner, which holds its record until the storage is returned.
     private NativeOperationToken EnterKernelOperation(
         string operation) =>
         _kernel!.EnterOperation(
@@ -714,6 +730,8 @@ internal partial class NativeTransferControl<T>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool WaitForRefusedBorrows(long authorityVersion)
     {
+        // UGG override: UGG7001
+        // Why: A refused borrow leaves quickly, so only 64 short spins are waited before a counted borrow is treated as an active callback.
         for (int attempt = 0; attempt < 64; attempt++)
         {
             Thread.SpinWait(8);
@@ -1021,6 +1039,8 @@ internal partial class NativeTransferControl<T>
             }
             else
             {
+                // UGG override: UGG4003
+                // Why: The move has claimed the control, so an owner-backed control still holds its record here.
                 _kernel.TransferLeaseAuthority(
                     _allocationState!.GenerationState,
                     _allocationState!,
@@ -1063,7 +1083,12 @@ internal partial class NativeTransferControl<T>
         {
             NativeMemoryTestHooks.CheckManagedPublicationBoundary(operation, 4, "unique payload authority return");
             if (_kernel is null) NativeBlockAllocator.FreeOrKeep(_block.Value);
-            else _kernel.ReturnTransferLease(_allocationState!, _block.MetricsEpoch, _block.OwnerId, operation);
+            else
+            {
+                // UGG override: UGG4003
+                // Why: The storage is not yet returned here, so a control with an owner still holds its record.
+                _kernel.ReturnTransferLease(_allocationState!, _block.MetricsEpoch, _block.OwnerId, operation);
+            }
         }
         catch
         {
@@ -1077,12 +1102,16 @@ internal partial class NativeTransferControl<T>
         TraceOwnership(budget, NativeMemoryTraceKind.UniqueReturned, ordinal);
     }
 
+    // UGG override: UGG7001
+    // Why: Without a segment the block is the only allocation, so its number is one, or zero when there is none.
     private protected long BackingOrdinal => _allocationState?.Segment?.AllocationOrdinal
         ?? (_block.Pointer == IntPtr.Zero ? 0 : 1);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void TraceOwnership(NativeMemoryBudget? budget, NativeMemoryTraceKind kind, long? ordinal = null)
     {
+        // UGG override: UGG3105
+        // Why: Without tracing there is no record to write.
         if (budget is not { TraceEnabled: true }) return;
         budget.RecordOwnershipTransition(kind, _ownerId, _block.OwnerId,
             _block.ByteLength, ordinal ?? BackingOrdinal);
@@ -1305,6 +1334,8 @@ internal partial class NativeTransferControl<T>
         {
             FinalizeLease();
         }
+        // UGG override: UGG3106
+        // Why: This finalizer must not throw; storage not returned when an error occurs may stay allocated until the process exits.
         catch
         {
         }
