@@ -138,7 +138,7 @@ internal sealed partial class NativeOwnerKernel
         NativeAllocation? claimed = null;
         lock (_gate)
         {
-            NativeGeneration generation = EnsureActiveLocked("Rent");
+            NativeGeneration generation = EnsureActiveLocked("Rent", 0, 0);
             if (cache is null)
             {
                 if (_threadCacheCount == ThreadCacheLimit)

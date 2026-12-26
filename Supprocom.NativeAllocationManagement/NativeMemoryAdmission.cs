@@ -53,7 +53,7 @@ public sealed partial class NativeMemoryBudget
             {
                 IncrementHistory(ref _applicationRejectedCount);
                 IncrementHistory(ref _rejectedAllocationCount);
-                RecordTrace(NativeMemoryTraceKind.Rejected, 0, byteLength);
+                RecordTrace(NativeMemoryTraceKind.Rejected, 0, byteLength, 0, 0);
                 reservation = null;
                 reason = NativeMemoryAdmissionExhaustionReason.NativeByteCapacity;
                 return false;
@@ -79,7 +79,7 @@ public sealed partial class NativeMemoryBudget
             catch
             {
                 IncrementHistory(ref _applicationControlPreparationFailureCount);
-                RecordTrace(NativeMemoryTraceKind.ReservationPreparationFailed, 0, byteLength);
+                RecordTrace(NativeMemoryTraceKind.ReservationPreparationFailed, 0, byteLength, 0, 0);
                 throw;
             }
 
@@ -92,7 +92,7 @@ public sealed partial class NativeMemoryBudget
             ledger.PeakPendingBytes = Math.Max(ledger.PeakPendingBytes, ledger.PendingBytes);
             IncrementHistory(ref ledger.Admitted);
             control.PublishAdmission();
-            RecordTrace(NativeMemoryTraceKind.ReservationAdmitted, ownerId: control.Id, byteLength, correlationId: control.Id);
+            RecordTrace(NativeMemoryTraceKind.ReservationAdmitted, ownerId: control.Id, byteLength, 0, 0, correlationId: control.Id);
             reservation = new NativeMemoryReservation<T>(control, authorityVersion: 1);
             reason = NativeMemoryAdmissionExhaustionReason.None;
             return true;
@@ -156,10 +156,10 @@ public sealed partial class NativeMemoryBudget
                 _activeAllocationCount++;
                 IncrementHistory(ref _allocationCount);
                 NativeOwnerHistory.Add(ref _acquiredBackingBytes, bytes, ref _historyOverflowed);
-                RecordTrace(NativeMemoryTraceKind.Allocated, ownerId, byteLength, allocationOrdinal: 1);
+                RecordTrace(NativeMemoryTraceKind.Allocated, ownerId, byteLength, 0, allocationOrdinal: 1);
             }
             RecordTrace(NativeMemoryTraceKind.ReservationBackingPrepared, ownerId, byteLength,
-                allocationOrdinal: byteLength == 0 ? 0 : 1, correlationId: ownerId);
+                0, allocationOrdinal: byteLength == 0 ? 0 : 1, correlationId: ownerId);
             return new NativeBlock(acquired.Pointer, acquired.ByteLength, acquired.MetricsEpoch, this, ownerId);
         }
     }
@@ -177,7 +177,7 @@ public sealed partial class NativeMemoryBudget
                 IncrementHistory(ref _failedAllocationCount);
             }
             RecordTrace(NativeMemoryTraceKind.ReservationBackingFailed, ownerId, bytes,
-                allocationOrdinal: allocationOrdinal, correlationId: ownerId);
+                0, allocationOrdinal: allocationOrdinal, correlationId: ownerId);
         }
     }
 
@@ -195,7 +195,7 @@ public sealed partial class NativeMemoryBudget
             ledger.PreparedBytes -= bytes;
             IncrementHistory(ref ledger.Activated);
             RecordTrace(NativeMemoryTraceKind.ReservationActivated, ownerId, byteLength,
-                allocationOrdinal: byteLength == 0 ? 0 : 1, correlationId: ownerId);
+                0, allocationOrdinal: byteLength == 0 ? 0 : 1, correlationId: ownerId);
         }
     }
 
@@ -207,7 +207,7 @@ public sealed partial class NativeMemoryBudget
             // Why: Only reservations admitted by this budget call this method, admission stores the ledger first, and it is never cleared.
             IncrementHistory(ref _applicationAdmission!.InitializationFailures);
             RecordTrace(NativeMemoryTraceKind.ReservationInitializationFailed, ownerId, bytes,
-                allocationOrdinal: bytes == 0 ? 0 : 1, correlationId: ownerId);
+                0, allocationOrdinal: bytes == 0 ? 0 : 1, correlationId: ownerId);
         }
     }
 
@@ -219,7 +219,7 @@ public sealed partial class NativeMemoryBudget
             // Why: Only reservations admitted by this budget call this method, admission stores the ledger first, and it is never cleared.
             IncrementHistory(ref _applicationAdmission!.ReturnFailures);
             RecordTrace(NativeMemoryTraceKind.ReservationReturnFailed, ownerId, bytes,
-                allocationOrdinal: allocationOrdinal, correlationId: ownerId);
+                0, allocationOrdinal: allocationOrdinal, correlationId: ownerId);
         }
     }
 
@@ -259,7 +259,7 @@ public sealed partial class NativeMemoryBudget
                 _ => NativeMemoryTraceKind.ReservationReturned
             };
             RecordTrace(kind, ownerId, byteLength,
-                allocationOrdinal: block.ByteLength == 0 ? 0 : 1, correlationId: ownerId);
+                0, allocationOrdinal: block.ByteLength == 0 ? 0 : 1, correlationId: ownerId);
         }
     }
 }

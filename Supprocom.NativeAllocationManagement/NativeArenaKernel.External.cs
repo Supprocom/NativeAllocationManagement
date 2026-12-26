@@ -56,7 +56,7 @@ internal sealed unsafe partial class NativeArenaKernel
         try
         {
             long prospectiveBytes = checked((long)headerBytes);
-            external = NativeSegment.Borrow(buffer, byteOffset, totalBytes);
+            external = NativeSegment.Borrow(buffer, byteOffset, totalBytes, 0);
             if (NativeMemoryTestHooks.ConsumeForcedFailure())
             {
                 throw new NativeAllocationFailedException(headerBytes, OwnerKind,
