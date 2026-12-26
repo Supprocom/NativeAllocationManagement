@@ -3058,6 +3058,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && string.Equals(reference.Identifier.ValueText, name.Name, StringComparison.Ordinal)
                 && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(reference).Symbol, name));
 
+        private bool IsSelfAssignment(ISimpleAssignmentOperation operation) =>
+            GetSymbol(Dereference(operation.Target)) is { } target
+            && target is ILocalSymbol or IParameterSymbol
+            && SymbolEqualityComparer.Default.Equals(target, GetSymbol(Dereference(operation.Value)));
+
         private void HandOver(ISimpleAssignmentOperation operation)
         {
             if (GetSymbol(Dereference(operation.Target)) is not { } variable
@@ -3645,7 +3650,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         public override void VisitSimpleAssignment(ISimpleAssignmentOperation operation)
         {
-            HandOver(operation);
+            bool selfAssignment = IsSelfAssignment(operation);
+            if (!selfAssignment)
+            {
+                HandOver(operation);
+            }
             IOperation? value = Unwrap(operation.Value);
             if (IsDefaultHandleValue(value))
             {
@@ -3697,7 +3706,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             base.VisitSimpleAssignment(operation);
-            EndPatternAlias(operation.Target);
+            if (!selfAssignment)
+            {
+                EndPatternAlias(operation.Target);
+            }
         }
 
         public override void VisitVariableDeclarator(IVariableDeclaratorOperation operation)

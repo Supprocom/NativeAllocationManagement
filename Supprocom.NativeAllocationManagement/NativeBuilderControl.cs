@@ -500,7 +500,7 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
     private void BeginLifetime(NativeBlock block, long ownerId)
     {
-        long first = CurrentAuthorityVersion + 1;
+        long first = NextVersion(CurrentAuthorityVersion);
         BeginReusedLifetime(block, ownerId, first);
         Volatile.Write(ref _lifetimeFirstVersion, first);
         _parked = false;

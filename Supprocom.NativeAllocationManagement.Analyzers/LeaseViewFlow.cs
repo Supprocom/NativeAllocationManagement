@@ -187,7 +187,15 @@ internal static class LeaseViewFlow
             switch (operation is null ? null : Unwrap(operation))
             {
                 case ILocalReferenceOperation local:
-                    return [_leaseNames.TryGetValue(local.Local, out ISymbol? named) ? named : local.Local];
+                    ISymbol symbol = local.Local;
+                    HashSet<ISymbol>? visited = null;
+                    while (_leaseNames.TryGetValue(symbol, out ISymbol? named)
+                        && (visited ??= new(SymbolEqualityComparer.Default)).Add(symbol))
+                    {
+                        symbol = named;
+                    }
+
+                    return [symbol];
                 case IParameterReferenceOperation parameter:
                     return [parameter.Parameter];
                 case IFieldReferenceOperation field:

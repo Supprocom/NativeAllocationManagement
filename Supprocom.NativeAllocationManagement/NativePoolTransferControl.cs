@@ -48,7 +48,7 @@ internal sealed class NativePoolTransferControl<T> : NativeTransferControl<T>
         if (parked is { Count: > 0 })
         {
             NativePoolTransferControl<T> reused = parked.Pop();
-            long first = reused.CurrentAuthorityVersion + 1;
+            long first = NextVersion(reused.CurrentAuthorityVersion);
             Volatile.Write(ref reused._lifetimeFirstVersion, first);
             reused.BeginKernelLifetime(kernel, lease.AllocationState, lease.Generation, lease.AllocationId, first);
             return NativeTransfer<T>.CreateAdmitted(reused, first);

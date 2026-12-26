@@ -19,6 +19,9 @@ public sealed class PatternAliasAnalyzerTests
     [InlineData("NAM1004", "using (lease)\n{\n}\n_ = lease.AsSpan(); // site")]
     [InlineData("NAM1051", "if (lease is var b)\n{\nSpan<int> s = b.AsSpan();\nlease.Dispose();\ns[0] = 1; // site\n}")]
     [InlineData("NAM1051", "if (lease is { } b)\n{\nSpan<int> s = lease.AsSpan();\nb.Dispose();\ns[0] = 1; // site\n}")]
+    [InlineData("NAM1051", "if (lease is { } a && a is { } b)\n{\nSpan<int> s = b.AsSpan();\na.Dispose();\ns[0] = 1; // site\n}")]
+    [InlineData("NAM1051", "if (lease is { } a && a is { } b)\n{\nSpan<int> s = lease.AsSpan();\nb.Dispose();\ns[0] = 1; // site\n}")]
+    [InlineData("NAM1051", "if (lease is { } a && a is { } b)\n{\nSpan<int> s = b.AsSpan();\nlease.Dispose();\ns[0] = 1; // site\n}")]
     public async Task UseAfterTheEndThroughEitherNameIsReported(string id, string body)
     {
         (ImmutableArray<Diagnostic> diagnostics, string[] lines) = await RunAsync(body).ConfigureAwait(true);
@@ -30,6 +33,7 @@ public sealed class PatternAliasAnalyzerTests
 
     [Theory]
     [InlineData("if (lease is { } b)\n{\nb.Dispose();\n}")]
+    [InlineData("if (lease is { } a && a is { } b)\n{\nSpan<int> s = b.AsSpan();\ns[0] = 1;\nb.Dispose();\n}")]
     [InlineData("if (lease is var b)\n{\nb.Dispose();\n}")]
     [InlineData("using (lease)\n{\n_ = lease.AsSpan();\n}")]
     [InlineData("if (lease is var b)\n{\n_ = b.AsSpan();\n}\n_ = lease.AsSpan();\nlease.Dispose();")]
@@ -89,6 +93,28 @@ public sealed class PatternAliasAnalyzerTests
         "static class Owner\n{\nstatic void Run()\n{\nusing NativeConcurrentPool<int> pool = new();\n"
         + "NativeTransfer<int>? held = pool.RentTransferable(1, static writer => writer.Fill(1));\n"
         + "if (held is { } taken)\n{\nheld = null;\ntaken.Dispose();\n}\n}\n}");
+
+    [Fact]
+    public Task SelfAssigningATransferWithAPatternAliasInScopeStaysSilent() => AssertTypeSilentAsync(
+        "static class Owner\n{\nstatic void Run()\n{\nusing NativeConcurrentPool<int> pool = new();\n"
+        + "NativeTransfer<int> held = pool.RentTransferable(1, static writer => writer.Fill(1));\n"
+        + "if (held is { } alias)\n{\nheld = held;\nheld.Dispose();\n}\n}\n}");
+
+    [Fact]
+    public async Task SelfAssigningATransferKeepsItsPatternAliasForUseAfterDispose()
+    {
+        string source = "using System;\nusing Supprocom.NativeAllocationManagement;\nstatic class Owner\n{\nstatic void Run()\n{\n"
+            + "using NativeConcurrentPool<int> pool = new();\n"
+            + "NativeTransfer<int> held = pool.RentTransferable(1, static writer => writer.Fill(1));\n"
+            + "if (held is { } alias)\n{\nheld = held;\nalias.Dispose();\n_ = held.Length; // site\n}\n}\n}\n";
+        Assert.DoesNotContain(AnalyzerContractTests.Compile(source), static item => item.Severity == DiagnosticSeverity.Error);
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(source).ConfigureAwait(true);
+        string[] lines = source.Split('\n');
+        Assert.True(
+            diagnostics.Any(item => string.Equals(item.Id, "NAM1022", StringComparison.Ordinal)
+                && lines[item.Location.GetLineSpan().StartLinePosition.Line].Contains("// site", StringComparison.Ordinal)),
+            string.Join('\n', diagnostics.Select(item => item.ToString())));
+    }
 
     private static async Task AssertTypeSilentAsync(string type)
     {
