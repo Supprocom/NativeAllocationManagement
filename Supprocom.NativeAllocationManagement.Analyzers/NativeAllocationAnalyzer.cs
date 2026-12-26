@@ -142,6 +142,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         internal NativeSymbols(Compilation compilation)
         {
+            Disposable = compilation.GetSpecialType(SpecialType.System_IDisposable);
             ConcurrentQueue = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentQueue`1");
             ConcurrentStack = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentStack`1");
             ConcurrentBag = compilation.GetTypeByMetadataName("System.Collections.Concurrent.ConcurrentBag`1");
@@ -153,51 +154,40 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            Region = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "NativeRegion");
-            ConcurrentPool = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "NativeConcurrentPool`1");
-            Arena = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "NativeArena");
-            ConcurrentArena = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "NativeConcurrentArena");
-            Pooled = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "Pooled`1");
-            PreparedPool = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "NativePreparedPool`1");
-            PreparedPooled = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "PreparedPooled`1");
-            ConcurrentPooled = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "ConcurrentPooled`1");
-            Local = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "Local`1");
-            ArenaLease = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "ArenaLease`1");
-            ConcurrentArenaLease = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "ConcurrentArenaLease`1");
-            Transfer = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "NativeTransfer`1");
-            Reservation = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeMemoryReservation`1");
-            MemoryBudget = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeMemoryBudget");
-            Layout = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeLayout");
-            LayoutOwner = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeLayoutOwner");
-            LayoutReservation = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeLayoutReservation");
-            LayoutView = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeLayoutView");
-            LayoutWriter = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeLayoutWriter");
-            Shared = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeShared`1");
-            Weak = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeWeak`1");
-            ReadOnlyLeaseView = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeReadOnlyLeaseView`1");
-            Builder = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "NativeBuilder`1");
-            BuilderPairBorrowAction = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "NativeBuilderPairBorrowAction`1");
-            Workspace = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "NativeWorkspace`1");
-            LeaseView = runtimeAssembly.GetTypeByMetadataName(
-                Namespace + "NativeLeaseView`1");
-            PoolPreparation = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativePoolPreparation");
-            LeaseOperations = runtimeAssembly.GetTypeByMetadataName(Namespace + "NativeLeaseOperations");
+            INamedTypeSymbol? Type(string name) =>
+                runtimeAssembly.GetTypeByMetadataName(Namespace + name);
+
+            Region = Type("NativeRegion");
+            ConcurrentPool = Type("NativeConcurrentPool`1");
+            Arena = Type("NativeArena");
+            ConcurrentArena = Type("NativeConcurrentArena");
+            Pooled = Type("Pooled`1");
+            PreparedPool = Type("NativePreparedPool`1");
+            PreparedPooled = Type("PreparedPooled`1");
+            ConcurrentPooled = Type("ConcurrentPooled`1");
+            Local = Type("Local`1");
+            ArenaLease = Type("ArenaLease`1");
+            ConcurrentArenaLease = Type("ConcurrentArenaLease`1");
+            Transfer = Type("NativeTransfer`1");
+            Reservation = Type("NativeMemoryReservation`1");
+            MemoryBudget = Type("NativeMemoryBudget");
+            Layout = Type("NativeLayout");
+            LayoutOwner = Type("NativeLayoutOwner");
+            LayoutReservation = Type("NativeLayoutReservation");
+            LayoutView = Type("NativeLayoutView");
+            LayoutWriter = Type("NativeLayoutWriter");
+            Shared = Type("NativeShared`1");
+            Weak = Type("NativeWeak`1");
+            ReadOnlyLeaseView = Type("NativeReadOnlyLeaseView`1");
+            Builder = Type("NativeBuilder`1");
+            BuilderPairBorrowAction = Type("NativeBuilderPairBorrowAction`1");
+            Workspace = Type("NativeWorkspace`1");
+            LeaseView = Type("NativeLeaseView`1");
+            PoolPreparation = Type("NativePoolPreparation");
+            LeaseOperations = Type("NativeLeaseOperations");
         }
+
+        internal INamedTypeSymbol Disposable { get; }
 
         internal INamedTypeSymbol? Pool { get; }
 
@@ -407,9 +397,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
     {
         private readonly IFlowAnalysisContext _context;
         private readonly NativeSymbols _symbols;
-        private readonly Dictionary<ISymbol, OwnerState> _owners = new(SymbolEqualityComparer.Default);
-        private readonly Dictionary<ISymbol, HandleState> _handles = new(SymbolEqualityComparer.Default);
-        private readonly Dictionary<ISymbol, TransferState> _transfers = new(SymbolEqualityComparer.Default);
+        private Dictionary<ISymbol, OwnerState> _owners = new(SymbolEqualityComparer.Default);
+        private Dictionary<ISymbol, HandleState> _handles = new(SymbolEqualityComparer.Default);
+        private Dictionary<ISymbol, TransferState> _transfers = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<ISymbol, bool> _provenWorkspaceFields =
             new(SymbolEqualityComparer.Default);
         private readonly Dictionary<ISymbol, bool>
@@ -423,14 +413,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             new(StringComparer.Ordinal);
         private readonly HashSet<string> _nonRetainingOwnerParameterVisiting =
             new(StringComparer.Ordinal);
-        private readonly List<RegionScope> _regions = [];
-        private readonly HashSet<OwnerState> _borrowedOwners = [];
+        private List<RegionScope> _regions = [];
+        private HashSet<OwnerState> _borrowedOwners = [];
         private readonly List<(ISymbol? OwnerSymbol, string HandleName)> _borrowScopes = [];
         private readonly Dictionary<ISymbol, ControlFlowRegion> _localLifetimeRegions = new(SymbolEqualityComparer.Default);
         private readonly HashSet<ISymbol> _usingResourceSymbols = new(SymbolEqualityComparer.Default);
         // A pattern local that holds the matched value itself ("is { } x", "case var x") is a second name for the
         // tracked local, parameter or field: every state lookup goes through ResolveAlias. Flows with the snapshots.
-        private readonly Dictionary<ISymbol, ISymbol> _patternAliases = new(SymbolEqualityComparer.Default);
+        private Dictionary<ISymbol, ISymbol> _patternAliases = new(SymbolEqualityComparer.Default);
         // Flow captures that hold the hidden copy of a "using (lease)" resource, so the Dispose in the lowered finally
         // reaches the lease the name still refers to.
         private readonly Dictionary<CaptureId, ISymbol> _usingCaptures = [];
@@ -453,9 +443,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private List<FlowSnapshot>? _operationStarts;
         private bool _suppressDiagnostics;
         private IOperation? _analysisRootOperation;
-        private SyntaxTree? _analysisRootTree;
-        private TextSpan _analysisRootSpan;
-        private bool _hasAnalysisRoot;
         private bool _isStandaloneClosureAnalysis;
 
         internal MethodFlowAnalyzer(
@@ -478,9 +465,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             _context.CancellationToken.ThrowIfCancellationRequested();
             _analysisRootOperation = operationBlock;
-            _analysisRootTree = operationBlock.Syntax.SyntaxTree;
-            _analysisRootSpan = operationBlock.Syntax.Span;
-            _hasAnalysisRoot = true;
             _isStandaloneClosureAnalysis = false;
             IMethodSymbol? method = _context.OwningSymbol as IMethodSymbol;
             RegisterParameters(method, reportRegions: true);
@@ -512,9 +496,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         internal void AnalyzeFunctionBody(IMethodSymbol method, IBlockOperation body, ControlFlowGraph graph)
         {
             _analysisRootOperation = body;
-            _analysisRootTree = body.Syntax.SyntaxTree;
-            _analysisRootSpan = body.Syntax.Span;
-            _hasAnalysisRoot = true;
             _isStandaloneClosureAnalysis = true;
             RegisterWorkspaceOwnerFields(method);
             AnalyzeControlFlowGraph(graph);
@@ -775,7 +756,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 foreach (HandleState handle in exit.Handles.Values)
                 {
-                    if (handle.Returned && !handle.Ambiguous && handle.GenerationRelation != GenerationRelationKind.Unknown
+                    if (IsHandleEnded(handle)
                         || handle.IsUsing
                         || handle.IsBorrowed
                         || handle.Owner.IsRegion
@@ -809,8 +790,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         || owner.IsField
                         || owner.IsUsing
                         || owner.IsRegion
-                        || (owner.Returned && !owner.Ambiguous && owner.GenerationRelation != GenerationRelationKind.Unknown)
-                        || (owner.Disposed && !owner.Ambiguous && owner.GenerationRelation != GenerationRelationKind.Unknown))
+                        || IsOwnerEnded(owner))
                     {
                         continue;
                     }
@@ -1399,7 +1379,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
             else
             {
-                ReportUnknownWorkspaceCopy(
+                ReportUnknownCopy(
+                    OwnershipKind.Workspace,
                     value.Syntax,
                     "the return value");
             }
@@ -1459,14 +1440,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             RefinePreparedAcquisition(branch, result);
             DropUnmatchedNames(branch, result);
             ControlFlowRegion[] finallyRegions = GetFinallyRegionsForBranch(graph, branch);
-            foreach (var itemAt40386 in finallyRegions)
-            {
-                result = AnalyzeFinallyRegion(
-                    graph,
-                    itemAt40386,
-                    result,
-                    emitDiagnostics);
-            }
+            result = ApplyFinallyRegions(graph, finallyRegions, result, emitDiagnostics);
 
             // An exception that leaves the member reports no leak without a try, so rethrowing from a handler does not either.
             return branch.Source is null
@@ -1520,16 +1494,36 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             return [];
         }
 
-        private void RefineNullableOwnership(ControlFlowBranch branch, FlowSnapshot state)
+        private static bool TryGetBranchCondition(
+            ControlFlowBranch branch,
+            out IOperation? condition,
+            out bool whenTrue)
         {
-            if (branch.Source is not BasicBlock source || source.ConditionKind == ControlFlowConditionKind.None) return;
-            IOperation? condition = Unwrap(source.BranchValue);
+            if (branch.Source is not BasicBlock source || source.ConditionKind == ControlFlowConditionKind.None)
+            {
+                condition = null;
+                whenTrue = false;
+                return false;
+            }
+
+            condition = Unwrap(source.BranchValue);
             bool negated = false;
             while (condition is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } unary)
             {
                 negated = !negated;
                 condition = Unwrap(unary.Operand);
             }
+
+            bool conditionTrue = source.ConditionKind == ControlFlowConditionKind.WhenTrue
+                ? branch.IsConditionalSuccessor
+                : !branch.IsConditionalSuccessor;
+            whenTrue = conditionTrue != negated;
+            return true;
+        }
+
+        private void RefineNullableOwnership(ControlFlowBranch branch, FlowSnapshot state)
+        {
+            if (!TryGetBranchCondition(branch, out IOperation? condition, out bool whenTrue)) return;
             IOperation? operand;
             bool trueMeansAbsent;
             if (condition is IIsPatternOperation match
@@ -1537,12 +1531,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             { operand = match.Value; trueMeansAbsent = !present; }
             else if (condition is IIsNullOperation isNull) { operand = isNull.Operand; trueMeansAbsent = true; }
             else if (condition is IPropertyReferenceOperation property
-                && property.Property.ContainingType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-                && string.Equals(property.Property.Name, "HasValue", StringComparison.Ordinal))
+                && IsNullableMember(property.Property, "HasValue"))
             { operand = property.Instance; trueMeansAbsent = false; }
             else if (condition is IInvocationOperation getter
-                && getter.TargetMethod.ContainingType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-                && string.Equals(getter.TargetMethod.Name, "get_HasValue", StringComparison.Ordinal))
+                && IsNullableMember(getter.TargetMethod, "get_HasValue"))
             { operand = getter.Instance; trueMeansAbsent = false; }
             else return;
             if (operand is null) return;
@@ -1552,9 +1544,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 || !(GetSymbolType(symbol) is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T }
                     || IsNativeBuilder(GetSymbolType(symbol)))
                 || !state.Transfers.TryGetValue(symbol, out TransferState? ownership)) return;
-            bool conditionTrue = source.ConditionKind == ControlFlowConditionKind.WhenTrue
-                ? branch.IsConditionalSuccessor : !branch.IsConditionalSuccessor;
-            bool absent = (conditionTrue != negated) == trueMeansAbsent;
+            bool absent = whenTrue == trueMeansAbsent;
             if (absent)
             {
                 // The value was certainly there, so this edge says nothing where paths meet again.
@@ -1577,24 +1567,20 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private static void DropUnmatchedNames(ControlFlowBranch branch, FlowSnapshot state)
         {
-            if (branch.Source is not BasicBlock source || source.ConditionKind == ControlFlowConditionKind.None) return;
-            IOperation? condition = Unwrap(source.BranchValue);
-            bool negated = false;
-            while (condition is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } unary)
+            if (!TryGetBranchCondition(branch, out IOperation? condition, out bool whenTrue)
+                || condition is not IIsPatternOperation match)
             {
-                negated = !negated;
-                condition = Unwrap(unary.Operand);
+                return;
             }
-            if (condition is not IIsPatternOperation match) return;
+
             IPatternOperation pattern = match.Pattern;
             while (pattern is INegatedPatternOperation inverse)
             {
-                negated = !negated;
+                whenTrue = !whenTrue;
                 pattern = inverse.Pattern;
             }
-            bool conditionTrue = source.ConditionKind == ControlFlowConditionKind.WhenTrue
-                ? branch.IsConditionalSuccessor : !branch.IsConditionalSuccessor;
-            if (conditionTrue != negated) return;
+
+            if (whenTrue) return;
             foreach (IOperation part in pattern.DescendantsAndSelf())
             {
                 ISymbol? name = part switch
@@ -1609,25 +1595,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private void RefinePreparedAcquisition(ControlFlowBranch branch, FlowSnapshot state)
         {
-            if (branch.Source is not BasicBlock source || source.ConditionKind == ControlFlowConditionKind.None)
-            {
-                return;
-            }
-            IOperation? condition = Unwrap(source.BranchValue);
-            bool negated = false;
-            while (condition is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } unary)
-            {
-                negated = !negated;
-                condition = Unwrap(unary.Operand);
-            }
-            if (condition is not IInvocationOperation invocation
+            if (!TryGetBranchCondition(branch, out IOperation? condition, out bool acquired)
+                || condition is not IInvocationOperation invocation
                 || !IsPreparedTryAcquisition(invocation) && !IsSharingTryAcquisition(invocation))
             {
                 return;
             }
-            bool conditionTrue = source.ConditionKind == ControlFlowConditionKind.WhenTrue
-                ? branch.IsConditionalSuccessor : !branch.IsConditionalSuccessor;
-            bool acquired = conditionTrue != negated;
             foreach (IArgumentOperation argument in invocation.Arguments)
             {
                 if (argument.Parameter?.RefKind == RefKind.Out && IsNativeTransfer(argument.Parameter.Type))
@@ -1808,12 +1781,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         foreach (ControlFlowBranch branch in GraphBranches(graph, block)
                             .Where(branch => branch.Destination is null || !memberOrdinals.Contains(branch.Destination.Ordinal)))
                         {
-                            _ = ApplyFinallyRegionExit(
+                            _ = ApplyFinallyRegions(
                                 graph,
-                                branch,
+                                GetFinallyRegionsForBranch(graph, branch),
                                 stableOutgoing,
-                                emitDiagnostics: true,
-                                applyExitLexical: false);
+                                emitDiagnostics: true);
                         }
                     }
                 }
@@ -1836,12 +1808,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     .ToArray();
                 foreach (ControlFlowBranch branch in outgoingBranches)
                 {
-                    exits.Add(ApplyFinallyRegionExit(
+                    exits.Add(ApplyFinallyRegions(
                         graph,
-                        branch,
+                        GetFinallyRegionsForBranch(graph, branch),
                         stableOutgoing,
-                        emitDiagnostics: false,
-                        applyExitLexical: false));
+                        emitDiagnostics: false));
                 }
 
                 if (outgoingBranches.Length == 0
@@ -1891,41 +1862,18 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             internal bool DiagnosticsEmitted { get; set; }
         }
 
-        private FlowSnapshot ApplyFinallyRegionExit(
-            ControlFlowGraph graph,
-            ControlFlowBranch branch,
-            FlowSnapshot state,
-            bool emitDiagnostics,
-            bool applyExitLexical)
-        {
-            FlowSnapshot result = ApplyFinallyRegions(graph, branch, state, emitDiagnostics);
-            if (!applyExitLexical || branch.Source is null)
-            {
-                return result;
-            }
-
-            return ApplyLexicalScopeExit(
-                graph,
-                branch.Source,
-                branch.Destination,
-                result,
-                emitDiagnostics,
-                enteringFinally: GetFinallyRegionsForBranch(graph, branch).Length != 0);
-        }
-
         private FlowSnapshot ApplyFinallyRegions(
             ControlFlowGraph graph,
-            ControlFlowBranch branch,
+            ControlFlowRegion[] finallyRegions,
             FlowSnapshot state,
             bool emitDiagnostics)
         {
-            FlowSnapshot result = CloneSnapshot(state);
-            ControlFlowRegion[] finallyRegions = GetFinallyRegionsForBranch(graph, branch);
-            foreach (var itemAt52312 in finallyRegions)
+            FlowSnapshot result = state;
+            foreach (ControlFlowRegion region in finallyRegions)
             {
                 result = AnalyzeFinallyRegion(
                     graph,
-                    itemAt52312,
+                    region,
                     result,
                     emitDiagnostics);
             }
@@ -2197,85 +2145,21 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        private static FlowSnapshot EmptySnapshot()
-        {
-            return new FlowSnapshot(
-                new Dictionary<ISymbol, OwnerState>(SymbolEqualityComparer.Default),
-                new Dictionary<ISymbol, HandleState>(SymbolEqualityComparer.Default),
-                new Dictionary<ISymbol, TransferState>(SymbolEqualityComparer.Default),
-                [],
-                []);
-        }
-
         private FlowSnapshot CaptureSnapshot()
         {
             _context.CancellationToken.ThrowIfCancellationRequested();
-            Dictionary<ISymbol, OwnerState> owners = new(SymbolEqualityComparer.Default);
-            Dictionary<OwnerState, OwnerState> ownerCopies = new();
-            foreach (KeyValuePair<ISymbol, OwnerState> pair in _owners)
-            {
-                OwnerState copy = pair.Value.Clone();
-                owners.Add(pair.Key, copy);
-                ownerCopies.Add(pair.Value, copy);
-            }
-
-            Dictionary<ISymbol, HandleState> handles = new(SymbolEqualityComparer.Default);
-            foreach (KeyValuePair<ISymbol, HandleState> pair in _handles)
-            {
-                OwnerState owner = ownerCopies.TryGetValue(pair.Value.Owner, out OwnerState? copy)
-                    ? copy
-                    : pair.Value.Owner.Clone();
-                handles.Add(pair.Key, pair.Value.Clone(owner));
-            }
-
-            Dictionary<ISymbol, TransferState> transfers = new(SymbolEqualityComparer.Default);
-            foreach (KeyValuePair<ISymbol, TransferState> pair in _transfers)
-            {
-                transfers.Add(pair.Key, pair.Value.Clone());
-            }
-
-            HashSet<OwnerState> borrowed = [];
-            foreach (OwnerState owner in _borrowedOwners)
-            {
-                borrowed.Add(ownerCopies.TryGetValue(owner, out OwnerState? copy) ? copy : owner.Clone());
-            }
-
-            FlowSnapshot captured = new(owners, handles, transfers, [.. _regions], borrowed);
-            CopyAliases(_patternAliases, captured.Aliases);
-            return captured;
+            return CloneSnapshot(new FlowSnapshot(_owners, _handles, _transfers, _regions, _borrowedOwners, _patternAliases));
         }
 
         private void RestoreSnapshot(FlowSnapshot snapshot)
         {
             FlowSnapshot copy = CloneSnapshot(snapshot);
-            _owners.Clear();
-            foreach (KeyValuePair<ISymbol, OwnerState> pair in copy.Owners)
-            {
-                _owners.Add(pair.Key, pair.Value);
-            }
-
-            _handles.Clear();
-            foreach (KeyValuePair<ISymbol, HandleState> pair in copy.Handles)
-            {
-                _handles.Add(pair.Key, pair.Value);
-            }
-
-            _transfers.Clear();
-            foreach (KeyValuePair<ISymbol, TransferState> pair in copy.Transfers)
-            {
-                _transfers.Add(pair.Key, pair.Value);
-            }
-
-            _patternAliases.Clear();
-            CopyAliases(copy.Aliases, _patternAliases);
-
-            _regions.Clear();
-            _regions.AddRange(copy.Regions);
-            _borrowedOwners.Clear();
-            foreach (OwnerState owner in copy.BorrowedOwners)
-            {
-                _borrowedOwners.Add(owner);
-            }
+            _owners = copy.Owners;
+            _handles = copy.Handles;
+            _transfers = copy.Transfers;
+            _regions = copy.Regions;
+            _borrowedOwners = copy.BorrowedOwners;
+            _patternAliases = copy.Aliases;
         }
 
         private void MergeSnapshots(params FlowSnapshot[] paths)
@@ -3665,46 +3549,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 EndPatternAlias(operation.Target);
                 return;
             }
-            if (IsNativeTransfer(operation.Target.Type))
-            {
-                ProcessTransferAssignment(
-                    GetTarget(operation.Target),
-                    value);
-            }
 
-            if (IsNativeBuilder(operation.Target.Type))
-            {
-                ProcessBuilderAssignment(
-                    GetTarget(operation.Target),
-                    value);
-            }
-
-            if (IsNativeWorkspace(operation.Target.Type))
-            {
-                ProcessWorkspaceAssignment(
-                    GetTarget(operation.Target),
-                    value);
-            }
-
-            if (value is not null && value is not IObjectCreationOperation
-                && !IsHandleCreatingInvocation(value) && !IsPooledMoveInvocation(value))
-            {
-                Target target = GetTarget(operation.Target);
-                if (IsHandleType(value.Type) && GetHandle(value) is HandleState handle)
-                {
-                    ReportHandleTransfer(handle, target);
-                }
-                else if (TryRegisterSharedPoolLocal(target, value))
-                {
-                }
-                else if (IsOwnerType(value.Type)
-                    && GetOwner(value) is OwnerState owner
-                    && !SymbolEqualityComparer.Default.Equals(owner.Symbol, target.Symbol))
-                {
-                    ReportOwnerTransfer(owner, target);
-                }
-            }
-
+            ProcessAssignment(
+                GetTarget(operation.Target),
+                operation.Target.Type,
+                value);
             base.VisitSimpleAssignment(operation);
             if (!selfAssignment)
             {
@@ -3723,47 +3572,46 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 base.VisitVariableDeclarator(operation);
                 return;
             }
-            if (IsNativeTransfer(operation.Symbol.Type))
+
+            ProcessAssignment(
+                new Target(operation.Symbol, operation.Syntax),
+                operation.Symbol.Type,
+                value);
+            base.VisitVariableDeclarator(operation);
+        }
+
+        private void ProcessAssignment(Target target, ITypeSymbol? targetType, IOperation? value)
+        {
+            if (IsNativeTransfer(targetType))
             {
-                ProcessTransferAssignment(
-                    new Target(operation.Symbol, operation.Syntax),
-                    value);
+                ProcessTransferAssignment(target, value);
             }
 
-            if (IsNativeBuilder(operation.Symbol.Type))
+            if (IsNativeBuilder(targetType))
             {
-                ProcessBuilderAssignment(
-                    new Target(operation.Symbol, operation.Syntax),
-                    value);
+                ProcessSingleOwnerAssignment(target, value, OwnershipKind.Builder);
             }
 
-            if (IsNativeWorkspace(operation.Symbol.Type))
+            if (IsNativeWorkspace(targetType))
             {
-                ProcessWorkspaceAssignment(
-                    new Target(operation.Symbol, operation.Syntax),
-                    value);
+                ProcessSingleOwnerAssignment(target, value, OwnershipKind.Workspace);
             }
 
             if (value is not null && value is not IObjectCreationOperation
                 && !IsHandleCreatingInvocation(value) && !IsPooledMoveInvocation(value))
             {
-                Target target = new(operation.Symbol, operation.Syntax);
                 if (IsHandleType(value.Type) && GetHandle(value) is HandleState handle)
                 {
                     ReportHandleTransfer(handle, target);
                 }
-                else if (TryRegisterSharedPoolLocal(target, value))
-                {
-                }
-                else if (IsOwnerType(value.Type)
+                else if (!TryRegisterSharedPoolLocal(target, value)
+                    && IsOwnerType(value.Type)
                     && GetOwner(value) is OwnerState owner
                     && !SymbolEqualityComparer.Default.Equals(owner.Symbol, target.Symbol))
                 {
                     ReportOwnerTransfer(owner, target);
                 }
             }
-
-            base.VisitVariableDeclarator(operation);
         }
 
         public override void VisitArgument(IArgumentOperation operation)
@@ -3820,51 +3668,31 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
             }
 
-            if (value is not null
-                && IsNativeBuilder(value.Type)
-                && !IsBuilderFactoryOperation(value)
-                && !IsCompositeBuilderBorrowArgument(operation))
+            if (value is not null)
             {
-                string destination = operation.Parent is IInvocationOperation invocation
-                    ? invocation.TargetMethod.ToDisplayString(
-                        SymbolDisplayFormat.MinimallyQualifiedFormat)
-                    : "the call argument";
-                if (GetBuilder(value) is TransferState builder)
+                OwnershipKind? argumentCopyKind =
+                    IsNativeBuilder(value.Type)
+                        && !IsBuilderFactoryOperation(value)
+                        && !IsCompositeBuilderBorrowArgument(operation)
+                        ? OwnershipKind.Builder
+                        : IsNativeWorkspace(value.Type)
+                            && !IsWorkspaceFactoryOperation(value)
+                            && !IsWorkspaceBorrowArgument(operation)
+                            ? OwnershipKind.Workspace
+                            : null;
+                if (argumentCopyKind is OwnershipKind copyKind)
                 {
-                    ReportTransferCopy(
-                        builder,
+                    string destination = _suppressDiagnostics
+                        ? string.Empty
+                        : operation.Parent is IInvocationOperation invocation
+                            ? invocation.TargetMethod.ToDisplayString(
+                                SymbolDisplayFormat.MinimallyQualifiedFormat)
+                            : "the call argument";
+                    ReportSingleOwnerCopy(
+                        value,
                         operation.Syntax,
-                        destination);
-                }
-                else
-                {
-                    ReportUnknownBuilderCopy(
-                        operation.Syntax,
-                        destination);
-                }
-            }
-
-            if (value is not null
-                && IsNativeWorkspace(value.Type)
-                && !IsWorkspaceFactoryOperation(value)
-                && !IsWorkspaceBorrowArgument(operation))
-            {
-                string destination = operation.Parent is IInvocationOperation invocation
-                    ? invocation.TargetMethod.ToDisplayString(
-                        SymbolDisplayFormat.MinimallyQualifiedFormat)
-                    : "the call argument";
-                if (GetWorkspace(value) is TransferState workspace)
-                {
-                    ReportTransferCopy(
-                        workspace,
-                        operation.Syntax,
-                        destination);
-                }
-                else
-                {
-                    ReportUnknownWorkspaceCopy(
-                        operation.Syntax,
-                        destination);
+                        destination,
+                        copyKind);
                 }
             }
 
@@ -3950,38 +3778,22 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && IsNativeBuilder(value.Type)
                 && !IsBuilderFactoryOperation(value))
             {
-                if (GetBuilder(value) is TransferState builder)
-                {
-                    ReportTransferCopy(
-                        builder,
-                        operation.Syntax,
-                        "the return value");
-                }
-                else
-                {
-                    ReportUnknownBuilderCopy(
-                        operation.Syntax,
-                        "the return value");
-                }
+                ReportSingleOwnerCopy(
+                    value,
+                    operation.Syntax,
+                    "the return value",
+                    OwnershipKind.Builder);
             }
 
             if (value is not null
                 && IsNativeWorkspace(value.Type)
                 && !IsWorkspaceFactoryOperation(value))
             {
-                if (GetWorkspace(value) is TransferState workspace)
-                {
-                    ReportTransferCopy(
-                        workspace,
-                        operation.Syntax,
-                        "the return value");
-                }
-                else
-                {
-                    ReportUnknownWorkspaceCopy(
-                        operation.Syntax,
-                        "the return value");
-                }
+                ReportSingleOwnerCopy(
+                    value,
+                    operation.Syntax,
+                    "the return value",
+                    OwnershipKind.Workspace);
             }
 
             if (value is not null && value is not IObjectCreationOperation)
@@ -4024,25 +3836,18 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             base.VisitAwait(operation);
         }
 
-        public override void VisitAnonymousFunction(IAnonymousFunctionOperation operation)
-        {
-            _closureDepth++;
-            try
-            {
-                Visit(operation.Body);
-            }
-            finally
-            {
-                _closureDepth--;
-            }
-        }
+        public override void VisitAnonymousFunction(IAnonymousFunctionOperation operation) =>
+            VisitClosure(operation.Body);
 
-        public override void VisitLocalFunction(ILocalFunctionOperation operation)
+        public override void VisitLocalFunction(ILocalFunctionOperation operation) =>
+            VisitClosure(operation.Body);
+
+        private void VisitClosure(IOperation? body)
         {
             _closureDepth++;
             try
             {
-                Visit(operation.Body);
+                Visit(body);
             }
             finally
             {
@@ -4200,13 +4005,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
                 else if (IsNativeBuilder(operand.Type))
                 {
-                    ReportUnknownBuilderCopy(
+                    ReportUnknownCopy(
+                        OwnershipKind.Builder,
                         operation.Syntax,
                         destination);
                 }
                 else if (IsNativeWorkspace(operand.Type))
                 {
-                    ReportUnknownWorkspaceCopy(
+                    ReportUnknownCopy(
+                        OwnershipKind.Workspace,
                         operation.Syntax,
                         destination);
                 }
@@ -4300,13 +4107,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     }
                     else if (IsNativeBuilder(element.Type))
                     {
-                        ReportUnknownBuilderCopy(
+                        ReportUnknownCopy(
+                            OwnershipKind.Builder,
                             operation.Syntax,
                             "a tuple");
                     }
                     else if (IsNativeWorkspace(element.Type))
                     {
-                        ReportUnknownWorkspaceCopy(
+                        ReportUnknownCopy(
+                            OwnershipKind.Workspace,
                             operation.Syntax,
                             "a tuple");
                     }
@@ -4344,13 +4153,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     }
                     else if (IsNativeBuilder(element.Type))
                     {
-                        ReportUnknownBuilderCopy(
+                        ReportUnknownCopy(
+                            OwnershipKind.Builder,
                             operation.Syntax,
                             "an array");
                     }
                     else if (IsNativeWorkspace(element.Type))
                     {
-                        ReportUnknownWorkspaceCopy(
+                        ReportUnknownCopy(
+                            OwnershipKind.Workspace,
                             operation.Syntax,
                             "an array");
                     }
@@ -4833,29 +4644,23 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     target.Symbol));
         }
 
-        private void ProcessBuilderAssignment(
+        private void ProcessSingleOwnerAssignment(
             Target target,
-            IOperation? value)
+            IOperation? value,
+            OwnershipKind kind)
         {
+            bool isBuilder = kind == OwnershipKind.Builder;
             if (target.Symbol is null)
             {
                 if (value is not null
-                    && IsNativeBuilder(value.Type)
-                    && !IsBuilderFactoryOperation(value))
+                    && (isBuilder ? IsNativeBuilder(value.Type) : IsNativeWorkspace(value.Type))
+                    && !(isBuilder ? IsBuilderFactoryOperation(value) : IsWorkspaceFactoryOperation(value)))
                 {
-                    if (GetBuilder(value) is TransferState discarded)
-                    {
-                        ReportTransferCopy(
-                            discarded,
-                            target.Syntax,
-                            "a discarded value");
-                    }
-                    else
-                    {
-                        ReportUnknownBuilderCopy(
-                            target.Syntax,
-                            "a discarded value");
-                    }
+                    ReportSingleOwnerCopy(
+                        value,
+                        target.Syntax,
+                        "a discarded value",
+                        kind);
                 }
 
                 return;
@@ -4864,128 +4669,49 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             if (value is null || IsNullValue(value))
             {
                 ReportActiveTransferOverwrite(target);
-                _transfers[target.Symbol] = TransferState.CreateBuilder(
-                    target.Symbol,
-                    target.Syntax,
-                    TransferStatus.Unowned,
-                    mustEnd: false,
-                    isUsing: false);
+                _transfers[target.Symbol] = isBuilder
+                    ? TransferState.CreateBuilder(
+                        target.Symbol,
+                        target.Syntax,
+                        TransferStatus.Unowned,
+                        mustEnd: false,
+                        isUsing: false)
+                    : TransferState.CreateWorkspace(
+                        target.Symbol,
+                        target.Syntax,
+                        TransferStatus.Unowned,
+                        mustEnd: false,
+                        isUsing: false);
                 return;
             }
 
-            if (IsBuilderFactoryOperation(value))
+            if (isBuilder ? IsBuilderFactoryOperation(value) : IsWorkspaceFactoryOperation(value))
             {
                 return;
             }
 
-            if (IsNativeBuilder(value.Type))
+            if (isBuilder ? IsNativeBuilder(value.Type) : IsNativeWorkspace(value.Type))
             {
-                TransferState? source = GetBuilder(value);
+                TransferState? source = isBuilder ? GetBuilder(value) : GetWorkspace(value);
                 if (source is null)
                 {
                     ReportActiveTransferOverwrite(target);
-                    Report(
-                        NativeAllocationDiagnosticDescriptors.BuilderAlias,
-                        target.Syntax,
-                        "the builder expression",
-                        target.Symbol.Name);
-                    _transfers[target.Symbol] = TransferState.CreateBuilder(
-                        target.Symbol,
-                        target.Syntax,
-                        TransferStatus.Ambiguous,
-                        mustEnd: target.Symbol is ILocalSymbol,
-                        isUsing: IsUsingSyntax(
+                    ReportUnknownCopy(kind, target.Syntax, target.Symbol.Name);
+                    bool mustEnd = target.Symbol is ILocalSymbol;
+                    bool isUsing = IsUsingSyntax(target.Syntax, target.Symbol);
+                    _transfers[target.Symbol] = isBuilder
+                        ? TransferState.CreateBuilder(
+                            target.Symbol,
                             target.Syntax,
-                            target.Symbol));
-                    return;
-                }
-
-                if (SymbolEqualityComparer.Default.Equals(
-                    source.Symbol,
-                    target.Symbol))
-                {
-                    return;
-                }
-
-                ReportActiveTransferOverwrite(target);
-                ReportTransferCopy(
-                    source,
-                    target.Syntax,
-                    target.Symbol.Name);
-                _transfers[target.Symbol] = source.CloneFor(
-                    target.Symbol,
-                    mustEnd: target.Symbol is ILocalSymbol,
-                    isUsing: IsUsingSyntax(
-                        target.Syntax,
-                        target.Symbol),
-                target.Syntax);
-            }
-        }
-
-        private void ProcessWorkspaceAssignment(
-            Target target,
-            IOperation? value)
-        {
-            if (target.Symbol is null)
-            {
-                if (value is not null
-                    && IsNativeWorkspace(value.Type)
-                    && !IsWorkspaceFactoryOperation(value))
-                {
-                    if (GetWorkspace(value) is TransferState discarded)
-                    {
-                        ReportTransferCopy(
-                            discarded,
+                            TransferStatus.Ambiguous,
+                            mustEnd,
+                            isUsing)
+                        : TransferState.CreateWorkspace(
+                            target.Symbol,
                             target.Syntax,
-                            "a discarded value");
-                    }
-                    else
-                    {
-                        ReportUnknownWorkspaceCopy(
-                            target.Syntax,
-                            "a discarded value");
-                    }
-                }
-
-                return;
-            }
-
-            if (value is null || IsNullValue(value))
-            {
-                ReportActiveTransferOverwrite(target);
-                _transfers[target.Symbol] = TransferState.CreateWorkspace(
-                    target.Symbol,
-                    target.Syntax,
-                    TransferStatus.Unowned,
-                    mustEnd: false,
-                    isUsing: false);
-                return;
-            }
-
-            if (IsWorkspaceFactoryOperation(value))
-            {
-                return;
-            }
-
-            if (IsNativeWorkspace(value.Type))
-            {
-                TransferState? source = GetWorkspace(value);
-                if (source is null)
-                {
-                    ReportActiveTransferOverwrite(target);
-                    Report(
-                        NativeAllocationDiagnosticDescriptors.WorkspaceAlias,
-                        target.Syntax,
-                        "the workspace expression",
-                        target.Symbol.Name);
-                    _transfers[target.Symbol] = TransferState.CreateWorkspace(
-                        target.Symbol,
-                        target.Syntax,
-                        TransferStatus.Ambiguous,
-                        mustEnd: target.Symbol is ILocalSymbol,
-                        isUsing: IsUsingSyntax(
-                            target.Syntax,
-                            target.Symbol));
+                            TransferStatus.Ambiguous,
+                            mustEnd,
+                            isUsing);
                     return;
                 }
 
@@ -5008,6 +4734,25 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                         target.Syntax,
                         target.Symbol),
                     target.Syntax);
+            }
+        }
+
+        private void ReportSingleOwnerCopy(
+            IOperation value,
+            SyntaxNode syntax,
+            string destination,
+            OwnershipKind kind)
+        {
+            TransferState? existing = kind == OwnershipKind.Builder
+                ? GetBuilder(value)
+                : GetWorkspace(value);
+            if (existing is not null)
+            {
+                ReportTransferCopy(existing, syntax, destination);
+            }
+            else
+            {
+                ReportUnknownCopy(kind, syntax, destination);
             }
         }
 
@@ -5761,25 +5506,18 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 destination);
         }
 
-        private void ReportUnknownBuilderCopy(
+        private void ReportUnknownCopy(
+            OwnershipKind kind,
             SyntaxNode syntax,
             string destination)
         {
+            bool isBuilder = kind == OwnershipKind.Builder;
             Report(
-                NativeAllocationDiagnosticDescriptors.BuilderAlias,
+                isBuilder
+                    ? NativeAllocationDiagnosticDescriptors.BuilderAlias
+                    : NativeAllocationDiagnosticDescriptors.WorkspaceAlias,
                 syntax,
-                "the builder expression",
-                destination);
-        }
-
-        private void ReportUnknownWorkspaceCopy(
-            SyntaxNode syntax,
-            string destination)
-        {
-            Report(
-                NativeAllocationDiagnosticDescriptors.WorkspaceAlias,
-                syntax,
-                "the workspace expression",
+                isBuilder ? "the builder expression" : "the workspace expression",
                 destination);
         }
 
@@ -5914,7 +5652,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             if (_analysisRootOperation is null
-                || _analysisRootTree != move.Syntax.SyntaxTree)
+                || _analysisRootOperation.Syntax.SyntaxTree != move.Syntax.SyntaxTree)
             {
                 return null;
             }
@@ -6053,7 +5791,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             // UGG override: UGG7001
             // Why: A local without a single source declaration has no initializer that could prove the channel is bounded.
             if (!IsTransferChannel(local.Type)
-                || !_hasAnalysisRoot
                 || _analysisRootOperation is null
                 || local.DeclaringSyntaxReferences.Length != 1
                 || local.DeclaringSyntaxReferences[0].GetSyntax(
@@ -6063,8 +5800,8 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     } declaration
                 || !ReferenceEquals(
                     declaration.SyntaxTree,
-                    _analysisRootTree)
-                || !_analysisRootSpan.Contains(declaration.Span))
+                    _analysisRootOperation.Syntax.SyntaxTree)
+                || !_analysisRootOperation.Syntax.Span.Contains(declaration.Span))
             {
                 _boundedTransferChannelProvenance[local] = false;
                 return false;
@@ -6593,12 +6330,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
             _owners[target.Symbol] = owner;
 
-            if (isRegion && !isUsing)
-            {
-                Report(NativeAllocationDiagnosticDescriptors.RegionMustBeUsing, operation.Syntax, target.Symbol.Name);
-            }
-
-            if (isRegion && target.Symbol is IFieldSymbol)
+            if (isRegion && (!isUsing || target.Symbol is IFieldSymbol))
             {
                 Report(NativeAllocationDiagnosticDescriptors.RegionMustBeUsing, operation.Syntax, target.Symbol.Name);
             }
@@ -6610,7 +6342,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 Report(NativeAllocationDiagnosticDescriptors.FieldDisposal, operation.Syntax, field.Name);
             }
 
-            if (isRegion && isUsing && GetUsingScope(operation.Syntax, target.Symbol) is TextSpan scope)
+            if (regionScope is TextSpan scope)
             {
                 _regions.Add(new RegionScope(target.Symbol.Name, scope, operation.Syntax.Span.Start));
             }
@@ -6654,7 +6386,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             {
                 Report(NativeAllocationDiagnosticDescriptors.PooledEscape,
                     operation.Syntax, source.DisplayName,
-                    target.Symbol?.Name ?? "an escaping destination");
+                    DestinationName(target));
                 return;
             }
 
@@ -6680,20 +6412,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             bool scopedAcquisition = AcquisitionName(operation.TargetMethod.Name) is "LeaseScoped" or "ScratchScoped";
             if (target.Symbol is null
                 && !scopedAcquisition
-                && (owner.IsArena || owner.IsRegion)
-                && IsImmediateBoundedLeaseUse(operation))
+                && ((owner.IsArena || owner.IsRegion) && IsImmediateBoundedLeaseUse(operation)
+                    || owner.IsRegion && IsDiscarded(operation)))
             {
-                // An arena or region generation ends the lease; using the
-                // temporary at once (for example AsSpan) retains nothing.
-                return;
-            }
-
-            if (target.Symbol is null
-                && !scopedAcquisition
-                && owner.IsRegion
-                && IsDiscarded(operation))
-            {
-                // A discarded region lease is released with the region; nothing escapes.
+                // An arena or region generation ends the lease; an immediate bounded
+                // use (for example AsSpan) or a discarded region lease retains nothing.
                 return;
             }
 
@@ -6732,7 +6455,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             if (scopedAcquisition)
             {
                 if (!owner.ScopedOwnerEligible
-                    || target.Symbol is not ILocalSymbol
                     || !IsDirectScopedLocalInitialization(operation.Syntax, target.Symbol))
                 {
                     Report(
@@ -7080,7 +6802,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     }
                 }
 
-                _ = isNative;
                 return;
             }
 
@@ -7093,7 +6814,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 if (!owner.ScopedOwnerEligible)
                 {
-                    ReportWithProvenance(
+                    ReportCore(
                         NativeAllocationDiagnosticDescriptors.GenerationReturnLiveValue,
                         syntax,
                         owner.DisplayName + " -> non-exclusive receiver",
@@ -7115,7 +6836,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 if (owner.ScopedPendingAmbiguous)
                 {
-                    ReportWithProvenance(
+                    ReportCore(
                         NativeAllocationDiagnosticDescriptors.GenerationReturnLiveValue,
                         syntax,
                         owner.DisplayName + " -> ambiguous scoped allocation",
@@ -7155,19 +6876,9 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     || owner.GenerationRelation ==
                         GenerationRelationKind.Unknown
                     || owner.Disposed
-                    || owner.Retired)
-                {
-                    Report(NativeAllocationDiagnosticDescriptors.InvalidLifecycle, syntax, owner.DisplayName, name);
-                    return;
-                }
-
-                if (owner.IsRegion && !owner.Unleased)
-                {
-                    Report(NativeAllocationDiagnosticDescriptors.InvalidLifecycle, syntax, owner.DisplayName, name);
-                    return;
-                }
-
-                if (!owner.Unleased && !owner.Returned)
+                    || owner.Retired
+                    || owner.IsRegion && !owner.Unleased
+                    || !owner.Unleased && !owner.Returned)
                 {
                     Report(NativeAllocationDiagnosticDescriptors.InvalidLifecycle, syntax, owner.DisplayName, name);
                     return;
@@ -7224,7 +6935,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     && (atSyntax is null
                         || !handle.IsScoped
                         || IsScopedHandleLiveAt(handle, atSyntax))
-                    && IsCurrentGeneration(handle, owner))
+                    && IsCurrentGeneration(handle.Generation, handle.GenerationRelation, owner))
                 .OrderBy(handle => handle.Syntax.SpanStart))
             {
                 GenerationLivenessKind kind = IsActivelyBorrowed(handle)
@@ -7240,7 +6951,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             foreach (GenerationLivenessFact fact in owner.LivenessFacts
-                .Where(fact => IsCurrentGeneration(fact, owner))
+                .Where(fact => IsCurrentGeneration(fact.Generation, fact.GenerationRelation, owner))
                 .OrderBy(fact => fact.Path, StringComparer.Ordinal))
             {
                 if (paths.Add(fact.Kind + ":" + fact.Path))
@@ -7282,19 +6993,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             return lexicalScope is null || lexicalScope.Span.Contains(operationSyntax.SpanStart);
         }
 
-        private static bool IsCurrentGeneration(HandleState handle, OwnerState owner)
-        {
-            return handle.Generation == owner.Generation
-                || handle.GenerationRelation == GenerationRelationKind.Current
-                    && owner.GenerationRelation == GenerationRelationKind.Current;
-        }
-
-        private static bool IsCurrentGeneration(GenerationLivenessFact fact, OwnerState owner)
-        {
-            return fact.Generation == owner.Generation
-                || fact.GenerationRelation == GenerationRelationKind.Current
-                    && owner.GenerationRelation == GenerationRelationKind.Current;
-        }
+        private static bool IsCurrentGeneration(int generation, GenerationRelationKind relation, OwnerState owner) =>
+            generation == owner.Generation
+            || relation == GenerationRelationKind.Current
+                && owner.GenerationRelation == GenerationRelationKind.Current;
 
         private void ReportGenerationReturnLiveness(
             OwnerState owner,
@@ -7308,7 +7010,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             foreach (GenerationReturnLiveness finding in findings)
             {
-                ReportWithProvenance(
+                ReportCore(
                     descriptor,
                     syntax,
                     owner.DisplayName + " -> " + finding.Path,
@@ -7457,9 +7159,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 || handle.Returned
                 || handle.Owner.Returned
                 || handle.Owner.Disposed
-                || handle.Generation != handle.Owner.Generation
-                    && !(handle.GenerationRelation == GenerationRelationKind.Current
-                        && handle.Owner.GenerationRelation == GenerationRelationKind.Current))
+                || !IsCurrentGeneration(handle.Generation, handle.GenerationRelation, handle.Owner))
             {
                 Report(
                     NativeAllocationDiagnosticDescriptors.ReturnedHandle,
@@ -7472,19 +7172,22 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             return true;
         }
 
+        private static string DestinationName(Target target) =>
+            target.Symbol?.Name ?? "an escaping destination";
+
         private void ReportHandleTransfer(HandleState handle, Target target)
         {
+            string destination = DestinationName(target);
             if (handle.Owner.IsRegion)
             {
                 Report(
                     NativeAllocationDiagnosticDescriptors.LocalEscape,
                     target.Syntax,
                     handle.DisplayName,
-                    target.Symbol?.Name ?? "an escaping destination");
+                    destination);
                 return;
             }
 
-            string destination = target.Symbol?.Name ?? "an escaping destination";
             RecordGenerationLiveness(
                 handle,
                 GenerationLivenessKind.AliasOrEscape,
@@ -7501,9 +7204,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
 
             Report(
-                handle.Owner.IsRegion
-                    ? NativeAllocationDiagnosticDescriptors.LocalEscape
-                    : NativeAllocationDiagnosticDescriptors.PooledEscape,
+                NativeAllocationDiagnosticDescriptors.PooledEscape,
                 target.Syntax,
                 handle.DisplayName,
                 destination);
@@ -7535,22 +7236,19 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 NativeAllocationDiagnosticDescriptors.OwnerAlias,
                 target.Syntax,
                 owner.DisplayName,
-                target.Symbol?.Name ?? "an escaping destination");
+                DestinationName(target));
         }
 
         private void ReportActiveOwnershipAcrossBoundary(SyntaxNode syntax)
         {
             foreach (HandleState handle in _handles.Values)
             {
-                if (!handle.Returned || handle.Ambiguous || handle.GenerationRelation == GenerationRelationKind.Unknown)
+                if (!IsHandleEnded(handle))
                 {
-                    if (!handle.Owner.IsRegion)
-                    {
-                        RecordGenerationLiveness(
-                            handle,
-                            GenerationLivenessKind.UnknownRetention,
-                            handle.DisplayName + " -> an asynchronous boundary");
-                    }
+                    RecordGenerationLiveness(
+                        handle,
+                        GenerationLivenessKind.UnknownRetention,
+                        handle.DisplayName + " -> an asynchronous boundary");
                     Report(NativeAllocationDiagnosticDescriptors.AcrossAsync, syntax, handle.DisplayName);
                 }
             }
@@ -7575,7 +7273,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         {
             foreach (HandleState handle in _handles.Values)
             {
-                if ((!handle.Returned || handle.Ambiguous || handle.GenerationRelation == GenerationRelationKind.Unknown)
+                if (!IsHandleEnded(handle)
                     && !handle.IsUsing
                     && !handle.IsBorrowed
                     && !handle.Owner.IsRegion
@@ -7595,8 +7293,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     && !owner.IsUsing
                     && !owner.IsRegion
                     && (owner.RequiresDeterministicReturn || owner.Retired)
-                    && (!owner.Returned || owner.Ambiguous || owner.GenerationRelation == GenerationRelationKind.Unknown)
-                    && (!owner.Disposed || owner.Ambiguous || owner.GenerationRelation == GenerationRelationKind.Unknown))
+                    && !IsOwnerEnded(owner))
                 {
                     Report(
                         NativeAllocationDiagnosticDescriptors.LifetimeEscape,
@@ -7693,16 +7390,17 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private bool IsSymbolDeclaredInsideAnalysisRoot(ISymbol symbol)
         {
-            if (!_hasAnalysisRoot || _analysisRootTree is null)
+            if (_analysisRootOperation is null)
             {
                 return false;
             }
 
+            SyntaxNode rootSyntax = _analysisRootOperation.Syntax;
             foreach (SyntaxReference reference in symbol.DeclaringSyntaxReferences)
             {
                 SyntaxNode declaration = reference.GetSyntax(_context.CancellationToken);
-                if (ReferenceEquals(declaration.SyntaxTree, _analysisRootTree)
-                    && _analysisRootSpan.Contains(declaration.SpanStart))
+                if (ReferenceEquals(declaration.SyntaxTree, rootSyntax.SyntaxTree)
+                    && rootSyntax.Span.Contains(declaration.SpanStart))
                 {
                     return true;
                 }
@@ -7823,10 +7521,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                             operation));
             }
 
-            INamedTypeSymbol? disposable =
-                _context.Compilation.GetTypeByMetadataName(
-                    "System.IDisposable");
-            IMethodSymbol? contract = disposable?
+            IMethodSymbol? contract = _symbols.Disposable
                 .GetMembers("Dispose")
                 .OfType<IMethodSymbol>()
                 .FirstOrDefault();
@@ -7931,9 +7626,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private bool HasFieldDisposalPath(IFieldSymbol field)
         {
-            // UGG override: UGG4003
-            // Why: Only a compilation without a core library lacks System.IDisposable, and such a compilation cannot build.
-            INamedTypeSymbol disposable = _context.Compilation.GetTypeByMetadataName("System.IDisposable")!;
+            INamedTypeSymbol disposable = _symbols.Disposable;
             if (!field.ContainingType.AllInterfaces.Contains(disposable, SymbolEqualityComparer.Default))
             {
                 return false;
@@ -8291,23 +7984,19 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private static IMethodSymbol ResolveMostDerivedMethod(IMethodSymbol method, IFieldSymbol field)
         {
-            INamedTypeSymbol containingType = field.ContainingType;
             if (!method.IsVirtual && !method.IsOverride)
             {
                 return method;
             }
 
-            foreach (IMethodSymbol candidate in containingType.GetMembers(method.Name).OfType<IMethodSymbol>())
-            {
-                if (candidate.Parameters.Length == method.Parameters.Length
+            return field.ContainingType
+                .GetMembers(method.Name)
+                .OfType<IMethodSymbol>()
+                .FirstOrDefault(candidate =>
+                    candidate.Parameters.Length == method.Parameters.Length
                     && candidate.Parameters.Select(parameter => parameter.Type)
                         .SequenceEqual(method.Parameters.Select(parameter => parameter.Type), SymbolEqualityComparer.Default))
-                {
-                    return candidate;
-                }
-            }
-
-            return method;
+                ?? method;
         }
 
         private LifecycleEffect GetLifecycleEffect(IMethodSymbol method, IParameterSymbol? parameter)
@@ -8572,7 +8261,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 entryStates[block] = incoming.Clone();
                 LifecycleSummaryState outgoing = incoming.Clone();
-                LifecycleSummaryWalker walker = new(parameter, ResolveNestedLifecycleEffect);
+                LifecycleSummaryWalker walker = new(parameter, GetLifecycleEffect);
                 foreach (IOperation operation in block.Operations)
                 {
                     walker.Visit(operation);
@@ -8629,11 +8318,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             return exits.All(state => state.Effect == effectAtFirstExit)
                 ? effectAtFirstExit
                 : LifecycleEffect.None;
-
-            LifecycleEffect ResolveNestedLifecycleEffect(IMethodSymbol nestedMethod, IParameterSymbol? nestedParameter)
-            {
-                return GetLifecycleEffect(nestedMethod, nestedParameter);
-            }
         }
 
         private static LifecycleEffect ToLifecycleEffect(string methodName)
@@ -8862,39 +8546,11 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 && SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter);
         }
 
-        private static bool ContainsParameterReference(IOperation? operation, IParameterSymbol parameter)
-        {
-            if (operation is null)
-            {
-                return false;
-            }
-
-            ParameterReferenceWalker walker = new(parameter);
-            walker.Visit(operation);
-            return walker.Found;
-        }
-
-        private sealed class ParameterReferenceWalker : OperationWalker
-        {
-            private readonly IParameterSymbol _parameter;
-
-            internal ParameterReferenceWalker(IParameterSymbol parameter)
-            {
-                _parameter = parameter;
-            }
-
-            internal bool Found { get; private set; }
-
-            public override void VisitParameterReference(IParameterReferenceOperation operation)
-            {
-                if (SymbolEqualityComparer.Default.Equals(operation.Parameter, _parameter))
-                {
-                    Found = true;
-                }
-
-                base.VisitParameterReference(operation);
-            }
-        }
+        private static bool ContainsParameterReference(IOperation? operation, IParameterSymbol parameter) =>
+            operation is not null
+            && operation.DescendantsAndSelf()
+                .OfType<IParameterReferenceOperation>()
+                .Any(reference => SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter));
 
         private sealed class FieldInvocationWalker : OperationWalker
         {
@@ -9005,15 +8661,18 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             _ => name
         };
 
+        private bool IsLeaseOperation(IInvocationOperation operation) =>
+            NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.LeaseOperations);
+
         private bool IsNonRetainingCompositeLeaseOperation(IInvocationOperation operation) =>
             (operation.TargetMethod.Name is "Access" or "InitializeScoped" or "TryInitializeScoped")
-            && NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.LeaseOperations);
+            && IsLeaseOperation(operation);
 
         private bool IsScopedGroupInitialization(IInvocationOperation operation) =>
             string.Equals(operation.TargetMethod.Name, "InitializeScoped", StringComparison.Ordinal)
-            && NativeSymbols.Is(operation.TargetMethod.ContainingType, _symbols.LeaseOperations);
+            && IsLeaseOperation(operation);
 
-        private static bool IsDiscarded(IOperation operation)
+        private static IOperation SkipWrappers(IOperation operation)
         {
             IOperation current = operation;
             while (current.Parent is IConversionOperation or IParenthesizedOperation)
@@ -9021,6 +8680,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 current = current.Parent;
             }
 
+            return current;
+        }
+
+        private static bool IsDiscarded(IOperation operation)
+        {
+            IOperation current = SkipWrappers(operation);
             return current.Parent is IExpressionStatementOperation
                 || current.Parent is ISimpleAssignmentOperation { Target: IDiscardOperation } assignment
                     && assignment.Value == current
@@ -9038,12 +8703,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private static string DescribeDestination(IOperation operation)
         {
-            IOperation current = operation;
-            while (current.Parent is IConversionOperation or IParenthesizedOperation)
-            {
-                current = current.Parent;
-            }
-
+            IOperation current = SkipWrappers(operation);
             return current.Parent switch
             {
                 IReturnOperation => "the return value",
@@ -9082,15 +8742,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
         private static Target FindTarget(IOperation operation)
         {
-            IOperation current = operation;
-            while (current.Parent is IConversionOperation conversion
-                    && conversion.Operand == current
-                || current.Parent is IParenthesizedOperation parenthesized
-                    && parenthesized.Operand == current)
-            {
-                current = current.Parent;
-            }
-
+            IOperation current = SkipWrappers(operation);
             if (current.Parent is IVariableInitializerOperation initializer
                 && initializer.Value == current
                 && initializer.Parent is IVariableDeclaratorOperation declarator)
@@ -9155,13 +8807,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             };
         }
 
+        private static bool IsNullableMember(ISymbol member, string name) =>
+            member.ContainingType?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
+            && string.Equals(member.Name, name, StringComparison.Ordinal);
+
         private static bool IsNullableValueExtraction(IPropertyReferenceOperation operation) =>
-            operation.Property.ContainingType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            && string.Equals(operation.Property.Name, "Value", StringComparison.Ordinal);
+            IsNullableMember(operation.Property, "Value");
 
         private static bool IsNullableValueExtraction(IInvocationOperation operation) =>
-            operation.TargetMethod.ContainingType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            && string.Equals(operation.TargetMethod.Name, "GetValueOrDefault", StringComparison.Ordinal)
+            IsNullableMember(operation.TargetMethod, "GetValueOrDefault")
             && operation.Arguments.Length == 0;
 
         private static ITypeSymbol? GetSymbolType(ISymbol symbol)
@@ -9176,81 +8830,55 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             };
         }
 
-        private bool IsOwnerType(ITypeSymbol? type)
-        {
-            return IsNativePool(type) || IsNativeRegion(type) || IsNativeArena(type);
-        }
+        private bool IsOwnerType(ITypeSymbol? type) =>
+            IsNativePool(type) || IsNativeRegion(type) || IsNativeArena(type);
 
-        private bool IsHandleType(ITypeSymbol? type)
-        {
-            return IsNativePooled(type) || IsNativeLocal(type) || IsNativeArenaLease(type);
-        }
+        private bool IsHandleType(ITypeSymbol? type) =>
+            IsNativePooled(type) || IsNativeLocal(type) || IsNativeArenaLease(type);
 
-        private bool IsNativeTransfer(ITypeSymbol? type)
-        {
-            return NativeSymbols.Is(type, _symbols.Transfer)
-                || NativeSymbols.Is(type, _symbols.Reservation)
-                || NativeSymbols.Is(type, _symbols.LayoutOwner)
-                || NativeSymbols.Is(type, _symbols.LayoutReservation)
-                || NativeSymbols.Is(type, _symbols.Shared)
-                || NativeSymbols.Is(type, _symbols.Weak);
-        }
+        private bool IsNativeTransfer(ITypeSymbol? type) =>
+            NativeSymbols.Is(type, _symbols.Transfer)
+            || NativeSymbols.Is(type, _symbols.Reservation)
+            || NativeSymbols.Is(type, _symbols.LayoutOwner)
+            || NativeSymbols.Is(type, _symbols.LayoutReservation)
+            || NativeSymbols.Is(type, _symbols.Shared)
+            || NativeSymbols.Is(type, _symbols.Weak);
 
-        private bool IsNativeBuilder(ITypeSymbol? type)
-        {
-            return NativeSymbols.Is(type, _symbols.Builder);
-        }
+        private bool IsNativeBuilder(ITypeSymbol? type) =>
+            NativeSymbols.Is(type, _symbols.Builder);
 
-        private bool IsNativeWorkspace(ITypeSymbol? type)
-        {
-            return NativeSymbols.Is(type, _symbols.Workspace);
-        }
+        private bool IsNativeWorkspace(ITypeSymbol? type) =>
+            NativeSymbols.Is(type, _symbols.Workspace);
 
-        private bool IsNativeLeaseView(ITypeSymbol? type)
-        {
-            return NativeSymbols.Is(type, _symbols.LeaseView)
-                || NativeSymbols.Is(type, _symbols.LayoutView)
-                || NativeSymbols.Is(type, _symbols.LayoutWriter)
-                || NativeSymbols.Is(type, _symbols.ReadOnlyLeaseView);
-        }
+        private bool IsNativeLeaseView(ITypeSymbol? type) =>
+            NativeSymbols.Is(type, _symbols.LeaseView)
+            || NativeSymbols.Is(type, _symbols.LayoutView)
+            || NativeSymbols.Is(type, _symbols.LayoutWriter)
+            || NativeSymbols.Is(type, _symbols.ReadOnlyLeaseView);
 
-        private bool IsNativePool(ITypeSymbol? type)
-        {
-            return NativeSymbols.Is(type, _symbols.Pool)
-                || NativeSymbols.Is(type, _symbols.PreparedPool)
-                || NativeSymbols.Is(type, _symbols.ConcurrentPool);
-        }
+        private bool IsNativePool(ITypeSymbol? type) =>
+            NativeSymbols.Is(type, _symbols.Pool)
+            || NativeSymbols.Is(type, _symbols.PreparedPool)
+            || NativeSymbols.Is(type, _symbols.ConcurrentPool);
 
-        private bool IsNativeRegion(ITypeSymbol? type)
-        {
-            return NativeSymbols.Is(type, _symbols.Region);
-        }
+        private bool IsNativeRegion(ITypeSymbol? type) =>
+            NativeSymbols.Is(type, _symbols.Region);
 
-        private bool IsNativeArena(ITypeSymbol? type)
-        {
-            return NativeSymbols.Is(type, _symbols.Arena)
-                || NativeSymbols.Is(type, _symbols.ConcurrentArena);
-        }
+        private bool IsNativeArena(ITypeSymbol? type) =>
+            NativeSymbols.Is(type, _symbols.Arena)
+            || NativeSymbols.Is(type, _symbols.ConcurrentArena);
 
-        private bool IsNativePooled(ITypeSymbol? type)
-        {
-            return NativeSymbols.Is(type, _symbols.Pooled)
-                || NativeSymbols.Is(type, _symbols.PreparedPooled)
-                || NativeSymbols.Is(type, _symbols.ConcurrentPooled);
-        }
+        private bool IsNativePooled(ITypeSymbol? type) =>
+            NativeSymbols.Is(type, _symbols.Pooled)
+            || NativeSymbols.Is(type, _symbols.PreparedPooled)
+            || NativeSymbols.Is(type, _symbols.ConcurrentPooled);
 
-        private bool IsNativeLocal(ITypeSymbol? type)
-        {
-            return NativeSymbols.Is(type, _symbols.Local);
-        }
+        private bool IsNativeLocal(ITypeSymbol? type) =>
+            NativeSymbols.Is(type, _symbols.Local);
 
-        private bool IsNativeArenaLease(ITypeSymbol? type)
-        {
-            return NativeSymbols.Is(type, _symbols.ArenaLease)
-                || NativeSymbols.Is(
-                    type,
-                    _symbols.ConcurrentArenaLease);
-        }
+        private bool IsNativeArenaLease(ITypeSymbol? type) =>
+            NativeSymbols.Is(type, _symbols.ArenaLease)
+            || NativeSymbols.Is(type, _symbols.ConcurrentArenaLease);
 
         private bool IsUsingSyntax(SyntaxNode syntax, ISymbol? symbol)
         {
@@ -9350,27 +8978,24 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 return symbol is null && statement.Expression.Span.Contains(syntax.Span);
             }
 
-            if (statement.Declaration is null)
-            {
-                return false;
-            }
-
-            return statement.Declaration.Variables.Any(variable =>
-                variable.Initializer?.Value is SyntaxNode initializer
-                && initializer.Span.Contains(syntax.Span)
-                && (symbol is null || string.Equals(variable.Identifier.ValueText, symbol.Name, StringComparison.Ordinal)));
+            return statement.Declaration is not null
+                && MatchesUsingVariable(statement.Declaration, syntax, symbol);
         }
 
         private static bool IsDirectUsingDeclarationInitializer(
             LocalDeclarationStatementSyntax statement,
             SyntaxNode syntax,
-            ISymbol? symbol)
-        {
-            return statement.Declaration.Variables.Any(variable =>
+            ISymbol? symbol) =>
+            MatchesUsingVariable(statement.Declaration, syntax, symbol);
+
+        private static bool MatchesUsingVariable(
+            VariableDeclarationSyntax declaration,
+            SyntaxNode syntax,
+            ISymbol? symbol) =>
+            declaration.Variables.Any(variable =>
                 variable.Initializer?.Value is SyntaxNode initializer
                 && initializer.Span.Contains(syntax.Span)
                 && (symbol is null || string.Equals(variable.Identifier.ValueText, symbol.Name, StringComparison.Ordinal)));
-        }
 
         private void ReportMissingScopedCompletion(OwnerState owner, SyntaxNode syntax)
         {
@@ -9388,15 +9013,6 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         private void Report(DiagnosticDescriptor descriptor, SyntaxNode syntax, params object[] arguments)
         {
             ReportCore(descriptor, syntax, provenance: null, arguments);
-        }
-
-        private void ReportWithProvenance(
-            DiagnosticDescriptor descriptor,
-            SyntaxNode syntax,
-            string provenance,
-            params object[] arguments)
-        {
-            ReportCore(descriptor, syntax, provenance, arguments);
         }
 
         private void ReportCore(
@@ -9822,13 +9438,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 Dictionary<ISymbol, HandleState> handles,
                 Dictionary<ISymbol, TransferState> transfers,
                 List<RegionScope> regions,
-                HashSet<OwnerState> borrowedOwners)
+                HashSet<OwnerState> borrowedOwners,
+                Dictionary<ISymbol, ISymbol>? aliases = null)
             {
                 Owners = owners;
                 Handles = handles;
                 Transfers = transfers;
                 Regions = regions;
                 BorrowedOwners = borrowedOwners;
+                Aliases = aliases ?? new Dictionary<ISymbol, ISymbol>(SymbolEqualityComparer.Default);
             }
 
             internal Dictionary<ISymbol, OwnerState> Owners { get; }
@@ -9836,7 +9454,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             internal Dictionary<ISymbol, TransferState> Transfers { get; }
             internal List<RegionScope> Regions { get; }
             internal HashSet<OwnerState> BorrowedOwners { get; }
-            internal Dictionary<ISymbol, ISymbol> Aliases { get; } = new(SymbolEqualityComparer.Default);
+            internal Dictionary<ISymbol, ISymbol> Aliases { get; }
         }
 
         private readonly struct Target
