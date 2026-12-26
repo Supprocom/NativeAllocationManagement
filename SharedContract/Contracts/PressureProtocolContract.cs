@@ -158,8 +158,6 @@ public readonly record struct PressureProfileRequest(
     public PressureChunkShape GetChunkShape(
         int localChunkIndex)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(
-            localChunkIndex);
         if (PlannedChunks is null
             || (uint)localChunkIndex
                 >= (uint)PlannedChunks.Length)

@@ -233,39 +233,11 @@ public static class PressureWorkContract
         6207
     ];
 
-    // UGG override: UGG7001
-    // Why: Each entry is a fixed managed resident byte count for one retention depth from 0 to 20, looked up by that depth.
-    private static readonly long[] ManagedResidentBytesByDepth =
-    [
-        0,
-        18_449_920,
-        25_888_256,
-        36_441_088,
-        45_304_832,
-        59_119_616,
-        64_100_352,
-        69_081_088,
-        75_700_224,
-        93_794_304,
-        103_100_416,
-        108_212_224,
-        113_848_320,
-        123_154_432,
-        128_135_168,
-        130_428_928,
-        130_740_224,
-        151_199_744,
-        159_588_352,
-        168_894_464,
-        182_132_736
-    ];
-
     public const int DefaultRetentionDepth = 20;
     public const int DefaultResidentDepth = DefaultRetentionDepth;
     // UGG override: UGG7001
     // Why: The source chunk cycle has sixteen entries, and a pressure plan always ends on a whole cycle.
     public const int CanonicalPressureCycleLength = 16;
-    public const int CanonicalManagedAdmissionDepth = 14;
     public const int DefaultProgressEveryChunks = 4;
     public const int CanonicalPressureSeed = 17;
     public const int CanonicalPressureCorpusLength = 1_024;
@@ -343,12 +315,6 @@ public static class PressureWorkContract
     public const int BoundaryWordsPerSection =
         BoundaryWordsPerFace * BoundaryFaceCount;
 
-    public static readonly int MaximumVerticesPerChunk =
-        checked(MaximumVisibleFacesPerChunk * VoxelMath.VerticesPerFace);
-
-    public static readonly int MaximumIndicesPerChunk =
-        checked(MaximumVisibleFacesPerChunk * VoxelMath.IndicesPerFace);
-
     public static long SourceInputBytesPerChunk =>
         checked((long)VoxelMath.CellsPerChunk * (sizeof(ushort) + sizeof(short)));
 
@@ -418,18 +384,6 @@ public static class PressureWorkContract
         ArgumentOutOfRangeException.ThrowIfNegative(chunkId);
         return CanonicalSourceCycle[
             chunkId % CanonicalPressureCycleLength];
-    }
-
-    public static long CanonicalManagedResidentBytes(int retentionDepth)
-    {
-        if ((uint)retentionDepth
-            >= (uint)ManagedResidentBytesByDepth.Length
-            || retentionDepth == 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(retentionDepth));
-        }
-
-        return ManagedResidentBytesByDepth[retentionDepth];
     }
 
     // UGG override: UGG7001
@@ -1610,14 +1564,6 @@ public static class PressureWorkContract
         }
     }
 
-    public static void AddSectionDescriptorEvidence(
-        CanonicalHashAccumulator hash,
-        SectionPrerenderDescriptor descriptor)
-    {
-        ArgumentNullException.ThrowIfNull(hash);
-        AddSectionDescriptor(hash, descriptor);
-    }
-
     public static string CombineChunkEvidence(
         string sectionEvidenceHash,
         string transparentMaskEvidenceHash,
@@ -2430,44 +2376,6 @@ public static class PressureWorkContract
         }
 
         return length;
-    }
-
-    private static void ValidateStageCoverage(
-        ReadOnlySpan<PayloadSlice> slices,
-        GpuStageBuffers stages)
-    {
-        // UGG override: UGG7001
-        // Why: One expected byte offset for each of the five stage sizes, used to check that the slices follow without gaps.
-        Span<int> cursors = stackalloc int[5];
-        foreach (ref readonly var indexValue in slices)
-        {
-            PayloadSlice slice = indexValue;
-            BlockTypeDescriptor type =
-                VoxelMath.BlockTypeForId(slice.BlockId);
-            int stageBytes = PressureStageBytes(type);
-            int stageClass = StageClassIndex(stageBytes);
-            if (slice.Length != stageBytes
-                || slice.Alignment != type.Alignment
-                || slice.Offset != cursors[stageClass])
-            {
-                throw new InvalidDataException(
-                    "The GPU stage descriptor does not match its typed stream.");
-            }
-
-            _ = stages.GetStage(stageBytes, slice.Offset);
-            cursors[stageClass] = checked(
-                cursors[stageClass] + stageBytes);
-        }
-
-        if (cursors[0] != stages.GetAllBytes(160).Length
-            || cursors[1] != stages.GetAllBytes(168).Length
-            || cursors[2] != stages.GetAllBytes(176).Length
-            || cursors[3] != stages.GetAllBytes(192).Length
-            || cursors[4] != stages.GetAllBytes(224).Length)
-        {
-            throw new InvalidDataException(
-                "The typed GPU streams contain trailing or missing records.");
-        }
     }
 
     private static string ComputeTypedOutputHash(
@@ -4161,13 +4069,7 @@ public static class PressureWorkContract
                 int vertexOffset = vertexCursor;
                 for (int corner = 0; corner < VoxelMath.VerticesPerFace; corner++)
                 {
-                    Vertex expected = new(
-                        VoxelMath.VertexValue(record.CellIndex, face, corner, 0, record.BlockId),
-                        VoxelMath.VertexValue(record.CellIndex, face, corner, 1, record.BlockId),
-                        VoxelMath.VertexValue(record.CellIndex, face, corner, 2, record.BlockId),
-                        face,
-                        corner,
-                        record.BlockId);
+                    Vertex expected = ExpectedVertex(record, face, corner);
                     if ((uint)vertexCursor >= (uint)vertices.Length || vertices[vertexCursor++] != expected)
                     {
                         throw new InvalidDataException($"Vertex {vertexCursor - 1} is not canonical.");
@@ -4213,21 +4115,12 @@ public static class PressureWorkContract
                     continue;
                 }
 
-                int stageClass = StageClassIndex(record.StageBytes);
-                int stageOffset = stageCursors[stageClass];
-                PayloadSlice expectedSlice = new(
-                    stageOffset,
-                    record.StageBytes,
-                    record.Alignment,
-                    record.StageMask,
-                    record.BlockId,
-                    record.CellIndex);
-                if ((uint)sliceCursor >= (uint)slices.Length
-                    || slices[sliceCursor] != expectedSlice)
-                {
-                    throw new InvalidDataException(
-                        $"Payload descriptor {sliceCursor} does not match canonical ordering.");
-                }
+                (int stageClass, int stageOffset) = CheckSlice(
+                    record,
+                    slices,
+                    sliceCursor,
+                    stageCursors,
+                    $"Payload descriptor {sliceCursor} does not match canonical ordering.");
 
                 Span<byte> upload = stages.GetStage(
                     record.StageBytes,
@@ -4255,28 +4148,7 @@ public static class PressureWorkContract
                 int vertexOffset = vertexCursor;
                 for (int corner = 0; corner < VoxelMath.VerticesPerFace; corner++)
                 {
-                    Vertex expected = new(
-                        VoxelMath.VertexValue(
-                            record.CellIndex,
-                            face,
-                            corner,
-                            0,
-                            record.BlockId),
-                        VoxelMath.VertexValue(
-                            record.CellIndex,
-                            face,
-                            corner,
-                            1,
-                            record.BlockId),
-                        VoxelMath.VertexValue(
-                            record.CellIndex,
-                            face,
-                            corner,
-                            2,
-                            record.BlockId),
-                        face,
-                        corner,
-                        record.BlockId);
+                    Vertex expected = ExpectedVertex(record, face, corner);
                     VerifyEncodedVertex(upload, ref encodedCursor, expected);
                     vertexCursor++;
                 }
@@ -4342,22 +4214,12 @@ public static class PressureWorkContract
             while (remainingFaces != 0)
             {
                 remainingFaces &= remainingFaces - 1;
-                int stageClass = StageClassIndex(
-                    record.StageBytes);
-                int stageOffset = stageCursors[stageClass];
-                PayloadSlice expectedSlice = new(
-                    stageOffset,
-                    record.StageBytes,
-                    record.Alignment,
-                    record.StageMask,
-                    record.BlockId,
-                    record.CellIndex);
-                if ((uint)sliceCursor >= (uint)slices.Length
-                    || slices[sliceCursor] != expectedSlice)
-                {
-                    throw new InvalidDataException(
-                        $"Scatter descriptor {sliceCursor} is not canonical.");
-                }
+                (int stageClass, int stageOffset) = CheckSlice(
+                    record,
+                    slices,
+                    sliceCursor,
+                    stageCursors,
+                    $"Scatter descriptor {sliceCursor} is not canonical.");
 
                 for (int slot = 0;
                     slot < record.PayloadBytes;
@@ -4391,6 +4253,43 @@ public static class PressureWorkContract
             throw new InvalidDataException(
                 "Scatter output has a missing or trailing value.");
         }
+    }
+
+    private static Vertex ExpectedVertex(
+        in FaceRecord record,
+        int face,
+        int corner) =>
+        new(
+            VoxelMath.VertexValue(record.CellIndex, face, corner, 0, record.BlockId),
+            VoxelMath.VertexValue(record.CellIndex, face, corner, 1, record.BlockId),
+            VoxelMath.VertexValue(record.CellIndex, face, corner, 2, record.BlockId),
+            face,
+            corner,
+            record.BlockId);
+
+    private static (int StageClass, int StageOffset) CheckSlice(
+        in FaceRecord record,
+        ReadOnlySpan<PayloadSlice> slices,
+        int sliceCursor,
+        Span<int> stageCursors,
+        string mismatchMessage)
+    {
+        int stageClass = StageClassIndex(record.StageBytes);
+        int stageOffset = stageCursors[stageClass];
+        PayloadSlice expectedSlice = new(
+            stageOffset,
+            record.StageBytes,
+            record.Alignment,
+            record.StageMask,
+            record.BlockId,
+            record.CellIndex);
+        if ((uint)sliceCursor >= (uint)slices.Length
+            || slices[sliceCursor] != expectedSlice)
+        {
+            throw new InvalidDataException(mismatchMessage);
+        }
+
+        return (stageClass, stageOffset);
     }
 
     private static void VerifyEncodedVertex(
@@ -4477,19 +4376,6 @@ public static class PressureWorkContract
         payloadPatterns.Slice(
             PayloadPatternOffset(seed, stageMask),
             length);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteFaceVertices(
-        FaceRecord record,
-        int face,
-        Span<Vertex> destination)
-    {
-        int x = record.CellIndex % VoxelMath.ChunkDimension;
-        int yz = record.CellIndex / VoxelMath.ChunkDimension;
-        int y = yz % VoxelMath.ChunkDimension;
-        int z = yz / VoxelMath.ChunkDimension;
-        WriteFaceVertices(x, y, z, record.BlockId, face, destination);
-    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void WriteFaceVertices(

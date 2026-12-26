@@ -927,11 +927,6 @@ public sealed class WorkerLocalPressureSession : IPressureProfileSession
             return;
         }
 
-        if (_workers is null)
-        {
-            return;
-        }
-
         foreach (WorkerSlot? worker in _workers)
         {
             worker?.Dispose();

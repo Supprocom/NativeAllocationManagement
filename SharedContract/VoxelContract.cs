@@ -209,7 +209,6 @@ public static class VoxelMath
     // Why: Part of the canonical digest, which the recorded checksums depend on.
     public const int DigestMultiplier = 1_000_003;
     public const int AirBlockId = 0;
-    public const int IndependentFixtureSeed = 0x13579;
 
     public static readonly CanonicalInputFixture ExpectedCanonicalInputFixture = new(
         0x13579,
@@ -254,23 +253,10 @@ public static class VoxelMath
         new(261, "moss", 16, 8, -4, -32768, 0b0010, 7)
     ];
 
-    private static readonly ushort[] BlockTypeIndexById = CreateBlockTypeIndex();
     public static readonly byte[] TypeIndexById = CreateTypeIndexById();
     public static readonly bool[] TransparentById = CreateTransparentById();
 
     public const int TotalFrequencyWeight = 181;
-
-    public static readonly FaceRecord[] IndependentOpaqueRecords =
-    [
-        CreateFaceRecord(CellIndex(1, 2, 3), 259, 0b100101),
-        CreateFaceRecord(CellIndex(7, 4, 2), 256, 0b001010)
-    ];
-
-    public static readonly FaceRecord[] IndependentTransparentRecords =
-    [
-        CreateFaceRecord(CellIndex(4, 6, 1), 258, 0b010001),
-        CreateFaceRecord(CellIndex(12, 1, 5), 261, 0b100100)
-    ];
 
     // This is a hand-authored expected output, not a second implementation of the
     // packer. It exercises opaque and transparent streams, four runtime block types,
@@ -321,8 +307,6 @@ public static class VoxelMath
         Convert.FromBase64String(
             "pAAA1+gAABssAABfcAAAo7QAAOf4AAArPAAAb4AAALPEAAD3CAAAOwQAAAAGAAAAAQAAAAAAAAAAAAAAAgEAAAQAAAAGAAAAAgAAAAAAAAABAAAAAgEAAAQAAAAHAAAAAgAAAAAAAAACAAAAAgEAAAQAAAAHAAAAAQAAAAAAAAADAAAAAgEAAAAAAAABAAAAAgAAAAIAAAADAAAAAAAAAKQAANfoAAAbLAAAX3AAAKO0AADn+AAAKzwAAG+AAACzxAAA9wgAADsEAAAABgAAAAEAAAAEAAAAAAAAAAIBAAAFAAAABgAAAAEAAAAEAAAAAQAAAAIBAAAEAAAABwAAAAEAAAAEAAAAAgAAAAIBAAAFAAAABwAAAAEAAAAEAAAAAwAAAAIBAAAEAAAABQAAAAYAAAAGAAAABwAAAAQAAAAAQQAAAIUAAADJAAAADQAADAAAAAEAAAAFAAAAAgAAAAAAAAAFAQAADQAAAAEAAAAGAAAAAgAAAAEAAAAFAQAADAAAAAEAAAAGAAAAAgAAAAIAAAAFAQAADQAAAAEAAAAFAAAAAgAAAAMAAAAFAQAACAAAAAkAAAAKAAAACgAAAAsAAAAIAAAAAEEAAACFAAAAyQAAAA0AAAwAAAABAAAABgAAAAUAAAAAAAAABQEAAA0AAAABAAAABgAAAAUAAAABAAAABQEAAAwAAAACAAAABgAAAAUAAAACAAAABQEAAA0AAAACAAAABgAAAAUAAAADAAAABQEAAAwAAAANAAAADgAAAA4AAAAPAAAADAAAAA==")
     );
-
-    public static int SizeOf<T>() where T : unmanaged => Unsafe.SizeOf<T>();
 
     public static int CellIndex(int x, int y, int z) =>
         checked((z * ChunkDimension + y) * ChunkDimension + x);
@@ -839,7 +823,7 @@ public static class VoxelMath
             return short.MinValue;
         }
 
-        int typeIndex = (uint)blockId <= ushort.MaxValue ? BlockTypeIndexById[blockId] : 0;
+        int typeIndex = (uint)blockId <= ushort.MaxValue ? TypeIndexById[blockId] : 0;
         if (IdByType[typeIndex] != blockId)
         {
             _ = RegisteredType(blockId);
@@ -851,31 +835,6 @@ public static class VoxelMath
 
     public static bool IsAir(int blockId) => blockId == AirBlockId;
 
-    public static bool IsOccupied(int blockId) => !IsAir(blockId);
-
-    public static bool IsTransparent(int blockId) => IsOccupied(blockId) && BlockTypeForId(blockId).SolidThreshold < 0;
-
-    public static bool IsOpaque(int blockId) => IsOccupied(blockId) && !IsTransparent(blockId);
-
-    public static bool IsSolid(short density, int blockId) => IsOccupied(blockId);
-
-    public static bool FaceVisible(int currentBlockId, int neighborBlockId)
-    {
-        if (IsAir(currentBlockId))
-        {
-            return false;
-        }
-
-        if (IsOpaque(currentBlockId))
-        {
-            return IsAir(neighborBlockId) || IsTransparent(neighborBlockId);
-        }
-
-        return IsAir(neighborBlockId)
-            || IsOpaque(neighborBlockId)
-            || neighborBlockId != currentBlockId;
-    }
-
     public static int AlignUp(int value, int alignment)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(alignment);
@@ -883,28 +842,8 @@ public static class VoxelMath
         return remainder == 0 ? value : checked(value + alignment - remainder);
     }
 
-    public static int StageBytesForFace(int blockId)
-    {
-        return StageBytesForType(BlockTypeForId(blockId));
-    }
-
-    public static int StageBytesForType(BlockTypeDescriptor type)
-    {
-        return AlignUp(
-            checked(type.PayloadBytes + VerticesPerFace * VertexBytes + IndicesPerFace * IndexBytes),
-            type.Alignment);
-    }
-
-    public static long DigestStep(long state, long value)
-    {
-        long normalized = value % DigestModulus;
-        if (normalized < 0)
-        {
-            normalized += DigestModulus;
-        }
-
-        return (state * DigestMultiplier + normalized + 97) % DigestModulus;
-    }
+    public static long DigestStep(long state, byte value) =>
+        (state * DigestMultiplier + value + 97) % DigestModulus;
 
     public static long DigestInt32(long state, int value)
     {
@@ -1237,55 +1176,6 @@ public static class VoxelMath
         return state;
     }
 
-    public static long DigestZeroBytes(long state, int count)
-    {
-        for (int index = 0; index < count; index++)
-        {
-            state = DigestStep(state, 0);
-        }
-
-        return state;
-    }
-
-    public static long DigestMaterializedOutput(
-        long state,
-        ReadOnlySpan<Vertex> vertices,
-        ReadOnlySpan<int> indices,
-        ReadOnlySpan<PayloadSlice> slices,
-        ReadOnlySpan<byte> upload)
-    {
-        state = DigestInt32(state, vertices.Length);
-        foreach (ref readonly Vertex value in vertices)
-        {
-            state = DigestInt32(state, value.X);
-            state = DigestInt32(state, value.Y);
-            state = DigestInt32(state, value.Z);
-            state = DigestInt32(state, value.Face);
-            state = DigestInt32(state, value.Corner);
-            state = DigestInt32(state, value.BlockId);
-        }
-
-        state = DigestInt32(state, indices.Length);
-        foreach (ref readonly int indexValue in indices)
-        {
-            state = DigestInt32(state, indexValue);
-        }
-
-        state = DigestInt32(state, slices.Length);
-        foreach (ref readonly PayloadSlice value in slices)
-        {
-            state = DigestInt32(state, value.Offset);
-            state = DigestInt32(state, value.Length);
-            state = DigestInt32(state, value.Alignment);
-            state = DigestInt32(state, value.StageMask);
-            state = DigestInt32(state, value.BlockId);
-            state = DigestInt32(state, value.CellIndex);
-        }
-
-        state = DigestInt32(state, upload.Length);
-        return DigestBytes(state, upload);
-    }
-
     /// <summary>Hashes every materialized output element and byte in canonical little-endian order.</summary>
     public static string ComputeStrongOutputHash(
         ReadOnlySpan<Vertex> opaqueVertices,
@@ -1325,142 +1215,7 @@ public static class VoxelMath
         hash.AddBytes(upload);
     }
 
-    public static string ComputeStrongPipelineOutputHash(
-        IReadOnlyList<ChunkOutputSummary> chunks)
-    {
-        using CanonicalHashAccumulator hash = new();
-        hash.AddString("voxel-pipeline-output-v2");
-        ChunkOutputSummary[] ordered = chunks
-            .OrderBy(static value => value.ChunkId)
-            .ToArray();
-        hash.AddInt32(ordered.Length);
-        foreach (ChunkOutputSummary chunk in ordered)
-        {
-            hash.AddInt32(chunk.ChunkId);
-            hash.AddInt64(chunk.ByteHash);
-            hash.AddString(chunk.StrongOutputHash);
-            hash.AddInt32(chunk.OpaqueVertexLength);
-            hash.AddInt32(chunk.OpaqueIndexLength);
-            hash.AddInt32(chunk.OpaqueSliceLength);
-            hash.AddInt32(chunk.OpaqueUploadLength);
-            hash.AddInt32(chunk.TransparentVertexLength);
-            hash.AddInt32(chunk.TransparentIndexLength);
-            hash.AddInt32(chunk.TransparentSliceLength);
-            hash.AddInt32(chunk.TransparentUploadLength);
-        }
-
-        return hash.Complete();
-    }
-
-    public static long DigestChunkOutputSummary(long state, ChunkOutputSummary value)
-    {
-        state = DigestInt32(state, value.ChunkId);
-        state = DigestInt64(state, value.ByteHash);
-        state = DigestInt32(state, value.OpaqueVertexLength);
-        state = DigestInt32(state, value.OpaqueIndexLength);
-        state = DigestInt32(state, value.OpaqueSliceLength);
-        state = DigestInt32(state, value.OpaqueUploadLength);
-        state = DigestInt32(state, value.TransparentVertexLength);
-        state = DigestInt32(state, value.TransparentIndexLength);
-        state = DigestInt32(state, value.TransparentSliceLength);
-        return DigestInt32(state, value.TransparentUploadLength);
-    }
-
-    public static ChunkOutputSummary CreateChunkOutputSummary(ChunkResult result) =>
-        new(
-            result.ChunkId,
-            result.OutputByteHash,
-            result.OpaqueVertices,
-            result.OpaqueIndices,
-            result.OpaqueFaces,
-            result.OpaqueStagedBytes,
-            result.TransparentVertices,
-            result.TransparentIndices,
-            result.TransparentFaces,
-            result.TransparentStagedBytes,
-            result.StrongOutputHash,
-            result.StrongInputHash,
-            result.InputCells?.LongLength ?? VoxelMath.CellsPerChunk,
-            result.InputCells);
-
     public static int FaceCount(int mask) => BitOperations.PopCount((uint)mask);
-
-    public static int NeighborIndex(int cellIndex, int face)
-    {
-        int x = cellIndex % ChunkDimension;
-        int y = (cellIndex / ChunkDimension) % ChunkDimension;
-        int z = cellIndex / (ChunkDimension * ChunkDimension);
-        int nx = x;
-        int ny = y;
-        int nz = z;
-        // UGG override: UGG7001
-        // Why: Face 1 is the +X side, so its neighbor is one cell further along X. Face 2 is the -Y side, so its neighbor is one cell back along Y. Face 3 is the +Y side, so its neighbor is one cell further along Y. Face 4 is the -Z side, so its neighbor is one cell back along Z. Face 5 is the +Z side, so its neighbor is one cell further along Z.
-        switch (face)
-        {
-            case 0: nx--; break;
-            case 1: nx++; break;
-            case 2: ny--; break;
-            case 3: ny++; break;
-            case 4: nz--; break;
-            case 5: nz++; break;
-            default: throw new ArgumentOutOfRangeException(nameof(face));
-        }
-
-        return (uint)nx >= ChunkDimension || (uint)ny >= ChunkDimension || (uint)nz >= ChunkDimension
-            ? -1
-            : CellIndex(nx, ny, nz);
-    }
-
-    public static int FaceMaskFromManaged(int cellIndex, ReadOnlySpan<short> densities, ReadOnlySpan<ushort> materials)
-    {
-        _ = densities;
-        int current = materials[cellIndex];
-        int mask = 0;
-        for (int face = 0; face < FacesPerCell; face++)
-        {
-            int neighbor = NeighborIndex(cellIndex, face);
-            int neighborBlock = neighbor < 0 ? AirBlockId : materials[neighbor];
-            if (FaceVisible(current, neighborBlock))
-            {
-                mask |= 1 << face;
-            }
-        }
-
-        return mask;
-    }
-
-    public static int FaceMaskFromCells(int cellIndex, ReadOnlySpan<VoxelCell> cells)
-    {
-        int current = cells[cellIndex].BlockId;
-        if (current == AirBlockId)
-        {
-            return 0;
-        }
-
-        bool currentTransparent = TransparentById[current];
-        int mask = 0;
-        for (int face = 0; face < FacesPerCell; face++)
-        {
-            int neighbor = NeighborIndex(cellIndex, face);
-            int neighborBlock = neighbor < 0 ? AirBlockId : cells[neighbor].BlockId;
-            bool visible = neighborBlock == AirBlockId
-                || (currentTransparent
-                    ? neighborBlock != current
-                    : TransparentById[neighborBlock]);
-            if (visible)
-            {
-                mask |= 1 << face;
-            }
-        }
-
-        return mask;
-    }
-
-    public static int PayloadByte(int seed, int cellIndex, int blockId, int slot)
-    {
-        BlockTypeDescriptor type = BlockTypeForId(blockId);
-        return (seed + cellIndex * 11 + blockId * 37 + slot * 17 + type.StageMask * 13) & 0xFF;
-    }
 
     public static BlockTypeDescriptor BlockTypeForId(int blockId)
     {
@@ -1469,7 +1224,7 @@ public static class VoxelMath
             throw new ArgumentOutOfRangeException(nameof(blockId));
         }
 
-        ushort index = BlockTypeIndexById[blockId];
+        int index = TypeIndexById[blockId];
         if (index >= BlockTypes.Length || BlockTypes[index].Id != blockId)
         {
             throw new ArgumentOutOfRangeException(nameof(blockId), blockId, "The runtime block registry does not contain this identifier.");
@@ -1484,7 +1239,7 @@ public static class VoxelMath
         if ((uint)blockId <= ushort.MaxValue)
         {
             ref readonly BlockTypeDescriptor type =
-                ref BlockTypes[BlockTypeIndexById[blockId]];
+                ref BlockTypes[TypeIndexById[blockId]];
             if (type.Id == blockId)
             {
                 return ref type;
@@ -1495,132 +1250,12 @@ public static class VoxelMath
         throw new UnreachableException();
     }
 
-    public static FaceRecord CreateFaceRecord(int cellIndex, int blockId, int mask)
-    {
-        BlockTypeDescriptor type = BlockTypeForId(blockId);
-        return new FaceRecord(
-            cellIndex,
-            blockId,
-            mask,
-            type.PayloadBytes,
-            type.Alignment,
-            type.StageMask,
-            StageBytesForType(type));
-    }
-
-    public static int BlockTypeIndexForId(int blockId)
-    {
-        if ((uint)blockId > ushort.MaxValue)
-        {
-            throw new ArgumentOutOfRangeException(nameof(blockId));
-        }
-
-        ushort index = BlockTypeIndexById[blockId];
-        if (index >= BlockTypes.Length || BlockTypes[index].Id != blockId)
-        {
-            throw new ArgumentOutOfRangeException(nameof(blockId));
-        }
-
-        return index;
-    }
-
     public static int SectionIndex(int x, int y, int z) =>
         checked(((z / SectionDimension) * SectionsPerAxis + (y / SectionDimension))
             * SectionsPerAxis
             + (x / SectionDimension));
 
-    public static SectionSummary ClassifySection(ReadOnlySpan<ushort> materials, ReadOnlySpan<short> densities, int sectionIndex)
-    {
-        _ = densities;
-        Span<int> counts = stackalloc int[BlockTypes.Length];
-        Span<int> transparentCounts = stackalloc int[BlockTypes.Length];
-        int distinct = 0;
-        int transparentIds = 0;
-        int firstBlockId = -1;
-        int startX = (sectionIndex % SectionsPerAxis) * SectionDimension;
-        int startY = ((sectionIndex / SectionsPerAxis) % SectionsPerAxis) * SectionDimension;
-        int startZ = (sectionIndex / (SectionsPerAxis * SectionsPerAxis)) * SectionDimension;
-        for (int z = startZ; z < startZ + SectionDimension; z++)
-        {
-            for (int y = startY; y < startY + SectionDimension; y++)
-            {
-                int row = (z * ChunkDimension + y) * ChunkDimension;
-                for (int x = startX; x < startX + SectionDimension; x++)
-                {
-                    int blockId = materials[row + x];
-                    if (firstBlockId < 0)
-                    {
-                        firstBlockId = blockId;
-                    }
-
-                    int index = BlockTypeIndexById[blockId];
-                    if (counts[index]++ == 0)
-                    {
-                        distinct++;
-                    }
-
-                    if (TransparentById[blockId] && transparentCounts[index]++ == 0)
-                    {
-                        transparentIds++;
-                    }
-                }
-            }
-        }
-
-        return CreateSectionSummary(
-            counts,
-            transparentCounts,
-            distinct,
-            transparentIds,
-            firstBlockId);
-    }
-
-    public static SectionSummary ClassifySection(ReadOnlySpan<VoxelCell> cells, int sectionIndex)
-    {
-        Span<int> counts = stackalloc int[BlockTypes.Length];
-        Span<int> transparentCounts = stackalloc int[BlockTypes.Length];
-        int distinct = 0;
-        int transparentIds = 0;
-        int firstBlockId = -1;
-        int startX = (sectionIndex % SectionsPerAxis) * SectionDimension;
-        int startY = ((sectionIndex / SectionsPerAxis) % SectionsPerAxis) * SectionDimension;
-        int startZ = (sectionIndex / (SectionsPerAxis * SectionsPerAxis)) * SectionDimension;
-        for (int z = startZ; z < startZ + SectionDimension; z++)
-        {
-            for (int y = startY; y < startY + SectionDimension; y++)
-            {
-                int row = (z * ChunkDimension + y) * ChunkDimension;
-                for (int x = startX; x < startX + SectionDimension; x++)
-                {
-                    int blockId = cells[row + x].BlockId;
-                    if (firstBlockId < 0)
-                    {
-                        firstBlockId = blockId;
-                    }
-
-                    int index = BlockTypeIndexById[blockId];
-                    if (counts[index]++ == 0)
-                    {
-                        distinct++;
-                    }
-
-                    if (TransparentById[blockId] && transparentCounts[index]++ == 0)
-                    {
-                        transparentIds++;
-                    }
-                }
-            }
-        }
-
-        return CreateSectionSummary(
-            counts,
-            transparentCounts,
-            distinct,
-            transparentIds,
-            firstBlockId);
-    }
-
-    // ClassifySection from per-type counts gathered elsewhere.
+    // Builds a section summary from per-type counts gathered elsewhere.
     internal static SectionSummary SummarizeSection(
         ReadOnlySpan<int> counts,
         ReadOnlySpan<int> transparentCounts,
@@ -1628,27 +1263,26 @@ public static class VoxelMath
     {
         int distinct = 0;
         int transparentIds = 0;
+        int largest = 0;
+        int totalTransparent = 0;
+        ulong transparentTypeMask = 0;
         for (int index = 0; index < counts.Length; index++)
         {
-            distinct += counts[index] != 0 ? 1 : 0;
-            transparentIds += transparentCounts[index] != 0 ? 1 : 0;
+            if (counts[index] != 0)
+            {
+                distinct++;
+            }
+
+            int transparentCount = transparentCounts[index];
+            if (transparentCount != 0)
+            {
+                transparentIds++;
+                largest = Math.Max(largest, transparentCount);
+                totalTransparent += transparentCount;
+                transparentTypeMask |= 1UL << index;
+            }
         }
 
-        return CreateSectionSummary(
-            counts,
-            transparentCounts,
-            distinct,
-            transparentIds,
-            firstBlockId);
-    }
-
-    private static SectionSummary CreateSectionSummary(
-        ReadOnlySpan<int> counts,
-        ReadOnlySpan<int> transparentCounts,
-        int distinct,
-        int transparentIds,
-        int firstBlockId)
-    {
         // UGG override: UGG7001
         // Why: A section with one distinct ID, where air fills all cells, is represented as empty. A section filled by a single ID other than air is represented as uniform. Two distinct IDs need only one index bit, so such a section is packed. Three or four distinct IDs make a section expanded, which stores the ID of every cell.
         SectionRepresentationKind kind =
@@ -1661,18 +1295,6 @@ public static class VoxelMath
                     : distinct <= 4
                         ? SectionRepresentationKind.Expanded
                         : SectionRepresentationKind.MultiPacked;
-        int largest = 0;
-        int totalTransparent = 0;
-        ulong transparentTypeMask = 0;
-        for (int index = 0; index < transparentCounts.Length; index++)
-        {
-            largest = Math.Max(largest, transparentCounts[index]);
-            totalTransparent += transparentCounts[index];
-            if (transparentCounts[index] != 0)
-            {
-                transparentTypeMask |= 1UL << index;
-            }
-        }
 
         int emptyCount = counts[0];
         int opaqueCount = checked(
@@ -1899,35 +1521,6 @@ public static class VoxelMath
             _ => 0
         });
 
-    public static void ValidateBoundaryFixture()
-    {
-        int[] opaque = [256, 259, 260];
-        int[] transparent = [257, 258, 261];
-        int[] materials = [AirBlockId, .. opaque, .. transparent];
-        foreach (int current in materials)
-        {
-            foreach (int neighbor in materials)
-            {
-                bool expected = !IsAir(current)
-                    && (IsOpaque(current)
-                        ? IsAir(neighbor) || IsTransparent(neighbor)
-                        : IsAir(neighbor) || IsOpaque(neighbor) || neighbor != current);
-                if (FaceVisible(current, neighbor) != expected)
-                {
-                    throw new InvalidDataException(
-                        $"The independent opaque/transparent boundary fixture failed for {current}/{neighbor}.");
-                }
-            }
-        }
-
-        int first = VertexValue(CellIndex(1, 2, 3), 5, 0, 0, transparent[0]);
-        int second = VertexValue(CellIndex(1, 2, 3), 5, 1, 0, transparent[0]);
-        if (first == second)
-        {
-            throw new InvalidDataException("Face-corner fixture did not distinguish vertex work.");
-        }
-    }
-
     private static int Hash(int seed, int chunkIndex, int x, int y, int z)
     {
         unchecked
@@ -1959,17 +1552,6 @@ public static class VoxelMath
         foreach (BlockTypeDescriptor type in BlockTypes)
         {
             lookup[type.Id] = type.Id != AirBlockId && type.SolidThreshold < 0;
-        }
-
-        return lookup;
-    }
-
-    private static ushort[] CreateBlockTypeIndex()
-    {
-        ushort[] lookup = new ushort[ushort.MaxValue + 1];
-        for (ushort index = 0; index < BlockTypes.Length; index++)
-        {
-            lookup[BlockTypes[index].Id] = index;
         }
 
         return lookup;

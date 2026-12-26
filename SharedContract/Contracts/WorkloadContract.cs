@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json.Serialization;
 
@@ -34,43 +33,6 @@ public readonly record struct VoxelWorkloadOptions(
         DefaultWorkerCount,
         DefaultIterations,
         DefaultWarmupChunksPerWorker);
-
-    public static VoxelWorkloadOptions Parse(IReadOnlyList<string> args)
-    {
-        ArgumentNullException.ThrowIfNull(args);
-        VoxelWorkloadOptions options = Default;
-        for (int index = 0; index < args.Count; index++)
-        {
-            string name = args[index];
-            if (index + 1 >= args.Count)
-            {
-                throw new ArgumentException($"Missing value for {name}.", nameof(args));
-            }
-
-            int value = int.Parse(args[++index], NumberStyles.Integer, CultureInfo.InvariantCulture);
-            options = name switch
-            {
-                "--seed" => options with { Seed = value },
-                "--chunks" => options with { ChunkCount = value },
-                "--workers" => options with { WorkerCount = value },
-                "--iterations" => options with { Iterations = value },
-                "--warmup" => options with { WarmupChunksPerWorker = value },
-                _ => throw new ArgumentException($"Unknown workload option '{name}'.", nameof(args))
-            };
-        }
-
-        if (options.ChunkCount <= 0
-            || options.WorkerCount <= 0
-            || options.Iterations <= 0
-            || options.WarmupChunksPerWorker < 0)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(args),
-                "Chunk, worker, and iteration counts must be positive and warmup cannot be negative.");
-        }
-
-        return options;
-    }
 }
 
 public readonly record struct BlockTypeDescriptor(

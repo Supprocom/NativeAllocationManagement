@@ -81,8 +81,7 @@ public static class CompilationGatePolicy
         pairCount > 0 && (pairCount & 1) == 0;
 
     public static bool IsWithinRatioLimit(double ratio) =>
-        double.IsFinite(ratio)
-        && ratio >= 0
+        ratio >= 0
         && ratio <= MaximumNamToSafeRatio;
 
     public static bool SafeRunsFirst(int measuredPair)

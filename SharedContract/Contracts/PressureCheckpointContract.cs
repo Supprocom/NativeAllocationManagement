@@ -128,10 +128,7 @@ public static class AtomicPressureArtifactFile
         }
         finally
         {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
+            File.Delete(temporaryPath);
         }
     }
 }

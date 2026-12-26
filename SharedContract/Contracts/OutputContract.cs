@@ -121,22 +121,6 @@ public ref struct GpuStageBuffers
                 "The GPU stage size is not registered.")
         };
 
-    // UGG override: UGG7001
-    // Why: The stage size in bytes selects the buffer: 160 returns the number of 160-byte records. The stage size in bytes selects the buffer: 168 returns the number of 168-byte records. The stage size in bytes selects the buffer: 176 returns the number of 176-byte records. The stage size in bytes selects the buffer: 192 returns the number of 192-byte records. The stage size in bytes selects the buffer: 224 returns the number of 224-byte records.
-    public int Count(int stageBytes) =>
-        stageBytes switch
-        {
-            160 => Stage160.Length,
-            168 => Stage168.Length,
-            176 => Stage176.Length,
-            192 => Stage192.Length,
-            224 => Stage224.Length,
-            _ => throw new ArgumentOutOfRangeException(
-                nameof(stageBytes),
-                stageBytes,
-                "The GPU stage size is not registered.")
-        };
-
     public GpuStageBuffers Slice(
         GpuStageShape shape,
         int stage160Offset,
