@@ -7828,63 +7828,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             IMethodSymbol? implementation = field.ContainingType.FindImplementationForInterfaceMember(interfaceDispose) as IMethodSymbol;
             HashSet<ISymbol> visiting = new(SymbolEqualityComparer.Default);
-            bool implementationPath = implementation is not null && MethodDisposesField(implementation, field, visiting);
-            if (implementationPath)
-            {
-                return true;
-            }
-
-            foreach (IMethodSymbol candidate in field.ContainingType.GetMembers("Dispose").OfType<IMethodSymbol>())
-            {
-                bool candidatePath = candidate.Parameters.Length == 1
-                    && candidate.Parameters[0].Type.SpecialType == SpecialType.System_Boolean
-                    && MethodDisposesField(candidate, field, new HashSet<ISymbol>(SymbolEqualityComparer.Default), knownBoolean: true)
-                    && implementation is not null
-                    && MethodCallsMethod(implementation, candidate, field);
-                if (candidatePath)
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private bool MethodCallsMethod(IMethodSymbol caller, IMethodSymbol candidate, IFieldSymbol field)
-        {
-            if (caller.DeclaringSyntaxReferences.Length == 0)
-            {
-                return false;
-            }
-
-            SyntaxNode declaration = caller.DeclaringSyntaxReferences[0].GetSyntax(_context.CancellationToken);
-            SemanticModel model = _context.Compilation.GetSemanticModel(declaration.SyntaxTree);
-            if (model.GetOperation(declaration, _context.CancellationToken) is not IMethodBodyOperation body)
-            {
-                return false;
-            }
-
-            FieldInvocationWalker walker = new();
-            walker.Visit(body);
-            return walker.Invocations.Any(invocation =>
-            {
-                if (!string.Equals(invocation.TargetMethod.Name, candidate.Name, StringComparison.Ordinal) || invocation.TargetMethod.Parameters.Length != candidate.Parameters.Length
-                    || invocation.TargetMethod.Parameters.Select(parameter => parameter.Type)
-                        .SequenceEqual(candidate.Parameters.Select(parameter => parameter.Type), SymbolEqualityComparer.Default))
-                {
-                    return false;
-                }
-
-                IOperation? receiver = Unwrap(invocation.Instance);
-                if (receiver is not null && receiver is not IInstanceReferenceOperation)
-                {
-                    return false;
-                }
-
-                return SymbolEqualityComparer.Default.Equals(
-                    ResolveMostDerivedMethod(invocation.TargetMethod, field),
-                    candidate);
-            });
+            return implementation is not null && MethodDisposesField(implementation, field, visiting);
         }
 
         private bool MethodDisposesField(
