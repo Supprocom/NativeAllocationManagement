@@ -31,6 +31,7 @@ public sealed class ConcurrentPooledDirectViewRaceTests
         using NativeConcurrentPool<int> pool = new();
         using ManualResetEventSlim entered = new();
         using ManualResetEventSlim release = new();
+        using ManualResetEventSlim finished = new();
         long generation = 0;
         long allocationId = 0;
         int observed = 0;
@@ -39,21 +40,28 @@ public sealed class ConcurrentPooledDirectViewRaceTests
 
         Task worker = Task.Run(() =>
         {
-            ConcurrentPooled<int> lease = pool.Rent(LeaseLength, InitialValue);
-            Volatile.Write(ref generation, lease.GenerationForComposite);
-            Volatile.Write(ref allocationId, lease.AllocationIdForComposite);
             try
             {
-                observed = lease.Read(view =>
+                ConcurrentPooled<int> lease = pool.Rent(LeaseLength, InitialValue);
+                Volatile.Write(ref generation, lease.GenerationForComposite);
+                Volatile.Write(ref allocationId, lease.AllocationIdForComposite);
+                try
                 {
-                    entered.Set();
-                    Assert.True(release.Wait(TestDeadline.Hang));
-                    return view[0];
-                });
+                    observed = lease.Read(view =>
+                    {
+                        entered.Set();
+                        Assert.True(release.Wait(TestDeadline.Hang));
+                        return view[0];
+                    });
+                }
+                finally
+                {
+                    lease.Dispose();
+                }
             }
             finally
             {
-                lease.Dispose();
+                finished.Set();
             }
         });
 
@@ -77,7 +85,7 @@ public sealed class ConcurrentPooledDirectViewRaceTests
                 {
                     reusedAndOverwritten = replacement.Length == LeaseLength;
                     release.Set();
-                    Assert.True(worker.Wait(TestDeadline.Hang));
+                    Assert.True(finished.Wait(TestDeadline.Hang));
                 }
 
                 await worker.ConfigureAwait(true);
@@ -105,6 +113,7 @@ public sealed class ConcurrentPooledDirectViewRaceTests
         using NativeConcurrentPool<int> pool = new();
         using ManualResetEventSlim entered = new();
         using ManualResetEventSlim release = new();
+        using ManualResetEventSlim finished = new();
         WaitState state = new(entered, release);
         long generation = 0;
         long allocationId = 0;
@@ -114,16 +123,23 @@ public sealed class ConcurrentPooledDirectViewRaceTests
 
         Task worker = Task.Run(() =>
         {
-            ConcurrentPooled<int> lease = pool.Rent(LeaseLength, InitialValue);
-            Volatile.Write(ref generation, lease.GenerationForComposite);
-            Volatile.Write(ref allocationId, lease.AllocationIdForComposite);
             try
             {
-                observed = lease.Process<WaitState, int, WaitProcessor>(LeaseLength, in state);
+                ConcurrentPooled<int> lease = pool.Rent(LeaseLength, InitialValue);
+                Volatile.Write(ref generation, lease.GenerationForComposite);
+                Volatile.Write(ref allocationId, lease.AllocationIdForComposite);
+                try
+                {
+                    observed = lease.Process<WaitState, int, WaitProcessor>(LeaseLength, in state);
+                }
+                finally
+                {
+                    lease.Dispose();
+                }
             }
             finally
             {
-                lease.Dispose();
+                finished.Set();
             }
         });
 
@@ -147,7 +163,7 @@ public sealed class ConcurrentPooledDirectViewRaceTests
                 {
                     reusedAndOverwritten = replacement.Length == LeaseLength;
                     release.Set();
-                    Assert.True(worker.Wait(TestDeadline.Hang));
+                    Assert.True(finished.Wait(TestDeadline.Hang));
                 }
 
                 await worker.ConfigureAwait(true);
