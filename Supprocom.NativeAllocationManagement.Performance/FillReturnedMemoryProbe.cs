@@ -11,12 +11,8 @@ internal static class FillReturnedMemoryProbe
     // Why: Each row rents sixteen ints as specified by the debug-fill verification cases.
     private const int ElementCount = 16;
 
-    // UGG override: UGG7001
-    // Why: Each row initializes every int to one so the 0xDD pattern contrasts with live data.
     private const int InitialValue = 1;
 
-    // UGG override: UGG7001
-    // Why: Four 0xDD bytes form the int pattern read back from filled returned memory.
     private const int ReturnedPattern = unchecked((int)0xDDDDDDDD);
 
     internal static int Run(string kind)
@@ -154,10 +150,10 @@ internal static class FillReturnedMemoryProbe
     {
         using NativeConcurrentPool<int> pool = new();
         NativeTransfer<int>? transfer = pool.RentTransferable(ElementCount, InitialValue);
-        if (transfer?.ControlForTest is not NativeTransferControl<int> control
+        if (transfer.Value.ControlForTest is not NativeTransferControl<int> control
             || control.AllocationForTest is not NativeAllocation allocation)
         {
-            transfer?.Dispose();
+            transfer.Value.Dispose();
             throw new InvalidOperationException("The pooled transfer did not expose its allocation.");
         }
 
@@ -177,7 +173,7 @@ internal static class FillReturnedMemoryProbe
         }
         else
         {
-            transfer?.Dispose();
+            transfer.Value.Dispose();
         }
 
         WriteReport(ReadInts(pointer));
@@ -306,9 +302,9 @@ internal static class FillReturnedMemoryProbe
 
     private static void VerifyLive(ReadOnlySpan<int> span)
     {
-        for (int index = 0; index < ElementCount; index++)
+        foreach (int value in span)
         {
-            if (span[index] != InitialValue)
+            if (value != InitialValue)
             {
                 throw new InvalidOperationException("The live lease did not hold the initial value.");
             }
