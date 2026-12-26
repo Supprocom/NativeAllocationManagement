@@ -116,9 +116,9 @@ public sealed class NativeTransferValueTests
         builder.Append(42);
         NativeTransfer<int> value = builder.Complete();
         object control = value.ControlForTest!;
-        typeof(NativeTransferControl<int>).GetField("_authorityVersion", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
+        ((NativeTransferControl<int>)control).AuthorityVersionForTest = NativeTransferControl<int>.MaxAuthorityVersion;
         object boxed = value;
-        typeof(NativeTransfer<int>).GetField("_authorityVersion", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(boxed, long.MaxValue);
+        typeof(NativeTransfer<int>).GetField("_authorityVersion", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(boxed, NativeTransferControl<int>.MaxAuthorityVersion);
         NativeTransfer<int>? source = (NativeTransfer<int>)boxed;
         Assert.Throws<OverflowException>(() => NativeTransfer<int>.Move(ref source));
         Assert.Null(source);

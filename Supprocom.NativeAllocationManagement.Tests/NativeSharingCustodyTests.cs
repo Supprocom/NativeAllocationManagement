@@ -403,21 +403,20 @@ public sealed class NativeSharingCustodyTests
         NativeTransferControl<int> custody = (NativeTransferControl<int>)stale.ControlForTest!;
         NativeShared<int> shared = NativeShared<int>.Create(ref source, new(1, 1));
         Assert.True(shared.TryDowngrade(out NativeWeak<int> weak, out _));
-        FieldInfo state = typeof(NativeTransferControl<int>).GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic)!;
         NativeMemoryTestHooks.FailAtManagedPublicationBoundary(4);
         Assert.Throws<InvalidOperationException>(shared.Dispose);
-        int ready = (int)state.GetValue(custody)!;
+        int ready = custody.StateForTest;
         try
         {
             // Deterministically represent a competing private state claim; no
             // sleeps or timing assumptions are needed to inspect deferral.
-            state.SetValue(custody, busyState);
+            custody.StateForTest = busyState;
             Assert.False(weak.TryCompletePayloadReturn());
             Assert.False(weak.TryCompletePayloadReturn());
-            Assert.Equal(busyState, (int)state.GetValue(custody)!);
+            Assert.Equal(busyState, custody.StateForTest);
             Assert.False(weak.CaptureSnapshot().PayloadReleased);
             Assert.Equal(1, weak.CaptureSnapshot().PayloadReturnFailureCount);
-            state.SetValue(custody, ready);
+            custody.StateForTest = ready;
             Assert.True(weak.TryCompletePayloadReturn());
             Assert.Equal(1, weak.CaptureSnapshot().PayloadReturnFailureCount);
         }
@@ -426,7 +425,7 @@ public sealed class NativeSharingCustodyTests
             NativeMemoryTestHooks.Reset();
             if (!custody.StorageHasBeenReturned)
             {
-                state.SetValue(custody, ready);
+                custody.StateForTest = ready;
                 custody.Control.DeferPayloadReturn();
                 custody.Control.TryCompletePayloadReturn(custody);
             }

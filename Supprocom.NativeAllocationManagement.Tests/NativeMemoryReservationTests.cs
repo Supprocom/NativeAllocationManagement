@@ -320,8 +320,8 @@ public sealed class NativeMemoryReservationTests
     public void OrdinaryUniqueControlsHaveNoReservationSpecificFields()
     {
         string[] expected = ["_kernel", "_sharingControl", "_allocationState", "_ownerId",
-            "_borrowedBacking", "_block", "_length", "_capacity", "_state",
-            "_operationAdmission", "_loneBorrow", "_authorityVersion", "_peakBorrows", "_borrowed", "_payloadReturned", "_returnFailures", "_historyOverflowed",
+            "_borrowedBacking", "_block", "_length", "_capacity",
+            "_operationAdmission", "_loneBorrow", "_claim", "_peakBorrows", "_borrowed", "_payloadReturned", "_returnFailures", "_historyOverflowed",
             "_sharingAllocationEntered", "_sharingGenerationEntered"];
         Assert.Equal(expected.Order(StringComparer.Ordinal),
             typeof(NativeTransferControl<int>).GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
@@ -456,14 +456,13 @@ public sealed class NativeMemoryReservationTests
         NativeMemoryBudget budget = new(4);
         Assert.True(budget.TryReserve<int>(1, out NativeMemoryReservation<int>? source, out _));
         var control = (NativeMemoryReservationControl<int>)source.Value.ControlForTest!;
-        typeof(NativeTransferControl<int>).GetField("_authorityVersion", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(control, long.MaxValue);
-        source = new NativeMemoryReservation<int>(control, long.MaxValue);
+        control.AuthorityVersionForTest = NativeTransferControl<int>.MaxAuthorityVersion;
+        source = new NativeMemoryReservation<int>(control, NativeTransferControl<int>.MaxAuthorityVersion);
         NativeMemoryReservation<int> alias = source.Value;
         Assert.Throws<OverflowException>(() => NativeMemoryReservation<int>.Move(ref source));
         Assert.Null(source);
         Assert.Equal(NativeMemoryReservationOutcome.AuthorityExhausted, alias.CaptureSnapshot().Outcome);
-        Assert.Equal(long.MaxValue, alias.CaptureSnapshot().AuthorityVersion);
+        Assert.Equal(NativeTransferControl<int>.MaxAuthorityVersion, alias.CaptureSnapshot().AuthorityVersion);
         Assert.False(alias.CaptureSnapshot().HasReservationReturnObligation);
         Assert.Equal(0, budget.CaptureStatistics().ReservedBytes);
         Assert.Equal(0, budget.CaptureAdmissionStatistics().OutstandingReservationCount);

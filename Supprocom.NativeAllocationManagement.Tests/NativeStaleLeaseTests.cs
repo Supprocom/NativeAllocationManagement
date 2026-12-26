@@ -433,9 +433,9 @@ public sealed class NativeStaleLeaseTests
     {
         NativeTransfer<int> transfer = NativeTransfer<int>.Create(4, 1);
         object control = transfer.ControlForTest!;
-        SetField(typeof(NativeTransferControl<int>), control, "_authorityVersion", long.MaxValue - 1);
+        ((NativeTransferControl<int>)control).AuthorityVersionForTest = NativeTransferControl<int>.MaxAuthorityVersion - 1;
         object boxed = transfer;
-        SetField(boxed, "_authorityVersion", long.MaxValue - 1);
+        SetField(boxed, "_authorityVersion", NativeTransferControl<int>.MaxAuthorityVersion - 1);
         NativeTransfer<int>? source = (NativeTransfer<int>)boxed;
         NativeTransfer<int> old = source.Value;
         NativeTransfer<int>? last = NativeTransfer<int>.Move(ref source);
@@ -562,9 +562,9 @@ public sealed class NativeStaleLeaseTests
         NativeLayoutOwner created = NativeLayoutReservation.Activate(ref permission, field,
             static (writer, value) => writer.Region(value).Fill(1));
         object control = created.ControlForTest!;
-        SetField(typeof(NativeTransferControl<byte>), control, "_authorityVersion", long.MaxValue - 1);
+        ((NativeTransferControl<byte>)control).AuthorityVersionForTest = NativeTransferControl<byte>.MaxAuthorityVersion - 1;
         object boxed = created;
-        SetField(boxed, "_authorityVersion", long.MaxValue - 1);
+        SetField(boxed, "_authorityVersion", NativeTransferControl<int>.MaxAuthorityVersion - 1);
         NativeLayoutOwner? source = (NativeLayoutOwner)boxed;
         NativeLayoutOwner old = source.Value;
         NativeLayoutOwner? last = NativeLayoutOwner.Move(ref source);

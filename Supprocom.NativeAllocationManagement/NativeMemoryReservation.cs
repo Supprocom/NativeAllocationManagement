@@ -136,7 +136,7 @@ internal class NativeMemoryReservationControl<T> : NativeTransferControl<T> wher
         Claim(version, Moving, "Move");
         try
         {
-            long next = checked(version + 1);
+            long next = NextVersion(version);
             PublishAuthorityVersion(next);
             NativeMemoryBudget budget = Budget;
             if (budget.TraceEnabled)
@@ -302,12 +302,7 @@ internal class NativeMemoryReservationControl<T> : NativeTransferControl<T> wher
 
     private protected void Claim(long version, int state, string operation)
     {
-        if (!TryTransition(Reserved, state)) ThrowInactive(operation);
-        if (CurrentAuthorityVersion != version)
-        {
-            PublishControlState(Reserved);
-            ThrowInactive(operation);
-        }
+        if (!TryClaim(version, Reserved, state, out _)) ThrowInactive(operation);
     }
 
     private static void ThrowInactive(string operation) => throw new InvalidOperationException(

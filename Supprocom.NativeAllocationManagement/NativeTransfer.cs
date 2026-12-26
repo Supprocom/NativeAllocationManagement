@@ -179,6 +179,12 @@ internal partial class NativeTransferControl<T>
     private protected const int Finalized = 7;
     private const int Shared = 10;
 
+    // The authority version and the state share one word, so a claim is one
+    // compare-and-swap for one version and a stale copy never writes here.
+    private protected const int StateBits = 4;
+    private const long StateMask = (1L << StateBits) - 1;
+    internal const long MaxAuthorityVersion = long.MaxValue >> StateBits;
+
     private NativeOwnerKernel? _kernel;
     private NativeSharedControl<T>? _sharingControl;
     private NativeAllocation? _allocationState;
@@ -190,13 +196,12 @@ internal partial class NativeTransferControl<T>
     private NativeBlockSlot _block;
     private int _length;
     private int _capacity;
-    private int _state;
     private int _operationAdmission;
     // One borrow at a time enters here with a CAS and leaves with a store; a
     // second concurrent borrow uses _operationAdmission. Every check of active
     // borrows reads both.
     private int _loneBorrow;
-    private long _authorityVersion = 1;
+    private long _claim = 1L << StateBits;
     private int _peakBorrows;
     private bool _borrowed;
     private int _payloadReturned;
@@ -217,7 +222,7 @@ internal partial class NativeTransferControl<T>
         _block.Set(KernelBlock(kernel, allocationState, generation, allocationId, out _borrowedBacking));
         _length = allocationState.Length;
         _capacity = allocationState.Capacity;
-        _state = Active;
+        PublishControlState(Active);
     }
 
     // A closed kernel no longer roots its domain. The existing block slot
@@ -247,18 +252,24 @@ internal partial class NativeTransferControl<T>
         _ = checked((long)block.ByteLength);
         _length = length;
         _capacity = capacity;
-        _state = published ? Active : 0;
+        PublishControlState(published ? Active : 0);
     }
 
     internal long Id => _ownerId;
 
+    // Tests set one half of the claim word; the other half is kept.
+    internal int StateForTest { get => CurrentControlState; set => PublishControlState(value); }
+
+    internal long AuthorityVersionForTest { set => PublishAuthorityVersion(value); }
+
     internal virtual NativeTransferStatistics CaptureSnapshot(long bindingVersion)
     {
-        int state = Volatile.Read(ref _state);
+        long claim = Volatile.Read(ref _claim);
+        int state = StateOf(claim);
         // Failed pin preparation may leave the private moved binding able to
         // retry cleanup. It never republishes a unique owner to the caller.
         if (state == Active && _sharingControl is not null) state = Shared;
-        long authority = Volatile.Read(ref _authorityVersion);
+        long authority = claim >> StateBits;
         bool returned = Volatile.Read(ref _payloadReturned) != 0;
         NativeOwnerKernel? kernel = Volatile.Read(ref _kernel);
         NativeAllocation? allocation = _allocationState;
@@ -301,7 +312,7 @@ internal partial class NativeTransferControl<T>
             PayloadReturnCount = returned ? 1 : 0,
             PayloadReturnFailureCount = Volatile.Read(ref _returnFailures),
             HistoryOverflowed = Volatile.Read(ref _historyOverflowed),
-            ControlFieldBytes = 3L * IntPtr.Size + 3L * sizeof(long) + 7L * sizeof(int) + 5L * sizeof(bool) + Unsafe.SizeOf<NativeBlockSlot>()
+            ControlFieldBytes = 3L * IntPtr.Size + 3L * sizeof(long) + 6L * sizeof(int) + 5L * sizeof(bool) + Unsafe.SizeOf<NativeBlockSlot>()
         };
     }
 
@@ -310,18 +321,18 @@ internal partial class NativeTransferControl<T>
     {
         if (Volatile.Read(ref _payloadReturned) != 0) return true;
         if (ActiveBorrows != 0
-            || Interlocked.CompareExchange(ref _state, Disposing, Retiring) != Retiring) return false;
+            || CompareExchangeState(Disposing, Retiring) != Retiring) return false;
         try
         {
             ReturnStorage("NativeTransfer.RetryReturn");
-            Volatile.Write(ref _state, Disposed);
+            PublishControlState(Disposed);
             GC.SuppressFinalize(this);
             return true;
         }
         catch
         {
             bool returned = Volatile.Read(ref _payloadReturned) != 0;
-            Volatile.Write(ref _state, returned ? Disposed : Retiring);
+            PublishControlState(returned ? Disposed : Retiring);
             if (returned) GC.SuppressFinalize(this);
             throw;
         }
@@ -528,27 +539,17 @@ internal partial class NativeTransferControl<T>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA1816", Justification = "The public unique capability delegates terminal release to its acquisition-time finalizable control.")]
     internal void Dispose(long authorityVersion)
     {
-        int observed = Interlocked.CompareExchange(
-            ref _state,
-            Disposing,
-            Active);
-        if (observed != Active)
+        if (!TryClaim(authorityVersion, Active, Disposing, out int found))
         {
-            ThrowInactive(nameof(Dispose), observed);
+            ThrowInactive(nameof(Dispose), Refused(found));
         }
 
-        if (Volatile.Read(ref _authorityVersion) != authorityVersion)
-        {
-            Volatile.Write(ref _state, Active);
-            ThrowInactive(nameof(Dispose), Moved);
-        }
-
-        // The state CAS above and an entering callback's admission CAS or
+        // The claim above and an entering callback's admission CAS or
         // increment are both full fences, so either that callback sees Disposing
         // and leaves, or this read sees it. Admission needs no separate close here.
         if (BorrowsRemainActive())
         {
-            Volatile.Write(ref _state, Active);
+            PublishControlState(Active);
             throw new InvalidOperationException(
                 "NativeTransfer.Dispose cannot run during an active callback.");
         }
@@ -563,20 +564,20 @@ internal partial class NativeTransferControl<T>
             }
 
             ReturnStorage("NativeTransfer.Dispose");
-            Volatile.Write(ref _state, Disposed);
+            PublishControlState(Disposed);
             GC.SuppressFinalize(this);
         }
         catch
         {
             if (Volatile.Read(ref _payloadReturned) != 0)
             {
-                Volatile.Write(ref _state, Disposed);
+                PublishControlState(Disposed);
                 GC.SuppressFinalize(this);
             }
             else
             {
                 NativeOperationAdmission.Open(ref _operationAdmission);
-                Volatile.Write(ref _state, Active);
+                PublishControlState(Active);
             }
             throw;
         }
@@ -728,7 +729,7 @@ internal partial class NativeTransferControl<T>
 
         if (Interlocked.CompareExchange(ref _loneBorrow, 1, 0) == 0)
         {
-            if (Volatile.Read(ref _state) == Active && Volatile.Read(ref _authorityVersion) == authorityVersion)
+            if (Volatile.Read(ref _claim) == Word(authorityVersion, Active))
             {
                 _borrowed = true;
                 return true;
@@ -745,7 +746,7 @@ internal partial class NativeTransferControl<T>
     private void LeaveRefusedLoneBorrow(string operation)
     {
         Interlocked.Exchange(ref _loneBorrow, 0);
-        int state = Volatile.Read(ref _state);
+        int state = CurrentControlState;
         if (state == Retiring)
         {
             CompleteRetirement();
@@ -764,15 +765,15 @@ internal partial class NativeTransferControl<T>
             RefuseSharedEntry(enteredCount, operation);
         }
 
-        int state = Volatile.Read(ref _state);
-        if (state == Active && Volatile.Read(ref _authorityVersion) == authorityVersion)
+        long claim = Volatile.Read(ref _claim);
+        if (claim == Word(authorityVersion, Active))
         {
             RecordPeakBorrows(enteredCount + 1);
             return;
         }
 
         ExitSharedTransferOperation();
-        ThrowInactive(operation, state == Active ? Moved : state);
+        ThrowInactive(operation, Refused(StateOf(claim)));
     }
 
     // A closed admission refused this borrow. Its increment is taken back at
@@ -793,7 +794,7 @@ internal partial class NativeTransferControl<T>
                 "The native operation count reached its limit.");
         }
 
-        int state = Volatile.Read(ref _state);
+        int state = CurrentControlState;
         if (state == Retiring)
         {
             CompleteRetirement();
@@ -822,7 +823,7 @@ internal partial class NativeTransferControl<T>
         if (lone)
         {
             Volatile.Write(ref _loneBorrow, 0);
-            if (Volatile.Read(ref _state) == Retiring)
+            if (CurrentControlState == Retiring)
             {
                 CompleteRetirement();
             }
@@ -839,7 +840,7 @@ internal partial class NativeTransferControl<T>
         int remaining =
             NativeOperationAdmission.Exit(ref _operationAdmission);
         if (remaining == 0
-            && Volatile.Read(ref _state) == Retiring)
+            && CurrentControlState == Retiring)
         {
             CompleteRetirement();
         }
@@ -866,10 +867,10 @@ internal partial class NativeTransferControl<T>
             }
         }
 
-        if (Interlocked.CompareExchange(ref _state, Disposing, Retiring) == Retiring)
+        if (CompareExchangeState(Disposing, Retiring) == Retiring)
         {
-            if (ReturnStorageFromFinalizer()) Volatile.Write(ref _state, Disposed);
-            else Volatile.Write(ref _state, Retiring);
+            if (ReturnStorageFromFinalizer()) PublishControlState(Disposed);
+            else PublishControlState(Retiring);
         }
     }
 
@@ -877,21 +878,9 @@ internal partial class NativeTransferControl<T>
     internal long Move(long authorityVersion)
     {
         NativeMemoryBudget? budget = _kernel?.BudgetForSharing ?? _block.Budget;
-        int observed = Interlocked.CompareExchange(
-            ref _state,
-            Moving,
-            Active);
-        if (observed != Active)
+        if (!TryClaim(authorityVersion, Active, Moving, out int found))
         {
-            ThrowInactive(nameof(Move), observed);
-        }
-
-        // Validate after claiming the state, not only before the CAS: a competing
-        // move can finish and reopen Active between those two observations.
-        if (Volatile.Read(ref _authorityVersion) != authorityVersion)
-        {
-            Volatile.Write(ref _state, Active);
-            ThrowInactive(nameof(Move), Moved);
+            ThrowInactive(nameof(Move), Refused(found));
         }
 
         if (NativeOperationAdmission.Close(ref _operationAdmission) + Volatile.Read(ref _loneBorrow) != 0
@@ -905,7 +894,8 @@ internal partial class NativeTransferControl<T>
             {
                 // A full fence: the recheck below reads the counts only after
                 // every exit can see Retiring.
-                Interlocked.Exchange(ref _state, Retiring);
+                // Only this claim writes the word while it is Moving.
+                Interlocked.Exchange(ref _claim, Word(authorityVersion, Retiring));
                 TraceOwnership(budget, NativeMemoryTraceKind.Retired);
                 // The last callback may have exited while the state was Moving.
                 // Recheck after publication; the terminal CAS arbitrates with its exit.
@@ -919,7 +909,7 @@ internal partial class NativeTransferControl<T>
         {
             MovePublication publication = new(
                 this,
-                checked(authorityVersion + 1));
+                NextVersion(authorityVersion));
             if (_kernel is null)
             {
                 publication.Publish();
@@ -941,23 +931,22 @@ internal partial class NativeTransferControl<T>
         {
             if (ReturnStorageFromFinalizer())
             {
-                Volatile.Write(ref _state, Disposed);
+                PublishControlState(Disposed);
                 GC.SuppressFinalize(this);
             }
-            else Volatile.Write(ref _state, Retiring);
+            else PublishControlState(Retiring);
             throw;
         }
     }
 
     private void PublishMove(long authorityVersion)
     {
-        Volatile.Write(ref _authorityVersion, authorityVersion);
         // Clear only the closed bit: an alias of the old version that is
         // stepping out of a refused entry still holds its increment.
         NativeOperationAdmission.Open(ref _operationAdmission);
         NativeMemoryBudget? budget = _kernel?.BudgetForSharing ?? _block.Budget;
         TraceOwnership(budget, NativeMemoryTraceKind.Moved);
-        Volatile.Write(ref _state, Active);
+        Volatile.Write(ref _claim, Word(authorityVersion, Active));
     }
 
     private protected virtual void ReturnStorage(string operation)
@@ -1010,14 +999,10 @@ internal partial class NativeTransferControl<T>
 
     private void EnsureActive(long authorityVersion, string operation)
     {
-        int state = Volatile.Read(ref _state);
-        if (state != Active)
+        long claim = Volatile.Read(ref _claim);
+        if (claim != Word(authorityVersion, Active))
         {
-            ThrowInactive(operation, state);
-        }
-        if (Volatile.Read(ref _authorityVersion) != authorityVersion)
-        {
-            ThrowInactive(operation, Moved);
+            ThrowInactive(operation, Refused(StateOf(claim)));
         }
     }
 
@@ -1058,9 +1043,9 @@ internal partial class NativeTransferControl<T>
             FinalizeSharedPayload();
             return;
         }
-        int observed = Volatile.Read(ref _state);
+        int observed = CurrentControlState;
         if (!CanFinalize(observed)
-            || Interlocked.CompareExchange(ref _state, Finalized, observed) != observed)
+            || CompareExchangeState(Finalized, observed) != observed)
         {
             return;
         }
@@ -1068,26 +1053,61 @@ internal partial class NativeTransferControl<T>
         if (NativeOperationAdmission.Close(ref _operationAdmission) + Volatile.Read(ref _loneBorrow) != 0
             || !ReturnStorageFromFinalizer())
         {
-            Volatile.Write(ref _state, Retiring);
+            PublishControlState(Retiring);
             GC.ReRegisterForFinalize(this);
         }
-        else Volatile.Write(ref _state, Disposed);
+        else PublishControlState(Disposed);
     }
 
     private protected virtual bool CanFinalize(int state) => state is Active or Retiring;
 
-    private protected long CurrentAuthorityVersion => Volatile.Read(ref _authorityVersion);
-    private protected int CurrentControlState => Volatile.Read(ref _state);
+    private protected long CurrentAuthorityVersion => Volatile.Read(ref _claim) >> StateBits;
+    private protected int CurrentControlState => StateOf(Volatile.Read(ref _claim));
     private protected bool StorageReturned => Volatile.Read(ref _payloadReturned) != 0;
     private protected int DeclaredLength => _length;
     private protected NativeBlock OwnedBlock => _block.Value;
     private protected IntPtr OwnedPointer => _block.Pointer;
     private protected nuint OwnedByteLength => _block.ByteLength;
-    private protected bool TryTransition(int expected, int next) =>
-        Interlocked.CompareExchange(ref _state, next, expected) == expected;
+    private protected bool TryTransition(int expected, int next) => CompareExchangeState(next, expected) == expected;
 
-    private protected void PublishControlState(int state) => Volatile.Write(ref _state, state);
-    private protected void PublishAuthorityVersion(long version) => Volatile.Write(ref _authorityVersion, version);
+    // The two publications keep the other half of the word. Only the owner of
+    // the current state calls them; no claim succeeds against a private state.
+    private protected void PublishControlState(int state) =>
+        Volatile.Write(ref _claim, Word(CurrentAuthorityVersion, state));
+    private protected void PublishAuthorityVersion(long version) =>
+        Volatile.Write(ref _claim, Word(version, CurrentControlState));
+
+    private static long Word(long version, int state) => (version << StateBits) | (uint)state;
+    private static int StateOf(long claim) => (int)(claim & StateMask);
+
+    // A refusal from an Active control means the version is another one.
+    private static int Refused(int state) => state == Active ? Moved : state;
+
+    private protected static long NextVersion(long version) =>
+        version < MaxAuthorityVersion ? version + 1 : throw new OverflowException();
+
+    // Claims one version out of one state. A refusal writes nothing.
+    private protected bool TryClaim(long version, int from, int to, out int found)
+    {
+        long expected = Word(version, from);
+        long seen = Interlocked.CompareExchange(ref _claim, Word(version, to), expected);
+        found = StateOf(seen);
+        return seen == expected;
+    }
+
+    // Changes the state whatever the version is; returns the state it found.
+    private protected int CompareExchangeState(int next, int expected)
+    {
+        long claim = Volatile.Read(ref _claim);
+        while (StateOf(claim) == expected)
+        {
+            long seen = Interlocked.CompareExchange(ref _claim, Word(claim >> StateBits, next), claim);
+            if (seen == claim) return expected;
+            claim = seen;
+        }
+
+        return StateOf(claim);
+    }
 
     // A control parked for reuse keeps its finalizer registration, so the next
     // lifetime needs no re-registration and thread exit still frees its storage.
@@ -1118,7 +1138,7 @@ internal partial class NativeTransferControl<T>
         _sharingAllocationEntered = false;
         _sharingGenerationEntered = false;
         Volatile.Write(ref _payloadReturned, 0);
-        Volatile.Write(ref _authorityVersion, firstVersion);
+        PublishAuthorityVersion(firstVersion);
     }
 
     // Starts a later lifetime on a returned control for a kernel lease and
@@ -1137,7 +1157,7 @@ internal partial class NativeTransferControl<T>
         _borrowedBacking = borrowedBacking;
         _length = allocationState.Length;
         _capacity = allocationState.Capacity;
-        Volatile.Write(ref _state, Active);
+        PublishControlState(Active);
     }
 
     // An unpublished control learns its final shape before publishing Active.

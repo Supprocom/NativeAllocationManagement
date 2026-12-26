@@ -299,8 +299,8 @@ public sealed class NativeEventDiagnosticContractTests
         Assert.True(budget.TryReserve<int>(2, out NativeMemoryReservation<int>? permission, out _));
         long owner = permission.Value.Id;
         var control = (NativeMemoryReservationControl<int>)permission.Value.ControlForTest!;
-        typeof(NativeTransferControl<int>).GetField("_authorityVersion", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(control, long.MaxValue);
-        permission = new NativeMemoryReservation<int>(control, long.MaxValue);
+        control.AuthorityVersionForTest = NativeTransferControl<int>.MaxAuthorityVersion;
+        permission = new NativeMemoryReservation<int>(control, NativeTransferControl<int>.MaxAuthorityVersion);
         Assert.Throws<OverflowException>(() => NativeMemoryReservation<int>.Move(ref permission));
         Assert.Null(permission);
         NativeEventDiagnosticOracle.Verify(budget, before,

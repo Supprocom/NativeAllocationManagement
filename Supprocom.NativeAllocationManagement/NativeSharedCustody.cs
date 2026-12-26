@@ -12,32 +12,26 @@ internal partial class NativeTransferControl<T> where T : unmanaged
     // caller takes the move and pin path, which reports the reason.
     internal bool TryPinDirectForSharing(long authorityVersion, NativeSharedControl<T> control)
     {
-        if (_kernel is not null || Interlocked.CompareExchange(ref _state, Moving, Active) != Active)
+        if (_kernel is not null || !TryClaim(authorityVersion, Active, Moving, out _))
         {
             return false;
         }
 
-        if (Volatile.Read(ref _authorityVersion) != authorityVersion)
-        {
-            Volatile.Write(ref _state, Active);
-            return false;
-        }
-
-        // The state CAS and an entering unique callback's admission CAS or
+        // The claim and an entering unique callback's admission CAS or
         // increment are both full fences: the callback sees Moving and leaves,
         // or this sees it.
         if (BorrowsRemainActive())
         {
-            Volatile.Write(ref _state, Active);
+            PublishControlState(Active);
             return false;
         }
 
-        Volatile.Write(ref _authorityVersion, checked(authorityVersion + 1));
+        PublishAuthorityVersion(NextVersion(authorityVersion));
         NativeMemoryBudget? budget = _block.Budget;
         TraceOwnership(budget, NativeMemoryTraceKind.Moved);
         _sharingControl = control;
         nuint ownedBytes = _block.ByteLength;
-        Volatile.Write(ref _state, Shared);
+        PublishControlState(Shared);
         control.ConfigureStorage(ownedBytes, 0, budget, ownedBytes == 0 ? 0 : 1);
         return true;
     }
@@ -45,18 +39,12 @@ internal partial class NativeTransferControl<T> where T : unmanaged
     internal unsafe void InitializeSharing(long authorityVersion, NativeSharedControl<T> control)
     {
         _sharingControl = control;
-        int observed = Interlocked.CompareExchange(ref _state, Moving, Active);
-        if (observed != Active) ThrowInactive("NativeShared.Pin", observed);
-        if (Volatile.Read(ref _authorityVersion) != authorityVersion)
-        {
-            Volatile.Write(ref _state, Active);
-            ThrowInactive("NativeShared.Pin", Moved);
-        }
+        if (!TryClaim(authorityVersion, Active, Moving, out int found)) ThrowInactive("NativeShared.Pin", Refused(found));
         if (NativeOperationAdmission.Close(ref _operationAdmission) + Volatile.Read(ref _loneBorrow) != 0
             && BorrowsRemainActive())
         {
             NativeOperationAdmission.Open(ref _operationAdmission);
-            Volatile.Write(ref _state, Active);
+            PublishControlState(Active);
             throw new InvalidOperationException("Shared custody cannot begin during an entered unique callback.");
         }
         nuint ownedBytes;
@@ -92,12 +80,12 @@ internal partial class NativeTransferControl<T> where T : unmanaged
                 }
                 finally { token.Dispose(); }
             }
-            Volatile.Write(ref _state, Shared);
+            PublishControlState(Shared);
         }
         catch
         {
             NativeOperationAdmission.Open(ref _operationAdmission);
-            Volatile.Write(ref _state, Active);
+            PublishControlState(Active);
             throw;
         }
         control.ConfigureStorage(ownedBytes, borrowedBytes, budget, ordinal);
@@ -115,7 +103,7 @@ internal partial class NativeTransferControl<T> where T : unmanaged
             CompleteSharedPayloadReturn(mayPark);
             return;
         }
-        int observed = Interlocked.CompareExchange(ref _state, Disposing, Shared);
+        int observed = CompareExchangeState(Disposing, Shared);
         if (observed is Moving or Disposing)
         {
             // A rejected stale unique operation can briefly own the private
@@ -132,7 +120,7 @@ internal partial class NativeTransferControl<T> where T : unmanaged
             {
                 // A failed pin has not published sharing. Only the private moved
                 // binding retains return authority; stale aliases stay invalid.
-                Dispose(Volatile.Read(ref _authorityVersion));
+                Dispose(CurrentAuthorityVersion);
             }
             else
             {
@@ -143,7 +131,7 @@ internal partial class NativeTransferControl<T> where T : unmanaged
                 }
 
                 ReturnStorage("NativeTransfer.Dispose");
-                Volatile.Write(ref _state, Disposed);
+                PublishControlState(Disposed);
             }
             CompleteSharedPayloadReturn(mayPark);
         }
@@ -152,7 +140,7 @@ internal partial class NativeTransferControl<T> where T : unmanaged
             bool returned = StorageHasBeenReturned;
             // Publish custody readiness before allowing another retry. The
             // Active fallback's Dispose owns its own state restoration.
-            if (observed == Shared) Volatile.Write(ref _state, returned ? Disposed : Shared);
+            if (observed == Shared) PublishControlState(returned ? Disposed : Shared);
             Control.RecordReturnFailure();
             NativeMemoryTestHooks.NotifyBeforeOperationEntry("NativeShared.RetryReady");
             if (returned)
