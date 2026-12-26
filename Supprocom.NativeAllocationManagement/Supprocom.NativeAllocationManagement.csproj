@@ -17,13 +17,16 @@
     <PackageDescription>Commercial or AGPL-3.0. Explicit C# owners for growable native builders, typed pools, transferable leases, lexical regions, and reusable arenas with bundled ownership analysis.</PackageDescription>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>native-memory;native-builder;memory-pool;native-transfer;cross-thread;native-region;native-arena;roslyn-analyzer;scoped-recycling</PackageTags>
-    <PackageReleaseNotes>Fixes correct code that the analyzer refused, finds two more kinds of use after return, and makes pools and concurrent arenas faster. No API changes.
-- A switch expression that covers every value no longer causes NAM1003 for a lease, and a transfer moved into ConcurrentQueue.Enqueue, ConcurrentStack.Push or ConcurrentBag.Add no longer causes NAM1025.
-- A lease or transfer is now followed through a pattern's name, as in "if (lease is { } other)", and a lease through "using (lease)". Correct code of this kind builds. Using the memory after either name was disposed is an error (NAM1004, NAM1022 or NAM1051), and so is overwriting a transfer that may still be held: one that a HasValue test found, one disposed on only some paths, or one refilled in a loop (NAM1025). So your build can newly fail: the error points at code that may use returned memory or lose memory.
+    <PackageReleaseNotes>- A switch expression that covers every value no longer causes NAM1003 for a lease.
+- A transfer moved into ConcurrentQueue.Enqueue, ConcurrentStack.Push or ConcurrentBag.Add no longer causes NAM1025.
+- A lease or transfer is now followed through a pattern's name, as in "if (lease is { } other)", and a lease through "using (lease)". Using the memory after either name was disposed is an error (NAM1004, NAM1022 or NAM1051).
+- Overwriting a transfer that may still be held is now an error (NAM1025) when a HasValue test found it, when it was disposed on only some paths, or when a loop refills it.
+- The last two changes can newly fail your build. The error points at code that may use returned memory or lose memory.
 - The analyzer also runs in the builds that Visual Studio starts for Run Tests and Start Debugging. A project that sets OptimizeImplicitlyTriggeredBuild itself keeps its setting.
-- Reading Length or Capacity on a transfer concurrently with Dispose no longer throws NullReferenceException or reports a reused transfer's size, a stale copy's Dispose or Move no longer disturbs a newer transfer reusing its storage, and NAM1046 now names missing source code for referenced writer callbacks.
-- A transfer over 1 MiB reuses its control object, which saves about 200 managed bytes each.
-- With blocks of 16 integers, a filled rent and return takes 5% less time, a one-shot Process 13%, Clear on a concurrent pool's lease 12%, and reads, Process and Clear on a concurrent arena's lease 9% to 14%.
+- Reading Length or Capacity of a transfer while another thread disposes it no longer throws NullReferenceException or returns another transfer's size.
+- Dispose or Move on an old copy of a transfer can no longer affect a newer one.
+- A transfer over 1 MiB allocates about 200 fewer managed bytes.
+- Compared with 0.3.9, with blocks of 16 integers: a filled rent and return takes 6% less time, a one-shot Process 14%, Clear on a concurrent pool's lease 13%, and reads, Process and Clear on a concurrent arena's lease 12% to 17%.
 This version comes with version 4.1 of the Supprocom Commercial License.
 Security support until December 2031</PackageReleaseNotes>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\artifacts\packages\</PackageOutputPath>
