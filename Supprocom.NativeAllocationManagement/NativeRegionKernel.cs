@@ -47,6 +47,9 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     // Region and Local handles carry the lifetime they were issued for; a reused
     // kernel starts the next lifetime, so earlier handles stay disposed.
     private int _generation;
+    // Active lease stamp: equals _generation while active and -1 once disposed,
+    // so lease validation checks generation and lifecycle with one comparison.
+    private int _activeStamp;
     private int _retainEpoch;
 
     internal NativeRegionKernel(
@@ -241,6 +244,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         NativeMemoryAccounting.PrepareThread();
         Id = NativeOwnerIdentity.Next(thread);
         _generation++;
+        _activeStamp = _generation;
         _state.Lifecycle = NativeOwnerLifecycle.Active;
         _requestedBytes = 0;
         _peakRetainedBytes = _retainedBytes;
@@ -531,25 +535,27 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ValidateLease(string operation, int generation)
     {
-        if (generation != _generation)
+        if (generation != _activeStamp)
         {
-            throw CreateDisposed(operation);
+            ThrowDisposed(operation);
         }
-
-        ValidateLeaseActive(operation);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void EnterBorrow(string operation, int generation)
     {
-        if (generation != _generation)
+        if (generation != _activeStamp)
         {
-            throw CreateDisposed(operation);
+            ThrowDisposed(operation);
         }
 
-        ValidateLeaseActive(operation);
         _state.Borrows++;
     }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowDisposed(string operation) =>
+        throw CreateDisposed(operation);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ExitBorrow() => _state.Borrows--;
@@ -659,6 +665,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
             }
 
             _state.Lifecycle = NativeOwnerLifecycle.Disposed;
+            _activeStamp = -1;
             _retainEpoch = thread.ReuseEpoch;
             return;
         }
@@ -681,6 +688,7 @@ internal sealed unsafe class NativeRegionKernel : INativeFinalizationTarget, INa
         }
 
         _state.Lifecycle = NativeOwnerLifecycle.Disposed;
+        _activeStamp = -1;
         if (_returnMemoryOnDispose == NativeMemoryReturn.Free)
         {
             FreeSegments();

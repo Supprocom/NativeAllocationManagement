@@ -122,7 +122,7 @@ internal sealed unsafe partial class NativeArenaKernel
         }
         IncrementPreparedHistory(ref _preparedSuccessCount);
         lease = new ArenaLease<T>(this, reservation.Pointer, length,
-            _generation, scoped ? _scopeEpoch : 0, scoped);
+            scoped ? _activeScopedStamp : _activeOrdinaryStamp, scoped);
         return true;
     }
 

@@ -225,24 +225,21 @@ public readonly ref struct ArenaLease<T>
 {
     private readonly NativeArenaKernel? _kernel;
     private readonly IntPtr _pointer;
+    private readonly ulong _stamp;
     private readonly int _length;
-    private readonly ulong _generation;
-    private readonly ulong _scopeEpoch;
     private readonly bool _scoped;
 
     internal ArenaLease(
         NativeArenaKernel kernel,
         IntPtr pointer,
         int length,
-        ulong generation,
-        ulong scopeEpoch,
+        ulong stamp,
         bool scoped)
     {
         _kernel = kernel;
         _pointer = pointer;
+        _stamp = stamp;
         _length = length;
-        _generation = generation;
-        _scopeEpoch = scopeEpoch;
         _scoped = scoped;
     }
 
@@ -264,7 +261,7 @@ public readonly ref struct ArenaLease<T>
     [System.Diagnostics.CodeAnalysis.UnscopedRef]
     public unsafe Span<T> AsSpan()
     {
-        GetKernel(nameof(AsSpan)).ValidateHandle(_generation, _scopeEpoch, _scoped, nameof(AsSpan));
+        GetKernel(nameof(AsSpan)).ValidateHandle(_stamp, _scoped, nameof(AsSpan));
         // UGG override: UGG4002
         // Why: The lease keeps its memory as a raw address; after the owner and lease checks, this makes a typed span over it.
         return new Span<T>((void*)_pointer, _length);
@@ -383,16 +380,13 @@ public readonly ref struct ArenaLease<T>
     internal ArenaBorrow<T> EnterBorrow(string operation)
     {
         NativeArenaKernel kernel = GetKernel(operation);
-        IntPtr pointer = kernel.EnterBorrow(
-            _pointer,
-            _length,
-            _generation,
-            _scopeEpoch,
+        kernel.EnterBorrow(
+            _stamp,
             _scoped,
             operation);
         return new ArenaBorrow<T>(
             kernel,
-            pointer,
+            _pointer,
             _length);
     }
 
@@ -416,7 +410,7 @@ public readonly ref struct ArenaLease<T>
         {
             throw new ArgumentException("Fast composite leases must belong to the same arena.", nameof(kernel));
         }
-        kernel.ValidateCompositeEpoch(_generation, _scopeEpoch, _scoped, operation);
+        kernel.ValidateCompositeEpoch(_stamp, _scoped, operation);
         return new NativeLeaseView<T>(_pointer, _length);
     }
 

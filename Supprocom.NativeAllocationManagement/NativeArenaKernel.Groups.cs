@@ -12,12 +12,13 @@ internal sealed unsafe partial class NativeArenaKernel
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void ValidateCompositeEpoch(ulong generation, ulong scopeEpoch, bool scoped, string operation)
+    internal void ValidateCompositeEpoch(ulong stamp, bool scoped, string operation)
     {
         // Construction-thread and active-owner proof is held by the group's one admission.
-        if (generation != _generation || (scoped && scopeEpoch != _scopeEpoch))
+        ulong current = scoped ? _activeScopedStamp : _activeOrdinaryStamp;
+        if (stamp != current)
         {
-            ThrowStale(generation, scopeEpoch, scoped, operation);
+            ThrowStale(stamp, scoped, operation);
         }
     }
 
@@ -82,7 +83,7 @@ internal sealed unsafe partial class NativeArenaKernel
         fixed (T* pointer = span)
         {
             return new ArenaLease<T>(this, (IntPtr)pointer, span.Length,
-                _generation, _scopeEpoch, scoped: true);
+                _activeScopedStamp, scoped: true);
         }
     }
 

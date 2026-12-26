@@ -23,6 +23,10 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     private NativeOwnerLifecycle _lifecycle;
     private ulong _generation = 1;
     private ulong _scopeEpoch = 1;
+    // Active lease stamps: equal _generation and _scopeEpoch while active and
+    // zero once disposed, so handle validation checks lifecycle and epoch once.
+    private ulong _activeOrdinaryStamp = 1;
+    private ulong _activeScopedStamp = 1;
     private int _activeBorrowCount;
     private int _initializerActive;
     private long _retainedBytes;
@@ -196,6 +200,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
         _generation++;
         _scopeEpochBase = _scopeEpoch;
         _scopeEpoch++;
+        _activeOrdinaryStamp = _generation;
+        _activeScopedStamp = _scopeEpoch;
         _lifecycle = NativeOwnerLifecycle.Active;
         ResetLane(ref _ordinary);
         _peakRetainedBytes = _retainedBytes;
@@ -276,8 +282,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             this,
             reservation.Pointer,
             length,
-            _generation,
-            scoped ? _scopeEpoch : 0,
+            scoped ? _activeScopedStamp : _activeOrdinaryStamp,
             scoped);
     }
 
@@ -349,8 +354,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             this,
             reservation.Pointer,
             length,
-            _generation,
-            scoped ? _scopeEpoch : 0,
+            scoped ? _activeScopedStamp : _activeOrdinaryStamp,
             scoped);
     }
 
@@ -397,21 +401,17 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     }
 
     // Only lifecycle and epoch checks remain; let the JIT inline the entry.
-    internal IntPtr EnterBorrow(
-        IntPtr pointer,
-        int length,
-        ulong generation,
-        ulong scopeEpoch,
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void EnterBorrow(
+        ulong stamp,
         bool scoped,
         string operation)
     {
         ValidateHandle(
-            generation,
-            scopeEpoch,
+            stamp,
             scoped,
             operation);
         _activeBorrowCount++;
-        return pointer;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -424,8 +424,24 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     // so its operations run where Scratch already validated the owner thread.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ValidateHandle(
-        ulong generation,
-        ulong scopeEpoch,
+        ulong stamp,
+        bool scoped,
+        string operation)
+    {
+        ulong current = scoped ? _activeScopedStamp : _activeOrdinaryStamp;
+        if (stamp != current)
+        {
+            ThrowInvalidHandle(
+                stamp,
+                scoped,
+                operation);
+        }
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowInvalidHandle(
+        ulong stamp,
         bool scoped,
         string operation)
     {
@@ -434,33 +450,36 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             ThrowDisposed(operation);
         }
 
-        if (generation != _generation
-            || (scoped && scopeEpoch != _scopeEpoch))
-        {
-            ThrowStale(
-                generation,
-                scopeEpoch,
-                scoped,
-                operation);
-        }
+        ThrowStale(
+            stamp,
+            scoped,
+            operation);
     }
 
     /// <summary>Invalidates all leases and reuses all retained segments.</summary>
     internal void Reset()
     {
         ValidateBoundary(nameof(NativeArena.Reset));
-        ulong nextGeneration = GetNextEpochOrClose(
-            _generation,
-            nameof(NativeArena.Reset));
-        ulong nextScopeEpoch = GetNextEpochOrClose(
-            _scopeEpoch,
-            nameof(NativeArena.Reset));
+        if (_generation == ulong.MaxValue || _scopeEpoch == ulong.MaxValue)
+        {
+            Close();
+            ThrowEpochExhausted(nameof(NativeArena.Reset));
+        }
+
+        ulong nextGeneration = _generation + 1;
+        ulong nextScopeEpoch = _scopeEpoch + 1;
         ResetLane(ref _ordinary);
-        ResetLane(ref _scoped);
+        if (_scoped.First != null)
+        {
+            ResetLane(ref _scoped);
+        }
+
         _initializedPayloadBytes = 0;
         _scopedInitializedPayloadBytes = 0;
         _generation = nextGeneration;
         _scopeEpoch = nextScopeEpoch;
+        _activeOrdinaryStamp = nextGeneration;
+        _activeScopedStamp = nextScopeEpoch;
         if (_retentionEnabled)
         {
             ApplyRetentionPolicy();
@@ -471,13 +490,18 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     internal void RecycleScoped()
     {
         ValidateBoundary(nameof(NativeArena.RecycleScoped));
-        ulong nextScopeEpoch = GetNextEpochOrClose(
-            _scopeEpoch,
-            nameof(NativeArena.RecycleScoped));
+        if (_scopeEpoch == ulong.MaxValue)
+        {
+            Close();
+            ThrowEpochExhausted(nameof(NativeArena.RecycleScoped));
+        }
+
+        ulong nextScopeEpoch = _scopeEpoch + 1;
         ResetLane(ref _scoped);
         _initializedPayloadBytes -= _scopedInitializedPayloadBytes;
         _scopedInitializedPayloadBytes = 0;
         _scopeEpoch = nextScopeEpoch;
+        _activeScopedStamp = nextScopeEpoch;
         if (_retentionEnabled)
         {
             ApplyRetentionPolicy();
@@ -625,6 +649,8 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     private void Close(NativeThreadState thread)
     {
         _lifecycle = NativeOwnerLifecycle.Disposed;
+        _activeOrdinaryStamp = 0;
+        _activeScopedStamp = 0;
         if (_returnMemoryOnDispose
             == NativeMemoryReturn.Free)
         {
@@ -864,20 +890,6 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
 
         _retainedBytes -= checked((long)allocationBytes);
         _segmentCount--;
-    }
-
-    private ulong GetNextEpochOrClose(
-        ulong epoch,
-        string operation)
-    {
-        if (epoch != ulong.MaxValue)
-        {
-            return epoch + 1;
-        }
-
-        Close();
-        ThrowEpochExhausted(operation);
-        return 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1278,13 +1290,20 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
             FillUsedSegments(lane);
         }
 
-        lane.Current = lane.First;
-        lane.Cursor = lane.First == null
-            ? null
-            : GetDataStart(lane.First);
-        lane.End = lane.First == null
-            ? null
-            : lane.Cursor + lane.First->Capacity;
+        ArenaSegmentHeader* first = lane.First;
+        lane.Current = first;
+        if (first == null)
+        {
+            lane.Cursor = null;
+            lane.End = null;
+        }
+        else
+        {
+            byte* start = GetDataStart(first);
+            lane.Cursor = start;
+            lane.End = start + first->Capacity;
+        }
+
         lane.UsedBytes = 0;
     }
 
@@ -1432,12 +1451,12 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
     // A lease of an earlier lifetime belongs to a disposed arena.
     [DoesNotReturn]
     private void ThrowStale(
-        ulong generation,
-        ulong scopeEpoch,
+        ulong stamp,
         bool scoped,
         string operation)
     {
-        if (generation <= _generationBase)
+        ulong epochBase = scoped ? _scopeEpochBase : _generationBase;
+        if (stamp <= epochBase)
         {
             ThrowEnded(operation);
         }
@@ -1447,7 +1466,7 @@ internal sealed unsafe partial class NativeArenaKernel : INativeFinalizationTarg
                 ? "The scoped arena lease epoch is stale."
                 : "The arena generation is stale.",
             OwnerKind,
-            unchecked((long)(scoped ? scopeEpoch - _scopeEpochBase : generation - _generationBase)),
+            unchecked((long)(stamp - epochBase)),
             scoped ? ReportedScopeEpoch : ReportedGeneration,
             operation,
             _activeBorrowCount,
