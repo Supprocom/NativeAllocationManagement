@@ -6273,8 +6273,10 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             && IsNativeTransfer(invocation.Type)
             && (string.Equals(invocation.TargetMethod.Name, "DetachField", StringComparison.Ordinal)
                 && NativeSymbols.Is(invocation.TargetMethod.ContainingType, _symbols.LayoutOwner)
-                || string.Equals(invocation.TargetMethod.Name, "RentTransferable", StringComparison.Ordinal) && string.Equals(invocation.TargetMethod.ContainingType.ToDisplayString()
-, "Supprocom.NativeAllocationManagement.NativeTransferPoolExtensions", StringComparison.Ordinal)
+                || (string.Equals(invocation.TargetMethod.Name, "RentTransferable", StringComparison.Ordinal)
+                    || string.Equals(invocation.TargetMethod.Name, "RentTransferableUninitialized", StringComparison.Ordinal))
+                    && string.Equals(invocation.TargetMethod.ContainingType.ToDisplayString(),
+                        "Supprocom.NativeAllocationManagement.NativeTransferPoolExtensions", StringComparison.Ordinal)
                 || invocation.TargetMethod.IsStatic
                     && string.Equals(invocation.TargetMethod.Name, "Create", StringComparison.Ordinal)
                     && IsNativeTransfer(invocation.TargetMethod.ContainingType));

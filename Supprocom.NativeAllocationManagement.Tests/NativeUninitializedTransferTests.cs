@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Supprocom.NativeAllocationManagement;
 
 namespace Supprocom.NativeAllocationManagement.Tests;

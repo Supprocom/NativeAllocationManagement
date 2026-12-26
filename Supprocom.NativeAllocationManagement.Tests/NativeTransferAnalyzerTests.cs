@@ -1948,4 +1948,27 @@ public sealed class NativeTransferAnalyzerTests
             "NAM1025",
             AnalyzerContractTests.NativeDiagnostics(diagnostics), StringComparer.Ordinal);
     }
+
+    [Fact]
+    public async Task UninitializedTransferableDoubleDisposalIsRejected()
+    {
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzerContractTests.AnalyzeAsync(
+            """
+            using Supprocom.NativeAllocationManagement;
+
+            public static class Sample
+            {
+                public static void Run(NativeConcurrentPool<int> pool)
+                {
+                    NativeTransfer<int> transfer = pool.RentTransferableUninitialized(1);
+                    transfer.Dispose();
+                    transfer.Dispose();
+                }
+            }
+            """);
+
+        Assert.Contains(
+            "NAM1022",
+            AnalyzerContractTests.NativeDiagnostics(diagnostics), StringComparer.Ordinal);
+    }
 }
