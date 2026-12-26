@@ -8,14 +8,6 @@ Install the package (it targets .NET 10):
 dotnet add package Supprocom.NativeAllocationManagement
 ```
 
-Or add it to the project file:
-
-```xml
-<ItemGroup>
-  <PackageReference Include="Supprocom.NativeAllocationManagement" Version="0.3.*" />
-</ItemGroup>
-```
-
 Keep the analyzer enabled. If the build excludes it, NAM reports [NAM9001](diagnostics/NAM9001.md).
 
 All examples use `using Supprocom.NativeAllocationManagement;` and implicit usings.
