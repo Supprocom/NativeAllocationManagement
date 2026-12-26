@@ -8,16 +8,32 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 // Measurement only: a correctness pass is deliberately not a benefit verdict.
 internal static class NativeLayoutFullCostMeasurement
 {
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int ByteCount = 1_024;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int IntegerCount = 64;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int LongCount = 128;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int DetachedIntegerCount = 64;
+    // UGG override: UGG7001
+    // Why: A fixed number of ownership moves in each cycle; the accounting check expects exactly this many.
     internal const int MoveCount = 16;
+    // UGG override: UGG7001
+    // Why: A fixed number of full reads in each cycle; the expected checksum is computed from it.
     internal const int ReadCount = 8;
+    // UGG override: UGG7001
+    // Why: A fixed number of warm-up cycles run before the measured ones; the accounting check counts their allocations too.
     internal const int WarmupCycles = 32;
     internal const int DefaultCycles = 2_048;
     internal const int PayloadBytes = ByteCount + IntegerCount * sizeof(int) + LongCount * sizeof(long);
     internal const int CopyBytes = DetachedIntegerCount * sizeof(int);
+    // UGG override: UGG7001
+    // Why: The checksum of one full read: each region's element count times the value written into it.
     private const long OneReadChecksum = ByteCount * 3L + IntegerCount * 7L + LongCount * 11L;
     private static readonly NativeLayoutInitializer<Fields> Initialize = static (writer, fields) =>
     {
@@ -54,6 +70,8 @@ internal static class NativeLayoutFullCostMeasurement
         _ = Read;
         _ = ReadDetached;
         long[] cycleTicks = new long[cycles];
+        // UGG override: UGG7001
+        // Why: A run records exactly four timed phases: preparation, warm-up, the measured cycles and terminal diagnostics.
         LayoutFullCostPhase[] phases = new LayoutFullCostPhase[4];
         using Process process = Process.GetCurrentProcess();
         NativeLayout? layout = null;
@@ -100,10 +118,14 @@ internal static class NativeLayoutFullCostMeasurement
         if (original.MetricsEpoch != terminal.MetricsEpoch) throw new InvalidOperationException("Accounting epoch changed during the measured workload.");
         bool native = implementation == LayoutFullCostImplementation.NativeLayout;
         int allCycles = checked(cycles + WarmupCycles);
+        // UGG override: UGG4003
+        // Why: The layout is built exactly when the implementation is native, which this condition tests.
         long sourceBacking = native ? layout!.BackingBytes : PayloadBytes;
         bool cleanup = !native || terminalBudget is { CommittedBytes: 0, ReservedBytes: 0 }
             && terminalLayout is { LogicalInitializedBytes: 0, InitializedRegionCount: 0, Ownership.OwnedBackingBytes: 0 }
             && terminalDetached is { OwnedBackingBytes: 0 };
+        // UGG override: UGG7001
+        // Why: The last cycle's layout owner detaches exactly one field, the integers, so any other count fails the accounting check.
         bool accounting = !native || terminalBudget is { } observed
             && observed.AllocationCount == allCycles * 2L
             && observed.FreeCount == allCycles * 2L
@@ -114,6 +136,8 @@ internal static class NativeLayoutFullCostMeasurement
             && owner.Ownership.MoveCount == MoveCount
             && owner.DetachedOwnerCount == 1
             && owner.CopiedBytes == CopyBytes;
+        // UGG override: UGG4003
+        // Why: The layout is built exactly when the implementation is native, which this condition tests.
         return new LayoutFullCostReport(implementation, cycles, WarmupCycles,
             ByteCount, IntegerCount, LongCount, DetachedIntegerCount, MoveCount, ReadCount,
             RuntimeInformation.RuntimeIdentifier, RuntimeInformation.ProcessArchitecture.ToString(),
@@ -141,6 +165,8 @@ internal static class NativeLayoutFullCostMeasurement
         observedDetached = null;
         if (implementation == LayoutFullCostImplementation.NativeLayout)
         {
+            // UGG override: UGG4003
+            // Why: The only caller builds the layout before any visit with the native implementation. The only caller creates the budget before any visit with the native implementation.
             return VisitNative(layout!, fields, budget!, out observedOwner, out observedDetached);
         }
         return implementation == LayoutFullCostImplementation.ManagedContiguous ? VisitContiguous() : VisitSeparate();
@@ -185,10 +211,16 @@ internal static class NativeLayoutFullCostMeasurement
     {
         byte[]? source = GC.AllocateUninitializedArray<byte>(PayloadBytes);
         source.AsSpan(0, ByteCount).Fill(3);
+        // UGG override: UGG4002
+        // Why: One managed array holds all three typed regions, so this byte range is viewed as int to fill it.
         MemoryMarshal.Cast<byte, int>(source.AsSpan(ByteCount, IntegerCount * sizeof(int))).Fill(7);
+        // UGG override: UGG4002
+        // Why: One managed array holds all three typed regions, so the bytes after the integers are viewed as long to fill them.
         MemoryMarshal.Cast<byte, long>(source.AsSpan(ByteCount + IntegerCount * sizeof(int))).Fill(11);
         for (int move = 0; move < MoveCount; move++)
         {
+            // UGG override: UGG4003
+            // Why: The array is allocated above, and every pass of this loop puts it back after clearing the variable.
             byte[] moved = source!;
             source = null;
             source = moved;
@@ -197,7 +229,11 @@ internal static class NativeLayoutFullCostMeasurement
         int[] detached;
         {
             Span<byte> bytes = source.AsSpan(0, ByteCount);
+            // UGG override: UGG4002
+            // Why: The bytes are read as the element type they were written with.
             Span<int> integers = MemoryMarshal.Cast<byte, int>(source.AsSpan(ByteCount, IntegerCount * sizeof(int)));
+            // UGG override: UGG4002
+            // Why: The bytes are read as the element type they were written with.
             Span<long> longs = MemoryMarshal.Cast<byte, long>(source.AsSpan(ByteCount + IntegerCount * sizeof(int)));
             for (int read = 0; read < ReadCount; read++) checksum += Verify(bytes, integers, longs);
             detached = integers.ToArray();

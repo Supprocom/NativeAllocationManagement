@@ -190,6 +190,8 @@ public sealed class NativeBuilder<T> : IDisposable
             && !cancellationToken.CanBeCanceled
             && !NativeMemoryTestHooks.OperationHooksEnabled)
         {
+            // UGG override: UGG4002
+            // Why: The block is held as a raw address; the cast gives it the element type so the value can be stored by index.
             ((T*)_block.Pointer)[count] = value;
             _count = count + 1;
             GC.KeepAlive(this);
@@ -235,6 +237,8 @@ public sealed class NativeBuilder<T> : IDisposable
             && !cancellationToken.CanBeCanceled
             && !NativeMemoryTestHooks.OperationHooksEnabled)
         {
+            // UGG override: UGG4002
+            // Why: The block is held as a raw address; typing it lets the span start the given number of elements into the block.
             Span<T> destination = new((T*)_block.Pointer + count, source.Length);
             source.CopyTo(destination);
             NativeMemoryAccounting.RecordCopiedRange(source, destination);
@@ -705,6 +709,8 @@ public sealed class NativeBuilder<T> : IDisposable
             capacity = _capacity;
         }
 
+        // UGG override: UGG4002
+        // Why: The block is held as a raw address; the cast makes the start offset count in elements rather than bytes. The range starts a number of elements into the block, so the raw address is typed and the span is made from it.
         return new Span<T>(
             ((T*)address) + start,
             additionalCount);
@@ -922,6 +928,8 @@ public sealed class NativeBuilder<T> : IDisposable
     {
         int required = checked(index + 1);
         EnsureCapacity(required);
+        // UGG override: UGG4002
+        // Why: The block is a raw address; a span over its capacity gives a typed, bounds-checked write at this index.
         new Span<T>((void*)_block.Pointer, _capacity)[index] = value;
     }
 
@@ -931,6 +939,8 @@ public sealed class NativeBuilder<T> : IDisposable
         int required)
     {
         EnsureCapacity(required);
+        // UGG override: UGG4002
+        // Why: The block is a raw address; a typed span over its capacity lets the slice bound the copy.
         Span<T> copyTarget = new Span<T>((void*)_block.Pointer, _capacity)
             .Slice(start, source.Length);
         source.CopyTo(copyTarget);
@@ -943,6 +953,8 @@ public sealed class NativeBuilder<T> : IDisposable
         int maximumAdditionalCount)
     {
         EnsureCapacity(required);
+        // UGG override: UGG4002
+        // Why: The block is a raw address; a typed span over its capacity lets the slice bound what the caller may write.
         return new Span<T>((void*)_block.Pointer, _capacity)
             .Slice(start, maximumAdditionalCount);
     }
@@ -977,11 +989,15 @@ public sealed class NativeBuilder<T> : IDisposable
         // cache-line aligned, so every growth copies, and fewer steps copy
         // less where the copies cost. Small builders keep exact doubling.
         bool unbudgeted = _block.Budget is null;
+        // UGG override: UGG3104, UGG7001
+        // Why: An empty unbudgeted builder starts with about one 64-byte cache line of elements, and never fewer than four.
         int next = _capacity != 0 ? _capacity
             : unbudgeted ? Math.Max(4, 64 / Unsafe.SizeOf<T>()) : 4;
         while (next < required)
         {
             long bytes = (long)next * Unsafe.SizeOf<T>();
+            // UGG override: UGG7001
+            // Why: An unbudgeted builder grows fourfold from 1 KiB up to 64 KiB, to copy less often; otherwise its capacity doubles.
             int factor = unbudgeted && bytes >= 1024 && bytes < 64 * 1024 ? 4 : 2;
             next = next > int.MaxValue / factor
                 ? required

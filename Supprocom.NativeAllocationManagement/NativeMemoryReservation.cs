@@ -84,6 +84,8 @@ internal class NativeMemoryReservationControl<T> : NativeTransferControl<T> wher
     }
 
     private nuint RequiredBytes => checked((nuint)DeclaredLength * (nuint)Unsafe.SizeOf<T>());
+    // UGG override: UGG4003
+    // Why: This control is constructed with a budget, and the backing committed to it carries the same budget.
     private NativeMemoryBudget Budget => OwnedBlock.Budget!;
 
     private protected bool HasActivated => Volatile.Read(ref _initialUniqueVersion) != 0;

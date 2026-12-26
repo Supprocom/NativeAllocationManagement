@@ -26,6 +26,8 @@ internal sealed class NativePoolThreadCache
     // full free list or a rent from an empty one takes the owner lock. Idle
     // records belong to the pool either way, and a pool takes other threads'
     // idle records back before it grows.
+    // UGG override: UGG7001
+    // Why: Deep enough for a thread that holds several leases at once; beyond it a return takes the lock.
     internal const int FreeCapacity = 16;
     internal const int IdBlockSize = 1024;
 
@@ -55,6 +57,8 @@ internal sealed class NativePoolThreadCache
 
     // Every record this cache holds, returned or leased; a record's CacheSlot
     // is its index here. Rents and returns move only slot numbers.
+    // UGG override: UGG7001
+    // Why: A starting size; the array grows as it fills.
     internal NativeAllocation?[] Records = new NativeAllocation?[8];
     internal int RecordCount;
 
@@ -88,12 +92,16 @@ internal sealed class NativePoolThreadCache
     // waiting in the stash or the remote returns, still in place here. Only
     // the owner adds or removes entries, in its busy window; a fold reads the
     // list while the owner is idle, under the remote returns' gate.
+    // UGG override: UGG7001
+    // Why: A starting size; the array grows as it fills.
     internal NativeAllocation?[] Transfers = new NativeAllocation?[4];
     internal int TransferCount;
 
     // Returned transferable records this thread holds for its next rents, its
     // own returns and those it took from Remote. Their payload has left
     // PayloadDelta. Owner only.
+    // UGG override: UGG7001
+    // Why: A starting size; the array grows as it fills.
     internal NativeAllocation?[] Stash = new NativeAllocation?[4];
     internal int StashCount;
 
@@ -283,6 +291,8 @@ internal sealed class NativePoolThreadCache
         int slot = (int)FreeAt(0);
         int last = --FreeCount;
         FreeAt(0) = FreeAt(last);
+        // UGG override: UGG4003
+        // Why: The free list names only occupied slots of the record array, so the record is present.
         NativeAllocation allocation = Records[slot]!;
         RemoveRecord(allocation);
         return allocation;
@@ -312,6 +322,8 @@ internal sealed class NativePoolThreadCache
         int last = RecordCount - 1;
         if (slot != last)
         {
+            // UGG override: UGG4003
+            // Why: Every slot below the record count holds a record, so the last one is present.
             NativeAllocation moved = Records[last]!;
             Records[slot] = moved;
             moved.CacheSlot = slot;
@@ -344,6 +356,8 @@ internal sealed class NativePoolThreadCache
         int last = TransferCount - 1;
         if (slot != last)
         {
+            // UGG override: UGG4003
+            // Why: Every slot below the transfer count holds a record, so the last one is present.
             NativeAllocation moved = Transfers[last]!;
             Transfers[slot] = moved;
             moved.CacheSlot = slot;
@@ -365,6 +379,8 @@ internal sealed class NativePoolThreadCache
         }
 
         int best = newest;
+        // UGG override: UGG4003
+        // Why: The stash is not empty here, and every slot below its count holds a record.
         int bestCapacity = Stash[newest]!.Capacity;
         if (bestCapacity < length || bestCapacity > 2 * length)
         {
@@ -372,6 +388,8 @@ internal sealed class NativePoolThreadCache
             bestCapacity = int.MaxValue;
             for (int index = 0; index <= newest; index++)
             {
+                // UGG override: UGG4003
+                // Why: The index stays below the stash count, and every such slot holds a record.
                 int capacity = Stash[index]!.Capacity;
                 if (capacity >= length && capacity < bestCapacity)
                 {
@@ -386,6 +404,8 @@ internal sealed class NativePoolThreadCache
             }
         }
 
+        // UGG override: UGG4003
+        // Why: The search chose an index below the stash count, and every such slot holds a record.
         NativeAllocation allocation = Stash[best]!;
         Stash[best] = Stash[newest];
         Stash[newest] = null;
@@ -461,6 +481,8 @@ internal static class NativePoolThreadCaches
     private static NativePoolThreadCache?[]? t_bySlot;
 
     private static readonly Lock s_slotGate = new();
+    // UGG override: UGG7001
+    // Why: A starting size; the array grows as it fills.
     private static int[] s_freeSlots = new int[16];
     private static int s_freeSlotCount;
     private static int s_nextSlot;
@@ -499,6 +521,8 @@ internal static class NativePoolThreadCaches
         NativePoolThreadCache?[]? caches = t_bySlot;
         if (caches is null || slot >= caches.Length)
         {
+            // UGG override: UGG7001
+            // Why: The table starts with at least eight entries and grows to a power of two that covers the pool's slot.
             NativePoolThreadCache?[] grown = new NativePoolThreadCache?[Math.Max(8, (int)BitOperations.RoundUpToPowerOf2((uint)slot + 1))];
             caches?.AsSpan().CopyTo(grown);
             t_bySlot = caches = grown;

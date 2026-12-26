@@ -10,7 +10,11 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class NativeBuilderWriteRegression
 {
+    // UGG override: UGG7001
+    // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double RequiredSpeedup = 1.20d;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     private const int WordsPerRecord = 2;
     private static readonly JsonSerializerOptions CompactJson =
         CreateJsonOptions(writeIndented: false);
@@ -115,6 +119,8 @@ internal static class NativeBuilderWriteRegression
         NativeBuilderWriteBinaryIdentity benchmarkIdentity =
             CreateBinaryIdentity(
                 typeof(NativeBuilderWriteRegression).Assembly);
+        // UGG override: UGG7001
+        // Why: A full Git commit id has forty characters.
         bool binaryIdentity = string.Equals(runtimeIdentity.SourceCommit
 , benchmarkIdentity.SourceCommit, StringComparison.Ordinal) && runtimeIdentity.SourceCommit.Length == 40;
         double[] speedups = pairs
@@ -154,6 +160,8 @@ internal static class NativeBuilderWriteRegression
             && pair.RepeatedAppend.ExactlyOnceCleanupPassed
             && pair.BoundedWrite.CancellationCleanupPassed
             && pair.BoundedWrite.ExactlyOnceCleanupPassed);
+        // UGG override: UGG7001
+        // Why: The acceptance gate needs at least two million records across all workers, so a smaller run cannot pass. The acceptance gate only counts a run with exactly twenty-four workers, so any other worker count cannot pass.
         bool productionShape = options.WorkerCount == 24
             && checked((long)options.WorkerCount
                 * options.RecordsPerBuilder) >= 2_000_000;
@@ -317,6 +325,8 @@ internal static class NativeBuilderWriteRegression
             ? NativeBuilderWriteImplementation.RepeatedAppend
             : NativeBuilderWriteImplementation.BoundedWrite;
 
+    // UGG override: UGG7001
+    // Why: One means equal speed, so the lower confidence bound must show that bounded writing is faster than repeated appending.
     internal static bool EvaluateGate(
         bool exactParity,
         bool balancedOrder,
@@ -400,6 +410,8 @@ internal static class NativeBuilderWriteRegression
         Task<string> errorTask =
             process.StandardError.ReadToEndAsync();
         Task exitTask = process.WaitForExitAsync();
+        // UGG override: UGG7001
+        // Why: A limit on waiting for another process; a run that reaches it is reported as failed.
         if (await Task.WhenAny(
                 exitTask,
                 Task.Delay(WorkerDeadline.Hang)).ConfigureAwait(false) != exitTask)

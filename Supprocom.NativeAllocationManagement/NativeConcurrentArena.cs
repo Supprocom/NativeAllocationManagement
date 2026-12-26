@@ -64,6 +64,8 @@ public sealed class NativeConcurrentArena : IDisposable
     /// <param name="preAllocateBytes">Optional initial byte reservation.</param>
     /// <param name="returnMemoryOnDispose">The physical cleanup policy used by <see cref="Dispose"/>.</param>
     /// <param name="doNotLeaseOnDeclaration">When true, defer the first generation until <see cref="LeaseFromMemory"/>.</param>
+    // UGG override: UGG7002
+    // Why: The default is part of the documented public signature: no bytes are reserved unless the caller asks.
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "RS0027", Justification = "Preserve the published optional signature; the budget-first overload has only required arguments and strictly greater arity, so it cannot capture any existing call.")]
     public NativeConcurrentArena(
         nuint preAllocateBytes = 0,
@@ -184,6 +186,8 @@ public sealed class NativeConcurrentArena : IDisposable
         return new ConcurrentArenaLease<T>(_kernel, allocation);
     }
 
+    // UGG override: UGG7001
+    // Why: An element of four bytes or more, but smaller than a pointer, is aligned to four bytes. Below four bytes, an element of at least two bytes is aligned to two bytes and a smaller one to one.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static nuint CalculateArenaAlignment(int elementSize) =>
         elementSize >= IntPtr.Size
@@ -282,6 +286,8 @@ public sealed class NativeConcurrentArena : IDisposable
     public nuint TrimRetainedMemoryByBytes(nuint bytesToRelease) => _kernel.TrimRetainedMemoryByBytes(bytesToRelease);
 
     /// <summary>Trims by the exact physical footprint requested by a heterogeneous scratch shape.</summary>
+    // UGG override: UGG7002
+    // Why: The default of one element gives the smallest byte target; trimming stops once idle segments meeting it are freed.
     public nuint TrimRetainedMemoryByLeaseSize<T>(int leaseLength = 1) =>
         _kernel.TrimRetainedMemoryByLeaseSize(
             leaseLength,
@@ -406,6 +412,8 @@ public readonly ref struct ConcurrentArenaLease<T>
             }
             finally
             {
+                // UGG override: UGG4003
+                // Why: Only a lease with an owner gets here, so it isn't a default lease, and it was created with its generation.
                 kernel.ExitCacheCountedOperation(_generationState!, cache, epoch);
             }
 
@@ -441,6 +449,8 @@ public readonly ref struct ConcurrentArenaLease<T>
             }
             finally
             {
+                // UGG override: UGG4003
+                // Why: Only a lease with an owner gets here, so it isn't a default lease, and it was created with its generation.
                 kernel.ExitCacheCountedOperation(_generationState!, cache, epoch);
             }
 
@@ -483,6 +493,8 @@ public readonly ref struct ConcurrentArenaLease<T>
             }
             finally
             {
+                // UGG override: UGG4003
+                // Why: Only a lease with an owner gets here, so it isn't a default lease, and it was created with its generation.
                 kernel.ExitCacheCountedOperation(_generationState!, cache, epoch);
             }
 
@@ -541,6 +553,8 @@ public readonly ref struct ConcurrentArenaLease<T>
             }
             finally
             {
+                // UGG override: UGG4003
+                // Why: Only a lease with an owner gets here, so it isn't a default lease, and it was created with its generation.
                 kernel.ExitCacheCountedOperation(_generationState!, cache, epoch);
             }
 
@@ -591,6 +605,8 @@ public readonly ref struct ConcurrentArenaLease<T>
             }
             finally
             {
+                // UGG override: UGG4003
+                // Why: Only a lease with an owner gets here, so it isn't a default lease, and it was created with its generation.
                 kernel.ExitCacheCountedOperation(_generationState!, cache, epoch);
             }
         }
@@ -642,12 +658,16 @@ public readonly ref struct ConcurrentArenaLease<T>
             }
             catch
             {
+                // UGG override: UGG4003
+                // Why: A lease carries its generation from creation, and a default lease is refused before this point.
                 ExitAfterFailure(kernel, _generationState!, cache, epoch, localToken);
                 throw;
             }
 
             if (cache is not null)
             {
+                // UGG override: UGG4003
+                // Why: A lease carries its generation from creation, and a default lease is refused before this point.
                 kernel.ExitCacheCountedOperation(_generationState!, cache, epoch);
             }
             else

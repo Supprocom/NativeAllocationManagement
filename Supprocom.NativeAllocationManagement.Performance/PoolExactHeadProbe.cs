@@ -5,7 +5,11 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class PoolExactHeadProbe
 {
+    // UGG override: UGG7001
+    // Why: The default number of warm-up iterations; compare only runs that used the same count.
     internal const int DefaultWarmupIterations = 5_000_000;
+    // UGG override: UGG7001
+    // Why: The default number of measured iterations; compare only runs that used the same count.
     internal const int DefaultMeasuredIterations = 100_000_000;
     private static readonly NativeLeaseInitializer<byte> InitializeOne =
         static writer => writer.Write(1);

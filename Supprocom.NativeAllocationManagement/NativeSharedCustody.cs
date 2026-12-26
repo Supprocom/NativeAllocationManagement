@@ -4,6 +4,8 @@ namespace Supprocom.NativeAllocationManagement;
 // Weak observers retain only NativeSharedControl, never this storage owner.
 internal partial class NativeTransferControl<T> where T : unmanaged
 {
+    // UGG override: UGG4003
+    // Why: This is read only on sharing paths, which run after the sharing control has been set.
     internal NativeSharedControl<T> Control => _sharingControl!;
 
     // A direct payload consumes its unique binding and pins in one state
@@ -66,7 +68,11 @@ internal partial class NativeTransferControl<T> where T : unmanaged
                 NativeOperationToken token = EnterKernelOperation("NativeShared.Pin");
                 try
                 {
+                    // UGG override: UGG4003
+                    // Why: This branch runs only for a control with an owner, which holds its record until the storage is returned.
                     NativeSegment? segment = _allocationState!.Segment;
+                    // UGG override: UGG4003
+                    // Why: A lease with elements has a segment behind its record; an empty one takes the zero address instead.
                     IntPtr pointer = _length == 0 ? IntPtr.Zero : (IntPtr)((byte*)segment!.Pointer + _allocationState.OffsetBytes);
                     ownedBytes = segment?.AllocationByteLength ?? 0;
                     borrowedBytes = segment is { AllocationByteLength: 0 } ? segment.ByteLength : 0;
@@ -91,6 +97,8 @@ internal partial class NativeTransferControl<T> where T : unmanaged
         control.ConfigureStorage(ownedBytes, borrowedBytes, budget, ordinal);
     }
 
+    // UGG override: UGG4002
+    // Why: Leased memory is an address until the lease that knows its element type refers to it.
     internal unsafe NativeReadOnlyLeaseView<T> GetView(int offset, int length) =>
         new(new ReadOnlySpan<T>((void*)_block.Pointer, checked(offset + length)).Slice(offset, length));
 
@@ -125,6 +133,8 @@ internal partial class NativeTransferControl<T> where T : unmanaged
             else
             {
                 ReleaseSharingPin();
+                // UGG override: UGG3105
+                // Why: True means parking has already recorded and completed this payload's return, so the ordinary return below is skipped.
                 if (mayPark && TryParkSharedPayload())
                 {
                     return;
@@ -166,7 +176,11 @@ internal partial class NativeTransferControl<T> where T : unmanaged
     private void ReleaseSharingPin()
     {
         if (!_sharingAllocationEntered && !_sharingGenerationEntered) return;
+        // UGG override: UGG4003
+        // Why: A pin is recorded only for a control with an owner, so the owner is present when this line is reached.
         NativeOwnerKernel kernel = _kernel!;
+        // UGG override: UGG4003
+        // Why: A pin is recorded only for a control with an owner, so its record is present when this line is reached.
         NativeAllocation allocation = _allocationState!;
         NativeGeneration generation = allocation.GenerationState;
         bool allocationEntered = _sharingAllocationEntered;

@@ -41,8 +41,12 @@ internal sealed class SafePressureSession :
     private readonly BudgetedArrayPool<GpuStage176> _stage176;
     private readonly BudgetedArrayPool<GpuStage192> _stage192;
     private readonly BudgetedArrayPool<GpuStage224> _stage224;
+    // UGG override: UGG7001
+    // Why: The buffer holds the section summaries of the largest batch; a request with a deeper retention than the contract's default is refused.
     private readonly SectionSummary[] _sections = new SectionSummary[
         PressureWorkContract.DefaultRetentionDepth * VoxelMath.SectionsPerChunk];
+    // UGG override: UGG7001
+    // Why: The batch holds as many chunks as the largest retention depth that the contract predeclares.
     private readonly BatchSlot[] _slots = new BatchSlot[
         PressureWorkContract.DefaultRetentionDepth];
     private SafeCapacityPlan? _capacityPlan;
@@ -188,9 +192,13 @@ internal sealed class SafePressureSession :
                     {
                         int chunkId =
                             request.GetChunkId(builtChunks);
+                        // UGG override: UGG7001
+                        // Why: A chunk has a fixed number of cells in the voxel contract.
                         Span<VoxelCell> chunkCells = cells.AsSpan(
                             checked(batchCount * VoxelMath.CellsPerChunk),
                             VoxelMath.CellsPerChunk);
+                        // UGG override: UGG7001
+                        // Why: A chunk has a fixed number of sections in the voxel contract.
                         Span<SectionSummary> chunkSections = _sections.AsSpan(
                             checked(batchCount * VoxelMath.SectionsPerChunk),
                             VoxelMath.SectionsPerChunk);
@@ -337,11 +345,15 @@ internal sealed class SafePressureSession :
                         batchIndex++)
                     {
                         BatchSlot slot = _slots[batchIndex];
+                        // UGG override: UGG7001
+                        // Why: A chunk has a fixed number of cells in the voxel contract.
                         ReadOnlySpan<VoxelCell> chunkCells = cells.AsSpan(
                             checked(
                                 batchIndex
                                 * VoxelMath.CellsPerChunk),
                             VoxelMath.CellsPerChunk);
+                        // UGG override: UGG7001
+                        // Why: A chunk has a fixed number of sections in the voxel contract.
                         ReadOnlySpan<SectionSummary> chunkSections =
                             _sections.AsSpan(
                                 checked(
@@ -382,6 +394,8 @@ internal sealed class SafePressureSession :
                     for (int batchIndex = 0; batchIndex < batchCount; batchIndex++)
                     {
                         BatchSlot slot = _slots[batchIndex];
+                        // UGG override: UGG7001
+                        // Why: A chunk has a fixed number of cells in the voxel contract.
                         Span<VoxelCell> chunkCells = cells.AsSpan(
                             checked(batchIndex * VoxelMath.CellsPerChunk),
                             VoxelMath.CellsPerChunk);
@@ -709,6 +723,8 @@ internal sealed class SafePressureSession :
 
                         if (exactVerification)
                         {
+                            // UGG override: UGG4003
+                            // Why: The list is created exactly when exact verification is on, which this block has just tested.
                             evidence!.Add(slot.Evidence);
                         }
 
@@ -1088,6 +1104,8 @@ internal sealed class SafePressureSession :
         scoped GpuStageBuffers stages)
     {
         source.Position = 0;
+        // UGG override: UGG7001
+        // Why: The mapped upload is read back through a 64 KiB buffer; the size sets how many reads are made, not what is compared.
         byte[] scratch = new byte[64 * 1024];
         VerifyMappedRange(
             source,
@@ -1185,6 +1203,8 @@ internal sealed class SafePressureSession :
             ? null
             : pool.Rent(length);
 
+    // UGG override: UGG4003
+    // Why: A zero length returns an empty span first, and a positive length belongs to a buffer rented for a positive total.
     private static Span<T> Slice<T>(
         T[]? values,
         int start,
@@ -1193,6 +1213,8 @@ internal sealed class SafePressureSession :
             ? Span<T>.Empty
             : values!.AsSpan(start, length);
 
+    // UGG override: UGG7001
+    // Why: A chunk has a fixed number of cells in the voxel contract. A chunk has a fixed number of sections in the voxel contract.
     private string VerifyAndHashSections(
         BatchSlot slot,
         int batchIndex,
@@ -1489,6 +1511,8 @@ internal sealed class SafePressureSession :
                     }
                     else
                     {
+                        // UGG override: UGG4003
+                        // Why: This branch runs only without planned chunks, and then the cell array was allocated above. This branch runs only without planned chunks, and then the section array was allocated above.
                         shape = PressureWorkContract.PlanChunkShape(
                             request.Seed,
                             request.GetChunkId(builtChunks),
@@ -1612,6 +1636,8 @@ internal sealed class SafePressureSession :
             plan.Stage176Capacity = maximumStage176;
             plan.Stage192Capacity = maximumStage192;
             plan.Stage224Capacity = maximumStage224;
+            // UGG override: UGG7001
+            // Why: The mapped upload is at least one byte long, because a mapped buffer of zero length is refused.
             plan.MappedUploadCapacityBytes = Math.Max(
                 1,
                 checked(
@@ -1652,6 +1678,8 @@ internal sealed class SafePressureSession :
             PressureProfileRequest request,
             int preferredRetentionDepth)
         {
+            // UGG override: UGG7001
+            // Why: The minimum capacity is planned for batches of one chunk, the smallest batch the worker can run with.
             SafeCapacityPlan minimum = CreateForDepth(
                 request,
                 retentionDepth: 1,
@@ -1660,6 +1688,8 @@ internal sealed class SafePressureSession :
                 request,
                 preferredRetentionDepth,
                 long.MaxValue);
+            // UGG override: UGG3104, UGG7001
+            // Why: The safety reserve is a sixteenth of the one-chunk minimum resident size, and never less than 10 MiB. Worker admission adds a reserve of at least 10 MiB to each managed worker's minimum capacity, however small the plan is.
             long safety = Math.Max(
                 10L * 1024 * 1024,
                 minimum.MinimumResidentBytes / 16);
@@ -1926,6 +1956,8 @@ internal sealed class SafePressureSession :
         {
             ArgumentOutOfRangeException.ThrowIfNegative(
                 minimumLength);
+            // UGG override: UGG3105
+            // Why: A plan that needs no element of this type allocates no array for it.
             if (minimumLength == 0)
             {
                 return;
@@ -2076,6 +2108,8 @@ internal sealed class SafePressureSession :
 
     private sealed class TrackedArrayPool<T> : IDisposable
     {
+        // UGG override: UGG7001
+        // Why: Pools made by ArrayPool.Create hand out arrays of at least sixteen elements, so length planning starts there.
         private const int MinimumBucketLength = 16;
         private readonly ArrayPool<T> _pool;
         private T[]? _persistent;
@@ -2085,10 +2119,6 @@ internal sealed class SafePressureSession :
             int maximumLength,
             int maxArraysPerBucket)
         {
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(
-                maximumLength);
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(
-                maxArraysPerBucket);
             _pool = ArrayPool<T>.Create(
                 PoolLength(maximumLength),
                 maxArraysPerBucket);
@@ -2140,7 +2170,6 @@ internal sealed class SafePressureSession :
 
         internal void Return(T[] values, bool clearArray)
         {
-            ArgumentNullException.ThrowIfNull(values);
             if (!ReferenceEquals(values, _persistent)
                 || !_rented)
             {

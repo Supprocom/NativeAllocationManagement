@@ -47,6 +47,8 @@ internal sealed class WindowsHostProcessorSampler : IDisposable
     internal async Task<PressureHostProcessorSample> SampleAsync(
         CancellationToken cancellationToken = default)
     {
+        // UGG override: UGG7001
+        // Why: The processor-time counters are rates between two collections, so each sample first waits one second.
         await Task.Delay(
             TimeSpan.FromSeconds(1),
             cancellationToken).ConfigureAwait(false);
@@ -74,6 +76,8 @@ internal sealed class WindowsHostProcessorSampler : IDisposable
 
     private static double ReadValue(IntPtr counter)
     {
+        // UGG override: UGG7001
+        // Why: The value is fixed by the Windows interface.
         ThrowIfFailed(
             PdhGetFormattedCounterValue(
                 counter,

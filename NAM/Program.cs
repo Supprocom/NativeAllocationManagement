@@ -44,6 +44,8 @@ internal static class Program
                 "NAM_DIAGNOSTIC_WORKER_COUNT");
         if (diagnosticValue is null)
         {
+            // UGG override: UGG3104, UGG7001
+            // Why: The server allows five sixths of the logical processors as workers, rounded down, but at least one. At least one worker is allowed, even on one processor, where five sixths rounds down to zero.
             return Math.Max(
                 1,
                 Environment.ProcessorCount * 5 / 6);

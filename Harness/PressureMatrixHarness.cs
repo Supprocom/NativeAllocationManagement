@@ -13,12 +13,18 @@ internal static class PressureMatrixHarness
 {
     private const int WarmupProfilePercent = 1000;
     private const int StressProfilePercent = 10000;
+    // UGG override: UGG7001
+    // Why: The stress profile takes six paired samples; an even number lets each side run first equally often.
     private const int StressProfileSamples = 6;
+    // UGG override: UGG7001
+    // Why: Each side gets six untimed preparation requests before its timed one; changing the count would make results incomparable with earlier runs.
     private const int MeasurementPreparationPassCount = 6;
     private const int TimedMeasurementRequestOrdinal = 11;
     private const int ProfileGateFailureExitCode = 5;
     private const int DiagnosticFailureExitCode = 6;
     private const int NonMeasuredOperationTimeoutSeconds = 60;
+    // UGG override: UGG7001
+    // Why: The demand levels measured by default, as percentages of the container memory limit; the command line can name others.
     private static readonly int[] ProfilePercents =
     [
         50,
@@ -34,10 +40,14 @@ internal static class PressureMatrixHarness
         Options options = Options.Parse(args);
         DateTime startedUtc = DateTime.UtcNow;
         long endToEndStart = Stopwatch.GetTimestamp();
+        // UGG override: UGG7001
+        // Why: Reading the commit hash must not stall the run: after ten seconds git is killed and a TimeoutException ends the run.
         string commit = (await RunCommandAsync(
             "git",
             ["-C", options.RepositoryRoot, "rev-parse", "HEAD"],
             TimeSpan.FromSeconds(10)).ConfigureAwait(false)).StandardOutput.Trim();
+        // UGG override: UGG7001
+        // Why: Reading the tracked changes must not stall the run: after ten seconds git is killed and a TimeoutException ends the run.
         string trackedChanges = (await RunCommandAsync(
             "git",
             [
@@ -56,10 +66,14 @@ internal static class PressureMatrixHarness
 
         List<PressureBinaryIdentity> binaryIdentities =
             CaptureBinaryIdentities(options.RepositoryRoot, commit);
+        // UGG override: UGG7001
+        // Why: Inspecting the image must not stall the run: after twenty seconds docker is killed and a TimeoutException ends the run.
         string imageId = (await RunCommandAsync(
             "docker",
             ["image", "inspect", "--format", "{{.Id}}", options.Image],
             TimeSpan.FromSeconds(20)).ConfigureAwait(false)).StandardOutput.Trim();
+        // UGG override: UGG7001
+        // Why: Asking Docker for its host information must not stall the run: after twenty seconds it is killed and a TimeoutException ends the run.
         string dockerInfo = (await RunCommandAsync(
             "docker",
             ["info", "--format", "{{json .}}"],
@@ -408,6 +422,8 @@ internal static class PressureMatrixHarness
         bool exactParity = measuredParity && verification.ExactParityPassed;
         bool performanceGate = profiles.All(
             profile => profile.Statistics.PerformanceGatePassed);
+        // UGG override: UGG7001
+        // Why: Only profiles that demand at least twice the memory limit count toward the summary's pressure qualification.
         PressureMatrixSummary summary = new(
             startedUtc,
             completedUtc,
@@ -531,6 +547,8 @@ internal static class PressureMatrixHarness
         }
 
         DateTime startedUtc = DateTime.UtcNow;
+        // UGG override: UGG7001
+        // Why: Reading the commit hash must not stall the diagnostic: after ten seconds git is killed and a TimeoutException ends the run.
         string commit = (await RunCommandAsync(
             "git",
             ["-C", options.RepositoryRoot, "rev-parse", "HEAD"],
@@ -542,6 +560,8 @@ internal static class PressureMatrixHarness
             CaptureBinaryIdentities(
                 options.RepositoryRoot,
                 commit);
+        // UGG override: UGG7001
+        // Why: Inspecting the image must not stall the diagnostic: after twenty seconds docker is killed and a TimeoutException ends the run.
         string imageId = (await RunCommandAsync(
             "docker",
             [
@@ -578,6 +598,8 @@ internal static class PressureMatrixHarness
         string? failure = null;
         using WindowsHostProcessorSampler hostSampler = new();
         List<PressureHostProcessorSample> initialHostSamples = [];
+        // UGG override: UGG7001
+        // Why: The baseline median uses as many host samples as the stability policy later requires in a row.
         for (int index = 0;
             index < PressureHostStabilityPolicy
                 .RequiredConsecutiveSamples;
@@ -723,6 +745,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                         .ToArray();
                 if (string.Equals(implementation, "SafeCSharp", StringComparison.Ordinal))
                 {
+                    // UGG override: UGG4003
+                    // Why: Every warmup, preparation and timed observation here passed validation, which throws unless the child result is present.
                     safeBaseline.AddRange(
                         allRequests.Select(
                             static observation =>
@@ -756,6 +780,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     }
                 }
             }
+            // UGG override: UGG3106
+            // Why: A failure of one configuration is not lost: its type and message go into the report, and the diagnostic returns a failure code.
             catch (Exception exception)
             {
                 failure =
@@ -1033,6 +1059,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             }).ConfigureAwait(false);
     }
 
+    // UGG override: UGG7001
+    // Why: Listing leftover containers for the report must not hang: after ten seconds docker is killed and a TimeoutException is thrown.
     private static Task<int?> CountTaskContainersAsync() =>
         CountContainersAsync("nam-voxel-", TimeSpan.FromSeconds(10));
 
@@ -1062,6 +1090,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
         CaptureWorkingTreeSourceSha256Async(
             string repositoryRoot)
     {
+        // UGG override: UGG7001
+        // Why: Reading the uncommitted diff for the source hash must not hang: after twenty seconds git is killed and a TimeoutException is thrown.
         CommandResult diff = await RunCommandAsync(
             "git",
             [
@@ -1074,6 +1104,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 "--"
             ],
             TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+        // UGG override: UGG7001
+        // Why: Listing untracked files for the source hash must not hang: after ten seconds git is killed and a TimeoutException is thrown.
         CommandResult untracked = await RunCommandAsync(
             "git",
             [
@@ -1125,6 +1157,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             observations.ToArray(),
             initializations.ToArray());
 
+    // UGG override: UGG7001
+    // Why: Up to 100 percent the native side only has to be faster, so the failure report states a required speedup of one.
     private static PressureProfileGateFailure CreateProfileGateFailure(
         PressureProfilePair failedProfile,
         int requiredSampleCount) =>
@@ -1555,6 +1589,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             .Where(
                 lifecycle => string.Equals(lifecycle.ContainerName, containerName, StringComparison.Ordinal))
             .ToArray();
+        // UGG override: UGG7001
+        // Why: Exactly one lifecycle record must carry the container name; none or several fail the check. Request numbers start at one, and a container that served requests records one as its first; any other value fails the check.
         return matches.Length == 1
             && matches[0].DisposalCompleted
             && matches[0].ContainerAbsentAfterDisposal == true
@@ -1581,6 +1617,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
         bool timedRequestStarted = safe
             ? preparation.SafeTimedRequestStarted
             : preparation.NamTimedRequestStarted;
+        // UGG override: UGG7001
+        // Why: A preparation record without a list of attempts stands for one attempt, which is the contract's default attempt count.
         return initialization.WarmupPasses
             + (attempts?.Count ?? 1)
             + Convert.ToInt32(timedRequestStarted);
@@ -1716,6 +1754,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 verificationOwner);
         int measuredPairCount = profiles.Sum(
             static profile => profile.Observations.Count);
+        // UGG override: UGG7001
+        // Why: Request numbers start at one; a container that served no request records zero here and fails the check.
         if (!namedContainersPassed
             || lifecycles.Count != checked(
                 (measuredPairCount + 1) * 2)
@@ -1816,6 +1856,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                         static observation => observation.Nam.Outcome)
                     .ToArray());
         bool decisiveNam = outcomeDecision.DecisiveNam;
+        // UGG override: UGG4003
+        // Why: The filter above keeps only pairs whose two runs completed, and a completed run has a profile time above zero.
         double[] speedups = observations
             .Where(
                 static observation =>
@@ -1832,6 +1874,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
         double? mean = sampleCount == 0 ? null : speedups.Average();
         double? lower = null;
         double? upper = null;
+        // UGG override: UGG1003
+        // Why: A profile with fewer than two usable pairs reaches this test and gets no confidence interval, because one value has no spread.
         if (sampleCount >= 2 && mean.HasValue)
         {
             double deviation = StandardDeviation(speedups);
@@ -1876,6 +1920,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
         double? namP99 = Percentile(
             namRates,
             0.99);
+        // UGG override: UGG7001
+        // Why: Profiles below twice the memory limit count as pressure qualified without the constrained-memory check.
         bool pressureQualified = percent < 200
             || observations.All(
                 observation =>
@@ -1907,8 +1953,12 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
         }
         else
         {
+            // UGG override: UGG7001
+            // Why: Up to the memory limit itself the native side only has to be faster; above it a required speedup applies.
             if (percent <= 100)
             {
+                // UGG override: UGG7001
+                // Why: A speedup above one means the native side is faster, and both the mean and the lower confidence bound must show it.
                 performanceGate = mean > 1.00 && lower > 1.00;
                 interpretation =
                     "Both control implementations completed. NAM must exceed "
@@ -1917,6 +1967,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             else
             {
                 double requiredSpeedup = RequiredSpeedup(percent);
+                // UGG override: UGG7001
+                // Why: The lower confidence bound must also exceed one, so that the mean speedup alone cannot pass the profile.
                 bool confidenceGate =
                     percent == StressProfilePercent
                         ? PressureSamplePolicy.StressConfidencePassed(
@@ -1959,12 +2011,16 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             interpretation);
     }
 
+    // UGG override: UGG4003
+    // Why: Both callers pass only observations filtered as completed, which requires a profile time above zero.
     private static double MillisecondsPerGiB(
         PressureImplementationObservation observation) =>
         observation.ProfileElapsedMilliseconds!.Value
         / (observation.RealizedCumulativeDemandBytes
             / (double)(1L << 30));
 
+    // UGG override: UGG7001
+    // Why: An observation counts as memory constrained only if it demanded at least twice the memory limit, among other conditions.
     private static bool IsConstrainedMemoryObservation(
         PressureImplementationObservation observation,
         Options options) =>
@@ -2047,6 +2103,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             && left.LastCompletedStage == right.LastCompletedStage
             && left.LastCompletedChunkId == right.LastCompletedChunkId;
 
+    // UGG override: UGG7001
+    // Why: The required speedup is set at 200 percent demand and rises linearly from there up to 1000 percent. From 1000 percent demand upward the required speedup no longer rises. The required speedup at 200 percent demand is 1.75 times; higher demand asks for more. The highest required speedup is 2.00 times, asked at 1000 percent demand and above.
     private static double RequiredSpeedup(int percent) =>
         percent switch
         {
@@ -2057,6 +2115,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
     private static double StandardDeviation(double[] values)
     {
+        // UGG override: UGG7001
+        // Why: A spread needs at least two samples.
         if (values.Length < 2)
         {
             return 0;
@@ -2363,6 +2423,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
     private sealed class DockerWorker : IAsyncDisposable
     {
+        // UGG override: UGG7001
+        // Why: Each new worker gets the same four warmup requests; changing the count would make results incomparable with earlier runs.
         internal const int WarmupPassCount = 4;
         private readonly Lock _sampleGate = new();
         private readonly List<RawHostSample> _samples = [];
@@ -2612,6 +2674,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 ?? throw new InvalidOperationException($"Could not start {_implementation}.");
             _processLifetime.Assign(_process);
             _stderrReader = _process.StandardError.ReadToEndAsync();
+            // UGG override: UGG7001
+            // Why: A worker that sends no startup message within twenty seconds fails the start with a TimeoutException.
             PressureEnvelope startup = await ReadEnvelopeAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
             if (startup.Kind != PressureEnvelopeKind.Ready || startup.Runtime is not { } runtime)
             {
@@ -2661,6 +2725,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                         initialCgroup).ConfigureAwait(false)
                     : default;
             long sentTick = Stopwatch.GetTimestamp();
+            // UGG override: UGG4003
+            // Why: A worker is returned only after its process starts, and only disposal clears the field, after the worker's requests have ended.
             await _process!.StandardInput.WriteLineAsync(
                 JsonSerializer.Serialize(command, VoxelJson.Options)).ConfigureAwait(false);
             await _process.StandardInput.FlushAsync().ConfigureAwait(false);
@@ -2682,6 +2748,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 TimeSpan timeout;
                 if (completionTick.HasValue)
                 {
+                    // UGG override: UGG7001
+                    // Why: After processing has completed, each read waits at most five seconds; a result that does not arrive is recorded as a harness failure.
                     timeout = TimeSpan.FromSeconds(5);
                 }
                 else if (startTick.HasValue && enforceDeadline)
@@ -2698,6 +2766,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 }
                 else
                 {
+                    // UGG override: UGG7001
+                    // Why: Outside the timed section each read waits up to sixty seconds; a worker that stays silent is recorded as a harness failure.
                     timeout = TimeSpan.FromSeconds(
                         NonMeasuredOperationTimeoutSeconds);
                 }
@@ -2707,6 +2777,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 {
                     envelope = await ReadEnvelopeAsync(timeout).ConfigureAwait(false);
                 }
+                // UGG override: UGG3106
+                // Why: The timeout is not lost: it is recorded as a deadline or harness failure, with a message that says which wait expired.
                 catch (TimeoutException)
                 {
                     outcome = completionTick.HasValue
@@ -2724,6 +2796,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                             : "The worker did not enter its processing boundary.";
                     break;
                 }
+                // UGG override: UGG3106
+                // Why: A worker whose output ends is recorded as out of memory if its cgroup counted an OOM kill, and as a crash otherwise.
                 catch (EndOfStreamException exception)
                 {
                     CgroupMemorySnapshot endedCgroup = await ReadCgroupAsync().ConfigureAwait(false);
@@ -2749,6 +2823,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     if (current.Kind == PressureProgressKind.ProcessingReady)
                     {
                         startTick = tick;
+                        // UGG override: UGG4003
+                        // Why: A worker is returned only after its process starts, and only disposal clears the field, after the worker's requests have ended.
                         await _process!.StandardInput.WriteLineAsync(
                             beginProcessing).ConfigureAwait(false);
                         await _process.StandardInput.FlushAsync().ConfigureAwait(false);
@@ -2820,6 +2896,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             double? elapsedMilliseconds = startTick.HasValue && completionTick.HasValue
                 ? Stopwatch.GetElapsedTime(startTick.Value, completionTick.Value).TotalMilliseconds
                 : null;
+            // UGG override: UGG3103
+            // Why: A run without both a start and a completion has no elapsed time; the comparison is then false and the earlier outcome stays.
             if (elapsedMilliseconds > request.DeadlineMilliseconds && enforceDeadline)
             {
                 outcome = PressureProfileOutcome.DeadlineExceeded;
@@ -2858,6 +2936,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             VoxelPipelineStage stage = childResult?.LastCompletedStage
                 ?? lastProgress?.LastCompletedStage
                 ?? VoxelPipelineStage.None;
+            // UGG override: UGG7001
+            // Why: Minus one records that neither a result nor a progress report named a completed chunk; chunk numbers start at zero.
             int lastChunk = childResult?.LastCompletedChunkId
                 ?? lastProgress?.LastCompletedChunkId
                 ?? -1;
@@ -2931,6 +3011,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             string? line;
             try
             {
+                // UGG override: UGG4003
+                // Why: The process is assigned before the first read, and only disposal clears it, after the worker's requests have ended.
                 line = await _process!.StandardOutput.ReadLineAsync(cancellation.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException exception)
@@ -2995,9 +3077,13 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                             }
                         }
                     }
+                    // UGG override: UGG3106
+                    // Why: Stopping the statistics reader cancels its pending read, so this cancellation is the normal way for the reader to end.
                     catch (OperationCanceledException)
                     {
                     }
+                    // UGG override: UGG3106
+                    // Why: Host statistics are optional: a failed read or an unparsable line ends the sampling without failing the run.
                     catch
                     {
                     }
@@ -3024,9 +3110,13 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 if (!process.HasExited)
                 {
                     process.Kill(entireProcessTree: true);
+                    // UGG override: UGG7001
+                    // Why: After killing the statistics process this waits up to three seconds for it to exit, then disposes it either way.
                     process.WaitForExit(3_000);
                 }
             }
+            // UGG override: UGG3106
+            // Why: Statistics are optional, and a failure while cleaning up their process must not fail the worker start.
             catch
             {
             }
@@ -3052,6 +3142,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 return;
             }
 
+            // UGG override: UGG4002
+            // Why: The root element is a typed property of the parsed line, so nothing is cast; fields are read from it by name.
             JsonElement root = document.RootElement;
             long tick = Stopwatch.GetTimestamp();
             DateTime utc = DateTime.UtcNow;
@@ -3075,6 +3167,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     blockWrite));
             }
 
+            // UGG override: UGG4002
+            // Why: Only a JSON string is read as text, since GetString throws on numbers and objects; other kinds are recorded as absent. A name that the statistics line does not hold gives no text, and that field is recorded as absent. The kind test before this makes the value a string or gives null, which records the field as absent.
             string? GetText(string name) => root.TryGetProperty(name, out JsonElement value)
                 && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
         }
@@ -3114,10 +3208,14 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
         private async Task<PressureEffectiveIsolation> ReadIsolationAsync(Options options)
         {
+            // UGG override: UGG7001
+            // Why: Reading back the container's settings must not hang: after ten seconds docker is killed and a TimeoutException is thrown.
             CommandResult inspect = await RunCommandAsync(
                 "docker",
                 ["inspect", "--format", "{{json .HostConfig}}", ContainerName],
                 TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            // UGG override: UGG7001
+            // Why: Reading the container's identifier and process id must not hang: after ten seconds docker is killed and a TimeoutException is thrown.
             CommandResult identity = await RunCommandAsync(
                 "docker",
                 [
@@ -3127,6 +3225,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     ContainerName
                 ],
                 TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            // UGG override: UGG7001
+            // Why: Reading the effective cgroup limits inside the container must not hang: after ten seconds docker is killed and a TimeoutException is thrown.
             CommandResult effective = await RunCommandAsync(
                 "docker",
                 [
@@ -3137,6 +3237,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     "cat /sys/fs/cgroup/cpuset.cpus.effective; cat /sys/fs/cgroup/cpu.max; cat /sys/fs/cgroup/memory.max; cat /sys/fs/cgroup/memory.swap.max"
                 ],
                 TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            // UGG override: UGG7001
+            // Why: Reading the container's cgroup identity must not hang: after ten seconds docker is killed and a TimeoutException is thrown.
             CommandResult cgroupIdentity = await RunCommandAsync(
                 "docker",
                 [
@@ -3205,6 +3307,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
             try
             {
+                // UGG override: UGG7001
+                // Why: Cgroup sampling is optional: a docker command still running after three seconds is killed, and the reading is left empty.
                 CommandResult result = await RunCommandAsync(
                     "docker",
                     ["exec", ContainerName, "sh", "-c", """
@@ -3244,6 +3348,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
             try
             {
+                // UGG override: UGG7001
+                // Why: Process sampling is optional: a docker command still running after three seconds is killed, and the sample is marked as unread.
                 CommandResult result = await RunCommandAsync(
                     "docker",
                     ["exec", ContainerName, "sh", "-c", """
@@ -3278,11 +3384,15 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
 
             try
             {
+                // UGG override: UGG7001
+                // Why: A docker kill still running after three seconds is itself killed, so that cleanup goes on to the worker process.
                 await RunCommandAsync(
                     "docker",
                     ["kill", ContainerName],
                     TimeSpan.FromSeconds(3)).ConfigureAwait(false);
             }
+            // UGG override: UGG3106
+            // Why: A failed or timed-out docker kill is ignored, so that the worker's process tree is still killed below.
             catch
             {
             }
@@ -3316,6 +3426,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     await _process.StandardInput.WriteLineAsync(
                         JsonSerializer.Serialize(shutdown, VoxelJson.Options)).ConfigureAwait(false);
                     await _process.StandardInput.FlushAsync().ConfigureAwait(false);
+                    // UGG override: UGG7001
+                    // Why: A worker that has not exited three seconds after the shutdown command is killed with its container.
                     using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(3));
                     await _process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
                 }
@@ -3329,10 +3441,14 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             {
                 try
                 {
+                    // UGG override: UGG7001
+                    // Why: Allows three more seconds for the worker to exit; whether it did is then recorded in its lifecycle entry.
                     using CancellationTokenSource timeout =
                         new(TimeSpan.FromSeconds(3));
                     await _process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
                 }
+                // UGG override: UGG3106
+                // Why: A wait that times out is not lost: the next statement records whether the process has exited.
                 catch
                 {
                 }
@@ -3372,8 +3488,12 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             string containerName)
         {
             int? listed = null;
+            // UGG override: UGG7001
+            // Why: Up to twenty looks give a removed container time to disappear; after that it is recorded as still present.
             for (int attempt = 0; attempt < 20; attempt++)
             {
+                // UGG override: UGG7001
+                // Why: Listing the container for absence verification must not hang: after three seconds docker is killed and a TimeoutException goes to the caller.
                 listed = await CountContainersAsync(
                     $"^/{containerName}$",
                     TimeSpan.FromSeconds(3)).ConfigureAwait(false);
@@ -3382,6 +3502,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                     return true;
                 }
 
+                // UGG override: UGG7001
+                // Why: A short pause between two looks at the container; the twenty attempts limit how long the looking goes on.
                 await Task.Delay(TimeSpan.FromMilliseconds(100)).ConfigureAwait(false);
             }
 
@@ -3401,6 +3523,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 {
                     _statsProcess.Kill(entireProcessTree: true);
                 }
+                // UGG override: UGG3106
+                // Why: A failure to kill the statistics process is ignored, so that the rest of the shutdown still runs.
                 catch
                 {
                 }
@@ -3410,11 +3534,15 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
             {
                 try
                 {
+                    // UGG override: UGG7001
+                    // Why: Waits at most three seconds for the killed statistics process to exit, then carries on with disposal.
                     using CancellationTokenSource timeout =
                         new(TimeSpan.FromSeconds(3));
                     await _statsProcess.WaitForExitAsync(
                         timeout.Token).ConfigureAwait(false);
                 }
+                // UGG override: UGG3106
+                // Why: Statistics are optional, so a statistics process that has not exited in time does not fail the shutdown.
                 catch
                 {
                 }
@@ -3426,6 +3554,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 {
                     await _statsReader.WaitAsync(TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);
                 }
+                // UGG override: UGG3106
+                // Why: A statistics reader that failed or has not finished after 250 milliseconds must not fail the shutdown.
                 catch
                 {
                 }
@@ -3437,6 +3567,8 @@ string.Equals(implementation, "NAM", StringComparison.Ordinal) ? workerCount
                 {
                     await _statsErrorReader.WaitAsync(TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);
                 }
+                // UGG override: UGG3106
+                // Why: A statistics error reader that failed or has not finished after 250 milliseconds must not fail the shutdown.
                 catch
                 {
                 }

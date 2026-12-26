@@ -7,8 +7,14 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class NativeWorkspaceWorkerRegression
 {
+    // UGG override: UGG7001
+    // Why: A fixed number of builds; the transient workspace must show exactly this many allocations and frees in every sample.
     internal const int BuildCount = 1_179;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int WorkspaceLength = 153_600;
+    // UGG override: UGG7001
+    // Why: A fixed number of samples; with six, each implementation can run twice at each of the three positions.
     internal const int SampleCount = 6;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -20,6 +26,8 @@ internal static class NativeWorkspaceWorkerRegression
     {
         NativeWorkspaceWorkerReport report = Run();
         string fullPath = Path.GetFullPath(outputPath);
+        // UGG override: UGG4003
+        // Why: A full path has a parent folder unless it is a filesystem root, which cannot name the report file.
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
         await File.WriteAllTextAsync(
             fullPath,
@@ -38,6 +46,8 @@ internal static class NativeWorkspaceWorkerRegression
             - setupAllocationBefore;
         setupClock.Stop();
 
+        // UGG override: UGG7001
+        // Why: Each sample adds one result for each of three implementations, so this capacity holds them all without growing.
         var samples = new List<NativeWorkspaceWorkerSample>(
             SampleCount * 3);
         try
@@ -73,6 +83,8 @@ internal static class NativeWorkspaceWorkerRegression
                 NativeMemoryTestHooks.Snapshot();
 
             bool balancedOrder = IsBalancedOrder(samples);
+            // UGG override: UGG7001
+            // Why: Exactly one is valid; any other number means that the records disagree.
             bool exactParity = string.Equals(managedHash, persistentHash, StringComparison.Ordinal) && string.Equals(managedHash, transientHash, StringComparison.Ordinal) && samples.Select(static sample => sample.Checksum)
                     .Distinct()
                     .Count() == 1;
@@ -90,6 +102,8 @@ internal static class NativeWorkspaceWorkerRegression
                 .All(static sample =>
                     sample.NativeAllocationCount == BuildCount
                     && sample.NativeFreeCount == BuildCount);
+            // UGG override: UGG7001
+            // Why: The persistent workspace keeps exactly one block until it is disposed.
             bool exactlyOnceCleanup = beforeDispose.AllocationCount
                     - beforeDispose.FreeCount == 1
                 && afterDispose.AllocationCount
@@ -181,6 +195,8 @@ internal static class NativeWorkspaceWorkerRegression
         }
     }
 
+    // UGG override: UGG7001
+    // Why: Sample index one has its own implementation order, so that the six samples balance the positions. Sample index two has its own implementation order, so that the six samples balance the positions. Sample index three has its own implementation order, so that the six samples balance the positions. Sample index four has its own implementation order, so that the six samples balance the positions. Sample index five has its own implementation order, so that the six samples balance the positions.
     internal static NativeWorkspaceWorkerImplementation[] GetOrder(
         int sampleIndex) => sampleIndex switch
         {
@@ -349,6 +365,8 @@ internal static class NativeWorkspaceWorkerRegression
         ReadOnlySpan<int> values,
         int build)
     {
+        // UGG override: UGG7001
+        // Why: A published constant of the FNV-1a hash.
         const ulong prime = 1_099_511_628_211UL;
         checksum ^= (uint)values[0];
         checksum *= prime;
@@ -381,6 +399,8 @@ internal static class NativeWorkspaceWorkerRegression
         foreach (NativeWorkspaceWorkerImplementation implementation
             in Enum.GetValues<NativeWorkspaceWorkerImplementation>())
         {
+            // UGG override: UGG7001
+            // Why: Three implementations run in each sample, so there are three positions.
             int[] positions = Enumerable.Range(0, 3)
                 .Select(position => samples.Count(sample =>
                     sample.Implementation == implementation
@@ -388,6 +408,8 @@ internal static class NativeWorkspaceWorkerRegression
                         GetOrder(sample.SampleIndex),
                         implementation) == position))
                 .ToArray();
+            // UGG override: UGG7001
+            // Why: Each implementation runs twice at each position, so that the order weighs on all alike.
             if (positions.Any(static count => count != 2))
             {
                 return false;

@@ -8,11 +8,23 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 
 internal static class NativeBuilderStateRegression
 {
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int TotalWords = 33_657_622;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int ChunkCount = 1_179;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int TightBatchCount = 319;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int MaximumOtherBatchCount = 486;
+    // UGG override: UGG7001
+    // Why: Six samples use each of the six possible orders of the three implementations once.
     internal const int SampleCount = 6;
+    // UGG override: UGG7001
+    // Why: A fixed size of this workload; changing it would make results incomparable with earlier runs.
     internal const int MeasurementIterations = 4;
     private const uint Salt = 0x3C6EF372U;
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -148,6 +160,8 @@ internal static class NativeBuilderStateRegression
             && sample.StateBorrow.ExactlyOnceCleanupPassed);
         bool zeroStateCallbackAllocations = samples.All(static sample =>
             sample.StateBorrow.CallbackAllocatedBytes == 0);
+        // UGG override: UGG7001
+        // Why: A full Git commit id has forty characters.
         bool binaryIdentity = samples.All(sample =>
             sample.ManagedArray.SourceCommit.Length == 40
             && string.Equals(sample.ManagedArray.SourceCommit
@@ -287,6 +301,8 @@ internal static class NativeBuilderStateRegression
             IsDisabled("DOTNET_TieredPGO"));
     }
 
+    // UGG override: UGG7001
+    // Why: The six cases are the six possible orders of the three implementations; the sample index picks one.
     internal static StateBuilderImplementation[] GetOrder(
         int sampleIndex) =>
         (sampleIndex % SampleCount) switch
@@ -374,6 +390,8 @@ internal static class NativeBuilderStateRegression
             measurements.All(static item => item.ExactParity));
     }
 
+    // UGG override: UGG7001
+    // Why: A speedup of 1 means both sides are equally fast, so each of the three figures must exceed it.
     internal static bool EvaluateGate(
         bool exactParity,
         bool balancedOrder,
@@ -473,6 +491,8 @@ internal static class NativeBuilderStateRegression
             }
             else
             {
+                // UGG override: UGG4003
+                // Why: Of the three named implementations only the managed array one reaches this branch, and it allocated the buffer above.
                 FillManagedChunks(
                     managedBuffer!.AsSpan(0, wordCount),
                     globalStart,
@@ -484,6 +504,8 @@ internal static class NativeBuilderStateRegression
             phaseStart = Stopwatch.GetTimestamp();
             if (implementation == StateBuilderImplementation.ManagedArray)
             {
+                // UGG override: UGG4003
+                // Why: This block runs only for the managed array implementation, which allocated the buffer above.
                 builder.Append(
                     managedBuffer!.AsSpan(0, wordCount));
                 copiedBytes = checked(
@@ -721,6 +743,8 @@ internal static class NativeBuilderStateRegression
         Task<string> errorTask =
             process.StandardError.ReadToEndAsync();
         Task exitTask = process.WaitForExitAsync();
+        // UGG override: UGG7001
+        // Why: A limit on waiting for another process; a run that reaches it is reported as failed.
         if (await Task.WhenAny(
                 exitTask,
                 Task.Delay(WorkerDeadline.Hang)).ConfigureAwait(false) != exitTask)

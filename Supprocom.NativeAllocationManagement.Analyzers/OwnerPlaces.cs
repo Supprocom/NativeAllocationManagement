@@ -36,6 +36,8 @@ internal sealed class Place : IEquatable<Place>
         return Path.Contains(definition, SymbolEqualityComparer.Default) ? null : new Place(Root, Path.Add(definition));
     }
 
+    // UGG override: UGG4002
+    // Why: A root is a symbol, the marker for this, or null; symbols are compared with the symbol comparer. A root that is not a symbol converts to null here, so it never equals a symbol root.
     public bool Equals(Place? other) =>
         other is not null
         && (Root is ISymbol symbol ? SymbolEqualityComparer.Default.Equals(symbol, other.Root as ISymbol) : ReferenceEquals(Root, other.Root))
@@ -43,6 +45,8 @@ internal sealed class Place : IEquatable<Place>
 
     public override bool Equals(object? obj) => Equals(obj as Place);
 
+    // UGG override: UGG4002
+    // Why: A symbol root is hashed with the symbol comparer so that equal places get equal hashes. Roots that are not symbols are null for a static member or the marker for this, hashed as 0 and 1.
     public override int GetHashCode() =>
         Path.Aggregate(
             Root is ISymbol symbol ? SymbolEqualityComparer.Default.GetHashCode(symbol) : Root is null ? 0 : 1,
@@ -505,12 +509,16 @@ internal sealed class PlaceResolver
             return call.Resource is { } resource ? Below(OfLocal(resource, seen), place.Path) : Below(Of(call.Instance, seen), place.Path);
         }
 
+        // UGG override: UGG4002
+        // Why: Only a parameter owned by the called method is replaced by the caller's argument.
         if (place.Root is IParameterSymbol parameter && Owns(target, parameter.ContainingSymbol))
         {
             IOperation? argument = call.ArgumentOf(parameter);
             return argument is null ? [] : Below(Of(argument, seen), place.Path);
         }
 
+        // UGG override: UGG4002
+        // Why: A local owned by the called method has no name in the caller and is dropped; other roots stay.
         return place.Root is ILocalSymbol local && Owns(target, local.ContainingSymbol) ? [] : [place];
     }
 
@@ -532,6 +540,8 @@ internal sealed class PlaceResolver
 
     private ImmutableArray<Place> OfLocal(ILocalSymbol local, HashSet<object> seen)
     {
+        // UGG override: UGG7001
+        // Why: Only a local with exactly one assigned value can be traced to that value; otherwise it stands for itself.
         if (local.Type.IsReferenceType
             && _assigned.TryGetValue(local, out List<IOperation?>? values)
             && values.Count == 1
@@ -977,6 +987,8 @@ internal sealed class OwnerSummaries
             IUsingDeclarationOperation declaration => declaration.DeclarationGroup,
             _ => null
         };
+        // UGG override: UGG1003
+        // Why: An operation that is neither a using statement nor a using declaration disposes nothing here.
         if (resources is null)
         {
             yield break;

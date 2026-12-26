@@ -23,10 +23,16 @@ namespace Supprocom.NativeAllocationManagement;
 // fault.
 internal static unsafe class NativeLargeBlocks
 {
+    // UGG override: UGG7001
+    // Why: This cache keeps and hands out only blocks of at least this size; a smaller one is left to the caller.
     internal const nuint MinimumBytes = 256 * 1024;
+    // UGG override: UGG7001
+    // Why: The most memory this cache keeps; to stay within it, the oldest kept blocks are freed first.
     internal const nuint LimitBytes = 64 * 1024 * 1024;
     // Room for a block between one owner's return and its next use on many
     // threads at once; the bytes bound is what limits what is kept.
+    // UGG override: UGG7001
+    // Why: The most blocks this cache keeps at once; when it is full, the oldest is freed to make room.
     private const int Capacity = 32;
 
     private static readonly Lock s_gate = new();
@@ -214,6 +220,8 @@ internal static unsafe class NativeLargeBlocks
     private static void Trim()
     {
         GCMemoryInfo memory = GC.GetGCMemoryInfo();
+        // UGG override: UGG7001
+        // Why: From nine tenths of the runtime's high memory load threshold, a trim frees every kept block, not only unused ones.
         Trim(highLoad: memory.MemoryLoadBytes >= memory.HighMemoryLoadThresholdBytes * 9 / 10);
     }
 
@@ -251,6 +259,8 @@ internal static unsafe class NativeLargeBlocks
             {
                 Trim();
             }
+            // UGG override: UGG3106
+            // Why: A failed trim must not end the process from this finalizer; the trimmer registers again and retries later.
             catch
             {
             }

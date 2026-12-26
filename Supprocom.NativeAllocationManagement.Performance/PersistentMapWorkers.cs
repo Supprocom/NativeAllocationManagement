@@ -119,6 +119,8 @@ internal sealed class PersistentMapWorkers : IDisposable
     }
 
     internal int LiveWorkerCount => Volatile.Read(ref _liveWorkers);
+    // UGG override: UGG7001
+    // Why: A state value: two means that the release has finished.
     internal bool ResourcesReleased => Volatile.Read(ref _resourceState) == 2;
 
     internal void Run(Action<int, int> action)
@@ -165,6 +167,8 @@ internal sealed class PersistentMapWorkers : IDisposable
         {
             // A queued phase wake already suffices: the next wake observes stop.
             try { start.Release(); }
+            // UGG override: UGG3106
+            // Why: A full semaphore means that a wake-up is already pending, and the worker that takes it sees the stop flag.
             catch (SemaphoreFullException) { }
         }
         Volatile.Write(ref _wakeComplete, 1);
@@ -187,6 +191,8 @@ internal sealed class PersistentMapWorkers : IDisposable
                 if (failure is not null) (failures ??= []).Add(failure.SourceException);
         }
         if (_terminalFailure is not null) (failures ??= []).Add(_terminalFailure.SourceException);
+        // UGG override: UGG7001
+        // Why: A single failure is returned as it is; several are combined into one exception.
         return failures switch
         {
             null => null,

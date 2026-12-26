@@ -27,6 +27,8 @@ internal sealed class NativeSharingBindingBank
         _slots = capacity == 0 ? [] : new Slot[capacity];
         for (int index = 0; index < capacity; index++)
         {
+            // UGG override: UGG7001
+            // Why: The last slot has no next one, which minus one says.
             _slots[index].Next = index + 1 < capacity ? index + 1 : -1;
         }
         _firstAvailable = capacity == 0 ? -1 : 0;

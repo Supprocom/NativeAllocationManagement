@@ -44,6 +44,8 @@ internal sealed unsafe partial class NativeArenaKernel
         {
             return requiredCapacity;
         }
+        // UGG override: UGG7001
+        // Why: Above half the ceiling, doubling the previous segment size would pass the ceiling, so the ceiling is used.
         nuint preferred = previousCapacity > ceiling || previousCapacity == 0
             ? Math.Min(DefaultSegmentBytes, ceiling)
             : previousCapacity > ceiling / 2 ? ceiling : previousCapacity * 2;
@@ -119,6 +121,8 @@ internal sealed unsafe partial class NativeArenaKernel
         long bytes = 0;
         for (ArenaSegmentHeader* segment = FirstIdleSegment(lane); segment != null; segment = segment->Next)
         {
+            // UGG override: UGG7001
+            // Why: Zero marks a segment that the arena allocated itself.
             if (segment->External == 0)
             {
                 bytes = checked(bytes + (long)segment->AllocationBytes);
@@ -146,6 +150,8 @@ internal sealed unsafe partial class NativeArenaKernel
             bool oversized = segment->Capacity > _retentionPolicy.OrdinarySegmentCeilingBytes;
             long bytes = checked((long)segment->AllocationBytes);
             // Preserve the fitting ordinary prefix, sharing the allowance across both lanes.
+            // UGG override: UGG7001
+            // Why: Zero marks a segment that the arena allocated itself.
             bool release = segment->External == 0 && (oversizedOnly ? oversized : bytes > availableRetention);
             if (release)
             {
@@ -158,6 +164,8 @@ internal sealed unsafe partial class NativeArenaKernel
             }
             else
             {
+                // UGG override: UGG7001
+                // Why: Zero marks a segment that the arena allocated itself.
                 if (!oversizedOnly && segment->External == 0)
                 {
                     availableRetention -= bytes;

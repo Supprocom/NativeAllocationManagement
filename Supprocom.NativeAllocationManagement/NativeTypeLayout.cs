@@ -18,8 +18,12 @@ internal static class NativeTypeLayout
         int size = Unsafe.SizeOf<T>();
         nuint alignment = 1;
         nuint limit = (nuint)Math.Min(size, IntPtr.Size);
+        // UGG override: UGG7001
+        // Why: Alignments are powers of two, so each step doubles.
         while (alignment <= limit / 2)
         {
+            // UGG override: UGG7001
+            // Why: Alignments are powers of two, so each step doubles.
             alignment *= 2;
         }
 

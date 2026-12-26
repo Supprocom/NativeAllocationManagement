@@ -27,6 +27,8 @@ namespace Supprocom.NativeAllocationManagement;
 [StructLayout(LayoutKind.Auto)]
 internal struct NativeOwnerThread
 {
+    // UGG override: UGG7001
+    // Why: Two raised to this power is 4096, so addresses are compared by blocks of 4 KiB.
     private const int BlockShift = 12;
 
     internal readonly long Serial;
@@ -54,6 +56,8 @@ internal struct NativeOwnerThread
     {
         NativeThreadState thread = NativeThreadState.Current;
         thread.OwnerThreadSlowChecks++;
+        // UGG override: UGG3105
+        // Why: The answer of the check itself: the caller is on another thread.
         if (thread.Serial != Serial)
         {
             return false;

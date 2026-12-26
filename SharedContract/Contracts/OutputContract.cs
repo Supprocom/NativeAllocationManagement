@@ -89,6 +89,8 @@ public ref struct GpuStageBuffers
     public Span<byte> GetStage(int stageBytes, int byteOffset)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(byteOffset);
+        // UGG override: UGG7001
+        // Why: The number is the size in bytes of one GPU stage record, and it selects the buffer of that stage. Each GPU stage is identified by its record size in bytes; 176 selects the buffer of 176-byte records. Each GPU stage is identified by its record size in bytes; 192 selects the buffer of 192-byte records. Each GPU stage is identified by its record size in bytes; 224 selects the buffer of 224-byte records.
         return stageBytes switch
         {
             160 => GetStageBytes(Stage160, byteOffset, 160),
@@ -103,6 +105,8 @@ public ref struct GpuStageBuffers
         };
     }
 
+    // UGG override: UGG7001
+    // Why: The stage size in bytes selects the buffer: 160 returns all bytes of the 160-byte records. The stage size in bytes selects the buffer: 168 returns all bytes of the 168-byte records. The stage size in bytes selects the buffer: 176 returns all bytes of the 176-byte records. The stage size in bytes selects the buffer: 192 returns all bytes of the 192-byte records. The stage size in bytes selects the buffer: 224 returns all bytes of the 224-byte records.
     public Span<byte> GetAllBytes(int stageBytes) =>
         stageBytes switch
         {
@@ -117,6 +121,8 @@ public ref struct GpuStageBuffers
                 "The GPU stage size is not registered.")
         };
 
+    // UGG override: UGG7001
+    // Why: The stage size in bytes selects the buffer: 160 returns the number of 160-byte records. The stage size in bytes selects the buffer: 168 returns the number of 168-byte records. The stage size in bytes selects the buffer: 176 returns the number of 176-byte records. The stage size in bytes selects the buffer: 192 returns the number of 192-byte records. The stage size in bytes selects the buffer: 224 returns the number of 224-byte records.
     public int Count(int stageBytes) =>
         stageBytes switch
         {
@@ -197,6 +203,8 @@ public ref struct GpuStageBuffers
             throw new ArgumentOutOfRangeException(nameof(byteOffset));
         }
 
+        // UGG override: UGG7001
+        // Why: The bytes of exactly one value are wanted.
         return MemoryMarshal.AsBytes(values.Slice(index, 1));
     }
 }
@@ -318,6 +326,8 @@ public readonly record struct StreamResult(
 
 // Optional cell materialization is retained as an array in the evidence schema.
 #pragma warning disable CA1819
+// UGG override: UGG7002
+// Why: Minus one marks a result that was created without a chunk identifier. A run that did not measure this leaves the neutral value. Seventeen is the value the canonical hashes start from, so a result created without a byte hash holds that unmixed start value.
 public readonly record struct ChunkResult(
     [property: JsonIgnore] long Digest,
     int OpaqueFaces,

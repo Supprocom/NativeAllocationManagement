@@ -22,7 +22,11 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     private const int Building = 11;
     // A transfer's spare block up to this size parks with its control; a
     // larger one goes to NativeLargeBlocks and its control parks empty.
+    // UGG override: UGG7001
+    // Why: A parked control keeps a spare block only up to this size; this also caps one thread's parked bytes per element type.
     private const nuint ParkLimitBytes = 1024 * 1024;
+    // UGG override: UGG7001
+    // Why: A spare block up to this size is reused even by a much smaller builder, since keeping it costs little.
     private const nuint SmallReuseBytes = 1024;
 
     private static readonly int s_parkedSlot = NativeThreadState.AllocateTypedSlot();
@@ -129,6 +133,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             (nuint)values.Length * (nuint)Unsafe.SizeOf<T>(),
             budget: null,
             NativeOwnerIdentity.Next(thread));
+        // UGG override: UGG4002
+        // Why: The block is a raw address; a typed span over it receives the copied values.
         Span<T> destination = new((void*)control.Pointer, values.Length);
         values.CopyTo(destination);
         NativeMemoryAccounting.RecordCopiedRange(values, destination);
@@ -143,6 +149,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             checked((nuint)length * (nuint)Unsafe.SizeOf<T>()),
             budget: null,
             NativeOwnerIdentity.Next(thread));
+        // UGG override: UGG4002
+        // Why: The block is a raw address; a typed span over it lets every element be filled with the value.
         new Span<T>((void*)control.Pointer, length).Fill(value);
         return control.PublishInstalled(length);
     }
@@ -192,6 +200,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     internal void ReturnUnpublished(NativeBlock block)
     {
         InstallOwnedBlock(block);
+        // UGG override: UGG3105
+        // Why: A successful park has already dealt with the block, keeping it or handing it on, so nothing is left to free.
         if (TryPark())
         {
             return;
@@ -334,8 +344,12 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             try
             {
                 GCMemoryInfo memory = GC.GetGCMemoryInfo();
+                // UGG override: UGG7001
+                // Why: From nine tenths of the runtime's high memory load threshold, a trim drops all shared kept blocks, not only unused ones.
                 TrimShared(highLoad: memory.MemoryLoadBytes >= memory.HighMemoryLoadThresholdBytes * 9 / 10);
             }
+            // UGG override: UGG3106
+            // Why: A failed trim must not end the process from this finalizer; the trimmer registers again and retries later.
             catch
             {
             }
@@ -420,6 +434,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         long bytes = 0;
         foreach (ref readonly NativeBuilderControl<T>? control in controls)
         {
+            // UGG override: UGG4003
+            // Why: Callers pass only the occupied slots, so every entry holds a control.
             if (control!._spare.Pointer != IntPtr.Zero && control._spare.MetricsEpoch == epoch)
             {
                 count++;
@@ -494,7 +510,11 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     // still caps the blocks the depot keeps.
     private static class Depot
     {
+        // UGG override: UGG7001
+        // Why: Room for the controls of many builders that are moved between threads at once; the byte limit bounds the memory kept.
         private const int MagazineLimit = 512;
+        // UGG override: UGG7001
+        // Why: Moved thread stacks hold at most this many block bytes per element type; a refused stack stays with its thread.
         private const nuint LimitBytes = 512 * 1024;
         private static readonly Lock s_gate = new();
         private static readonly Magazine?[] s_full = new Magazine?[MagazineLimit];
@@ -514,6 +534,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 long bytes = 0;
                 foreach (ref Magazine? magazine in s_full.AsSpan(0, s_fullCount))
                 {
+                    // UGG override: UGG4003
+                    // Why: Only the occupied slots, those below the full count, are visited, so each holds a magazine.
                     (int magazineCount, long magazineBytes) = CountCurrentEpoch(magazine!.Items.AsSpan(0, magazine.Count));
                     count += magazineCount;
                     bytes += magazineBytes;
@@ -538,6 +560,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                     return false;
                 }
 
+                // UGG override: UGG4003
+                // Why: Slots below the count hold an object; it is cleared only after the count has moved below it.
                 Magazine magazine = s_emptyCount != 0 ? s_empty[--s_emptyCount]! : new Magazine();
                 s_empty[s_emptyCount] = null;
                 s_bytes += stack.MoveTo(magazine);
@@ -563,6 +587,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             lock (s_gate)
             {
                 DiscardIfStale();
+                // UGG override: UGG4003
+                // Why: The index is below the full count, and every such slot holds a magazine while the lock is held.
                 while (count < s_fullCount && (highLoad || s_full[count]!.Stamp < previous))
                 {
                     count++;
@@ -578,6 +604,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 Array.Clear(s_full, s_fullCount - count, count);
                 foreach (Magazine? magazine in removed)
                 {
+                    // UGG override: UGG4003
+                    // Why: These entries were copied from the occupied magazine slots, so none of them is null.
                     s_bytes -= magazine!.Bytes;
                 }
 
@@ -586,6 +614,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
             foreach (Magazine? magazine in removed)
             {
+                // UGG override: UGG4003
+                // Why: These entries were copied from the occupied magazine slots, so none of them is null.
                 magazine!.Discard();
             }
         }
@@ -601,6 +631,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 }
 
                 int last = s_fullCount - 1;
+                // UGG override: UGG4003
+                // Why: The store has at least one full magazine here, so its last occupied slot is not null.
                 Magazine magazine = s_full[last]!;
                 s_full[last] = null;
                 Volatile.Write(ref s_fullCount, last);
@@ -625,6 +657,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
             foreach (ref Magazine? magazine in s_full.AsSpan(0, s_fullCount))
             {
+                // UGG override: UGG4003
+                // Why: Only the occupied slots, those below the full count, are visited, so each holds a magazine.
                 magazine!.Discard();
                 magazine = null;
             }
@@ -647,6 +681,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         {
             foreach (ref NativeBuilderControl<T>? control in Items.AsSpan(0, Count))
             {
+                // UGG override: UGG4003
+                // Why: Only the occupied slots, those below the count, are visited, so each holds a control.
                 control!.DiscardSpare();
                 control = null;
             }
@@ -660,6 +696,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     // at most ParkLimitBytes of spare blocks together.
     private sealed class ParkedControls : INativeThreadStorage
     {
+        // UGG override: UGG7001
+        // Why: A thread parks at most this many controls per element type, which bounds what one thread holds back from others.
         internal const int Capacity = 8;
         private readonly NativeBuilderControl<T>?[] _items = new NativeBuilderControl<T>?[Capacity];
         private nuint _bytes;
@@ -730,6 +768,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             }
 
             int top = Count - 1;
+            // UGG override: UGG4003
+            // Why: The stack is not empty when this is called, so its top slot holds a control.
             NativeBuilderControl<T> control = _items[top]!;
             nuint bytes = control._spare.ByteLength;
             if (!Fits(bytes, byteLength))
@@ -749,6 +789,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             int index = -1;
             for (int candidate = Count - 2; candidate >= 0; candidate--)
             {
+                // UGG override: UGG4003
+                // Why: The search covers only slots below the count, and each of them holds a control.
                 if (Fits(_items[candidate]!._spare.ByteLength, byteLength))
                 {
                     index = candidate;
@@ -766,6 +808,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 index = Count - 1;
             }
 
+            // UGG override: UGG4003
+            // Why: The index is below the count, and every slot below the count holds a control.
             NativeBuilderControl<T> control = _items[index]!;
             _items[index] = _items[--Count];
             _items[Count] = null;
@@ -781,6 +825,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         {
             foreach (ref readonly NativeBuilderControl<T>? control in _items.AsSpan(0, Count))
             {
+                // UGG override: UGG4003
+                // Why: Only the occupied slots, those below the count, are visited, so each holds a control.
                 control!.ReleaseSpareOfEndedThread();
             }
 
@@ -794,6 +840,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         {
             foreach (ref readonly NativeBuilderControl<T>? control in _items.AsSpan(0, Count))
             {
+                // UGG override: UGG4003
+                // Why: Only the occupied slots, those below the count, are visited, so each holds a control.
                 control!.DiscardSpare();
             }
 
@@ -809,7 +857,11 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
     // full partitions are skipped without taking their lock.
     private sealed class SharedPartition
     {
+        // UGG override: UGG7001
+        // Why: A partition keeps at most this many idle controls, which bounds what the shared overflow holds.
         private const int Capacity = 16;
+        // UGG override: UGG7001
+        // Why: The most memory that one partition keeps; past it the next partition is tried.
         private const nuint LimitBytes = 128 * 1024;
         private readonly Lock _gate = new();
         private readonly NativeBuilderControl<T>?[] _items = new NativeBuilderControl<T>?[Capacity];
@@ -821,6 +873,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
         internal static SharedPartition[] CreateAll()
         {
+            // UGG override: UGG7001
+            // Why: At least one partition is needed, since a partition is picked by the remainder over their number. Partitions follow the processor count up to eight; more would spread locking further but could keep more spare memory.
             SharedPartition[] partitions = new SharedPartition[Math.Clamp(Environment.ProcessorCount, 1, 8)];
             foreach (ref SharedPartition partition in partitions.AsSpan())
             {
@@ -875,6 +929,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 int index = _count - 1;
                 for (int candidate = index; candidate >= 0; candidate--)
                 {
+                    // UGG override: UGG4003
+                    // Why: The search covers only slots below the count, and each of them holds a control.
                     if (Fits(_items[candidate]!._spare.ByteLength, byteLength))
                     {
                         index = candidate;
@@ -882,6 +938,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                     }
                 }
 
+                // UGG override: UGG4003
+                // Why: The index is below the count, and every slot below the count holds a control.
                 NativeBuilderControl<T> control = _items[index]!;
                 int last = _count - 1;
                 _items[index] = _items[last];
@@ -906,6 +964,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
             lock (_gate)
             {
                 DiscardIfStale();
+                // UGG override: UGG3105
+                // Why: This partition has no room; the next one is tried, and if all refuse, the caller returns the storage itself.
                 if (_count == Capacity || _bytes + block.ByteLength > LimitBytes)
                 {
                     return false;
@@ -936,6 +996,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
                 int kept = 0;
                 for (int index = 0; index < _count; index++)
                 {
+                    // UGG override: UGG4003
+                    // Why: The index is below the count, and every slot below the count holds a control.
                     NativeBuilderControl<T> control = _items[index]!;
                     if (highLoad || _stamps[index] < previous)
                     {
@@ -956,6 +1018,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
             foreach (ref NativeBuilderControl<T>? control in removed[..count])
             {
+                // UGG override: UGG4003
+                // Why: Each of the first count entries was filled with a removed control, so none of them is null.
                 control!.DiscardSpare();
             }
         }
@@ -970,6 +1034,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
 
             foreach (ref readonly NativeBuilderControl<T>? parked in _items.AsSpan(0, _count))
             {
+                // UGG override: UGG4003
+                // Why: Only the occupied slots, those below the count, are visited, so each holds a control.
                 parked!.DiscardSpare();
             }
 
@@ -1003,6 +1069,8 @@ internal sealed class NativeBuilderControl<T> : NativeTransferControl<T>
         {
             NativeBlockAllocator.Free(OwnedBlock);
         }
+        // UGG override: UGG3106
+        // Why: An exception from a finalizer would end the process, so a failure while freeing an abandoned block is not thrown.
         catch
         {
         }

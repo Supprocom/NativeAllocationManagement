@@ -10,14 +10,32 @@ namespace Supprocom.NativeAllocationManagement.Performance;
 internal static class PoolBinaryComparison
 {
     internal const int MinimumSampleCount = 8;
+    // UGG override: UGG7001
+    // Why: Each measurement is split into this many sub-batches that alternate the two builds; iteration counts must divide by it.
     internal const int SubBatchCount = 64;
+    // UGG override: UGG7001
+    // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double MinimumObservationMilliseconds = 1_000d;
+    // UGG override: UGG7001
+    // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double MinimumProcessorResidency = 0.95d;
+    // UGG override: UGG7001
+    // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double MaximumProcessorResidency = 1.05d;
+    // UGG override: UGG7001
+    // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double MaximumWallProcessorDifference = 1.03d;
+    // UGG override: UGG7001
+    // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double MaximumPositionBias = 1.03d;
+    // UGG override: UGG7001
+    // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double MaximumTemporalDrift = 1.05d;
+    // UGG override: UGG7001
+    // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double MaximumCalibrationCenterBias = 1.05d;
+    // UGG override: UGG7001
+    // Why: A predeclared acceptance limit of this comparison, which a run must not be able to move.
     internal const double MaximumCalibrationUncertainty = 1.10d;
 
     private const string ProbeTypeName =
@@ -255,6 +273,8 @@ internal static class PoolBinaryComparison
             DateTimeOffset.UtcNow);
     }
 
+    // UGG override: UGG7001
+    // Why: The order repeats as baseline, candidate, candidate, baseline, so that a steady drift weighs on both alike.
     internal static PoolBinaryVariant GetFirstVariant(int sampleIndex) =>
         (sampleIndex & 3) is 0 or 3
             ? PoolBinaryVariant.Baseline
@@ -300,6 +320,8 @@ internal static class PoolBinaryComparison
                 && temporalDrift);
     }
 
+    // UGG override: UGG7001
+    // Why: The lower limit is the reciprocal of the upper one.
     internal static bool IsCalibrationEquivalent(
         PoolBinaryMeasurementEvidence calibration) =>
         calibration.MinimumDurationPassed
@@ -331,9 +353,13 @@ internal static class PoolBinaryComparison
             return PoolBinaryDecision.Invalid;
         }
 
+        // UGG override: UGG3104, UGG7001
+        // Why: An improvement must beat both equal speed and the calibration's upper wall-time bound, so the limit is never below one. One means equal speed, so an improvement must exceed it even when calibration's upper wall-time bound is lower.
         double wallNoiseLimit = Math.Max(
             1d,
             calibration.ConfidenceUpper95);
+        // UGG override: UGG3104, UGG7001
+        // Why: An improvement must beat both equal speed and the calibration's upper processor-time bound, so the limit is never below one. One means equal speed, so an improvement must exceed it even when calibration's upper processor-time bound is lower.
         double processorNoiseLimit = Math.Max(
             1d,
             calibration.ProcessorConfidenceUpper95);
@@ -344,9 +370,13 @@ internal static class PoolBinaryComparison
             return PoolBinaryDecision.Improvement;
         }
 
+        // UGG override: UGG3104, UGG7001
+        // Why: A regression must fall below both equal speed and the calibration's lower wall-time bound, so the limit never exceeds one. One means equal speed, so a regression must be below it even when calibration's lower wall-time bound is higher.
         double wallRegressionLimit = Math.Min(
             1d,
             calibration.ConfidenceLower95);
+        // UGG override: UGG3104, UGG7001
+        // Why: A regression must fall below both equal speed and the calibration's lower processor-time bound, so the limit never exceeds one. One means equal speed, so a regression must be below it even when calibration's lower processor-time bound is higher.
         double processorRegressionLimit = Math.Min(
             1d,
             calibration.ProcessorConfidenceLower95);
@@ -793,6 +823,8 @@ internal static class PoolBinaryComparison
                     PerformancePath);
             }
 
+            // UGG override: UGG4003
+            // Why: The path was just checked to name an existing file, and a file always has a parent folder.
             string directory = Path.GetDirectoryName(PerformancePath)!;
             string runtimePath = Path.Combine(
                 directory,
@@ -809,11 +841,15 @@ internal static class PoolBinaryComparison
             _context = new ProbeLoadContext(directory);
             Assembly assembly = _context.LoadFromAssemblyPath(
                 PerformancePath);
+            // UGG override: UGG4001
+            // Why: Another build of Supprocom.NativeAllocationManagement.Performance is loaded from disk into its own load context, so its probe type is not this build's compile-time type.
             Type probeType = assembly.GetType(
                     ProbeTypeName,
-                    throwOnError: true)!
+                    throwOnError: true)
                 ?? throw new TypeLoadException(
                     "The Pool probe type is missing.");
+            // UGG override: UGG4001
+            // Why: Another build of Supprocom.NativeAllocationManagement.Performance is loaded from disk into its own load context; its Run method cannot be called through a type of this build.
             _run = probeType.GetMethod(
                     "Run",
                     BindingFlags.NonPublic | BindingFlags.Static,
@@ -869,6 +905,8 @@ internal static class PoolBinaryComparison
             object result;
             try
             {
+                // UGG override: UGG4001, UGG4003
+                // Why: Another build of Supprocom.NativeAllocationManagement.Performance is loaded from disk into its own load context; its Run method cannot be called through a type of this build. The probe's Run method returns a report structure, so reflection hands back a boxed value.
                 result = _run.Invoke(
                     null,
                     [warmupIterations, measuredIterations])!;
@@ -898,10 +936,14 @@ internal static class PoolBinaryComparison
 
         public void Dispose() => _context.Unload();
 
+        // UGG override: UGG4001
+        // Why: Another build of Supprocom.NativeAllocationManagement.Performance is loaded from disk into its own load context, so its report type is not this build's compile-time report type.
         private static PropertyInfo GetProperty(Type type, string name) =>
             type.GetProperty(name)
             ?? throw new MissingMemberException(type.FullName, name);
 
+        // UGG override: UGG4001, UGG4002, UGG4003
+        // Why: The assembly is loaded at run time, so its members can only be reached by reflection. The loaded build's report property is expected to have this type; a different type fails here with an exception. Every property read here holds a number, and reflection boxes a number into an object.
         private static TValue Read<TValue>(
             PropertyInfo property,
             object instance) =>

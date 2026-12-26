@@ -60,6 +60,8 @@ public sealed class NativeConcurrentPool<T> : IDisposable
     /// <param name="preLease">The typed element capacity to reserve.</param>
     /// <param name="returnMemoryOnDispose">The final storage cleanup policy.</param>
     /// <param name="doNotLeaseOnDeclaration">Defers the first generation when true.</param>
+    // UGG override: UGG7002
+    // Why: The default is part of the documented public signature: no lease is prepared unless the caller asks.
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "RS0027", Justification = "Preserve the published optional signature; the budget-first overload has only required arguments and strictly greater arity, so it cannot capture any existing call.")]
     public NativeConcurrentPool(
         int preLease = 0,
@@ -262,6 +264,8 @@ public sealed class NativeConcurrentPool<T> : IDisposable
     /// Write every element before reading it, or use <see cref="Rent(int, T)"/>. Elements that are or contain
     /// references start as their default value.
     /// </remarks>
+    // UGG override: UGG4003
+    // Why: The value is written only for elements holding references, which must start as their default; otherwise nothing is filled.
     public ConcurrentPooled<T> RentUninitialized(int length) =>
         new(_kernel, _kernel.RentFilled(length, default(T)!, fill: System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<T>()));
 
@@ -310,6 +314,8 @@ public sealed class NativeConcurrentPool<T> : IDisposable
         _kernel.TrimRetainedMemoryByBytes(bytesToRelease);
 
     /// <summary>Frees idle storage for one typed request budget.</summary>
+    // UGG override: UGG7002
+    // Why: The default of one element gives the smallest byte target; trimming stops once idle slabs meeting it are freed.
     public nuint TrimRetainedMemoryByLeaseSize(int leaseLength = 1) =>
         _kernel.TrimRetainedMemoryByLeaseSize(
             leaseLength,
