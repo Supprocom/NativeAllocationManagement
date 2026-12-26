@@ -2384,35 +2384,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
             paths = EnterSecondNames(paths);
 
-            Dictionary<ISymbol, OwnerState> owners = new(SymbolEqualityComparer.Default);
-            HashSet<ISymbol> ownerSymbols = new(SymbolEqualityComparer.Default);
-            foreach (FlowSnapshot path in paths)
-            {
-                ownerSymbols.UnionWith(path.Owners.Keys);
-            }
-
+            (Dictionary<ISymbol, OwnerState> owners, HashSet<ISymbol> ownerSymbols) = StartMerge(paths, static path => path.Owners);
             foreach (ISymbol symbol in ownerSymbols)
             {
-                OwnerState? first = paths
-                    .Select(path => path.Owners.TryGetValue(symbol, out OwnerState? owner) ? owner : null)
-                    .FirstOrDefault(owner => owner is not null);
-                // UGG override: UGG3105
-                // Why: Each symbol comes from some path's keys, so a state is found; the check satisfies the compiler's null analysis.
-                if (first is null)
-                {
-                    continue;
-                }
-
+                OwnerState[] present = CollectPresent(paths, symbol, static path => path.Owners);
+                OwnerState first = present[0];
                 OwnerState merged = first.Clone();
-                bool presentOnEveryPath = true;
-                foreach (FlowSnapshot path in paths)
+                bool presentOnEveryPath = present.Length == paths.Length;
+                foreach (OwnerState owner in present)
                 {
-                    if (!path.Owners.TryGetValue(symbol, out OwnerState? owner))
-                    {
-                        presentOnEveryPath = false;
-                        continue;
-                    }
-
                     merged.Returned &= owner.Returned;
                     merged.Disposed &= owner.Disposed;
                     merged.Retired &= owner.Retired;
@@ -2435,10 +2415,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 bool canAssumeActiveWhenAbsent =
                     merged.CanAssumeActiveWhenAbsent
-                    && paths
-                        .Where(path => path.Owners.ContainsKey(symbol))
-                        .Select(path => path.Owners[symbol])
-                        .All(IsImplicitlyActiveOwner);
+                    && present.All(IsImplicitlyActiveOwner);
                 if (!presentOnEveryPath
                     && !canAssumeActiveWhenAbsent)
                 {
@@ -2446,15 +2423,15 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     merged.ScopedOwnerEligible = false;
                 }
 
-                if (paths.Any(path => path.Owners.TryGetValue(symbol, out OwnerState? owner) && owner.Returned != merged.Returned)
-                    || paths.Any(path => path.Owners.TryGetValue(symbol, out OwnerState? owner) && owner.Disposed != merged.Disposed)
-                    || paths.Any(path => path.Owners.TryGetValue(symbol, out OwnerState? owner) && owner.Retired != merged.Retired)
-                    || paths.Any(path => path.Owners.TryGetValue(symbol, out OwnerState? owner) && owner.Unleased != merged.Unleased))
+                if (present.Any(owner => owner.Returned != merged.Returned
+                    || owner.Disposed != merged.Disposed
+                    || owner.Retired != merged.Retired
+                    || owner.Unleased != merged.Unleased))
                 {
                     merged.Ambiguous = true;
                 }
 
-                if (paths.Any(path => path.Owners.TryGetValue(symbol, out OwnerState? owner) && owner.ScopedPending != merged.ScopedPending)
+                if (present.Any(owner => owner.ScopedPending != merged.ScopedPending)
                     && !merged.ScopedPendingPreparedOnly)
                 {
                     merged.ScopedPendingAmbiguous = true;
@@ -2463,52 +2440,28 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 merged.GenerationRelation = !presentOnEveryPath
                     && canAssumeActiveWhenAbsent
                         ? GenerationRelationKind.Exact
-                        : MergeOwnerGenerationRelation(paths, first);
+                        : MergeOwnerGenerationRelation(paths.Length, present, first);
                 if (merged.GenerationRelation == GenerationRelationKind.Unknown)
                 {
-                    merged.Generation = paths
-                        .Where(path => path.Owners.ContainsKey(symbol))
-                        .Select(path => path.Owners[symbol].Generation)
-                        .DefaultIfEmpty(first.Generation)
-                        .Max();
+                    merged.Generation = present.Max(static owner => owner.Generation);
                 }
 
                 owners.Add(symbol, merged);
             }
 
-            Dictionary<ISymbol, HandleState> handles = new(SymbolEqualityComparer.Default);
-            HashSet<ISymbol> handleSymbols = new(SymbolEqualityComparer.Default);
-            foreach (FlowSnapshot path in paths)
-            {
-                handleSymbols.UnionWith(path.Handles.Keys);
-            }
-
+            (Dictionary<ISymbol, HandleState> handles, HashSet<ISymbol> handleSymbols) = StartMerge(paths, static path => path.Handles);
             foreach (ISymbol symbol in handleSymbols)
             {
-                HandleState? first = paths
-                    .Select(path => path.Handles.TryGetValue(symbol, out HandleState? handle) ? handle : null)
-                    .FirstOrDefault(handle => handle is not null);
-                // UGG override: UGG3105
-                // Why: Each symbol comes from some path's keys, so a state is found; the check satisfies the compiler's null analysis.
-                if (first is null)
-                {
-                    continue;
-                }
-
+                HandleState[] present = CollectPresent(paths, symbol, static path => path.Handles);
+                HandleState first = present[0];
                 OwnerState owner = first.Owner.Symbol is not null
                     && owners.TryGetValue(first.Owner.Symbol, out OwnerState? mergedOwner)
                     ? mergedOwner
                     : first.Owner.Clone();
                 HandleState mergedHandle = first.Clone(owner);
-                bool presentOnEveryPath = true;
-                foreach (FlowSnapshot path in paths)
+                bool presentOnEveryPath = present.Length == paths.Length;
+                foreach (HandleState handle in present)
                 {
-                    if (!path.Handles.TryGetValue(symbol, out HandleState? handle))
-                    {
-                        presentOnEveryPath = false;
-                        continue;
-                    }
-
                     mergedHandle.Returned &= handle.Returned;
                     mergedHandle.Ambiguous |= handle.Ambiguous;
                     mergedHandle.ConditionalPending |= handle.ConditionalPending;
@@ -2517,11 +2470,7 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
 
                 if (!presentOnEveryPath)
                 {
-                    bool allPresentPathsEnded = paths
-                        .Where(path => path.Handles.ContainsKey(symbol))
-                        .Select(path => path.Handles[symbol])
-                        .All(IsHandleEnded);
-                    if (allPresentPathsEnded)
+                    if (present.All(IsHandleEnded))
                     {
                         mergedHandle.Returned = true;
                         mergedHandle.Ambiguous = false;
@@ -2533,12 +2482,12 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                     }
                 }
 
-                if (paths.Any(path => path.Handles.TryGetValue(symbol, out HandleState? handle) && handle.Returned != mergedHandle.Returned))
+                if (present.Any(handle => handle.Returned != mergedHandle.Returned))
                 {
                     mergedHandle.Ambiguous = true;
                 }
 
-                mergedHandle.GenerationRelation = MergeHandleGenerationRelation(paths, symbol, first, mergedHandle);
+                mergedHandle.GenerationRelation = MergeHandleGenerationRelation(paths.Length, present, first, mergedHandle);
                 if (!presentOnEveryPath
                     && !mergedHandle.Ambiguous
                     && mergedHandle.Returned)
@@ -2547,41 +2496,18 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
                 }
                 if (mergedHandle.GenerationRelation == GenerationRelationKind.Unknown)
                 {
-                    mergedHandle.Generation = paths
-                        .Where(path => path.Handles.ContainsKey(symbol))
-                        .Select(path => path.Handles[symbol].Generation)
-                        .DefaultIfEmpty(first.Generation)
-                        .Max();
+                    mergedHandle.Generation = present.Max(static handle => handle.Generation);
                 }
 
                 handles.Add(symbol, mergedHandle);
             }
 
-            Dictionary<ISymbol, TransferState> transfers = new(SymbolEqualityComparer.Default);
-            HashSet<ISymbol> transferSymbols = new(SymbolEqualityComparer.Default);
-            foreach (FlowSnapshot path in paths)
-            {
-                transferSymbols.UnionWith(path.Transfers.Keys);
-            }
-
+            (Dictionary<ISymbol, TransferState> transfers, HashSet<ISymbol> transferSymbols) = StartMerge(paths, static path => path.Transfers);
             foreach (ISymbol symbol in transferSymbols)
             {
-                TransferState? first = paths
-                    .Select(path => path.Transfers.TryGetValue(symbol, out TransferState? transfer) ? transfer : null)
-                    .FirstOrDefault(transfer => transfer is not null);
-                // UGG override: UGG3105
-                // Why: Each symbol comes from some path's keys, so a state is found; the check satisfies the compiler's null analysis.
-                if (first is null)
-                {
-                    continue;
-                }
-
+                TransferState[] present = CollectPresent(paths, symbol, static path => path.Transfers);
+                TransferState first = present[0];
                 TransferState merged = first.Clone();
-                TransferState[] present = paths
-                    .Select(path => path.Transfers.TryGetValue(symbol, out TransferState? transfer) ? transfer : null)
-                    .Where(transfer => transfer is not null)
-                    .Cast<TransferState>()
-                    .ToArray();
                 int joining = paths.Length;
                 TransferState[] live = present.Where(transfer => !transfer.RefutedByPresence).ToArray();
                 if (live.Length != 0 && live.Length != present.Length)
@@ -2666,6 +2592,38 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             }
         }
 
+        private static (Dictionary<ISymbol, TState> Merged, HashSet<ISymbol> Symbols) StartMerge<TState>(
+            FlowSnapshot[] paths,
+            Func<FlowSnapshot, Dictionary<ISymbol, TState>> table)
+        {
+            Dictionary<ISymbol, TState> merged = new(SymbolEqualityComparer.Default);
+            HashSet<ISymbol> symbols = new(SymbolEqualityComparer.Default);
+            foreach (FlowSnapshot path in paths)
+            {
+                symbols.UnionWith(table(path).Keys);
+            }
+
+            return (merged, symbols);
+        }
+
+        private static TState[] CollectPresent<TState>(
+            FlowSnapshot[] paths,
+            ISymbol symbol,
+            Func<FlowSnapshot, Dictionary<ISymbol, TState>> table)
+            where TState : class
+        {
+            List<TState> present = new(paths.Length);
+            foreach (FlowSnapshot path in paths)
+            {
+                if (table(path).TryGetValue(symbol, out TState? state))
+                {
+                    present.Add(state);
+                }
+            }
+
+            return present.ToArray();
+        }
+
         private static FlowSnapshot CloneSnapshot(FlowSnapshot snapshot)
         {
             Dictionary<ISymbol, OwnerState> owners = new(SymbolEqualityComparer.Default);
@@ -2715,20 +2673,13 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
             && !owner.ScopedPendingAmbiguous;
 
         private static GenerationRelationKind MergeOwnerGenerationRelation(
-            IReadOnlyList<FlowSnapshot> paths,
+            int pathCount,
+            OwnerState[] states,
             OwnerState first)
         {
-            // UGG override: UGG4003
-            // Why: Each snapshot stores an owner under that owner's own symbol, and this owner came from such a snapshot.
-            OwnerState[] states = paths
-                .Select(path => path.Owners.TryGetValue(first.Symbol!, out OwnerState? owner) ? owner : null)
-                .Where(owner => owner is not null)
-                .Cast<OwnerState>()
-                .ToArray();
-
             // UGG override: UGG3103
             // Why: An owner missing from some path, or ambiguous on one, has no known generation relation after the join.
-            if (states.Length != paths.Count || states.Any(state => state.Ambiguous))
+            if (states.Length != pathCount || states.Any(state => state.Ambiguous))
             {
                 return GenerationRelationKind.Unknown;
             }
@@ -2748,20 +2699,14 @@ public sealed class NativeAllocationAnalyzer : DiagnosticAnalyzer
         }
 
         private static GenerationRelationKind MergeHandleGenerationRelation(
-            IReadOnlyList<FlowSnapshot> paths,
-            ISymbol symbol,
+            int pathCount,
+            HandleState[] states,
             HandleState first,
             HandleState merged)
         {
-            HandleState[] states = paths
-                .Select(path => path.Handles.TryGetValue(symbol, out HandleState? handle) ? handle : null)
-                .Where(handle => handle is not null)
-                .Cast<HandleState>()
-                .ToArray();
-
             // UGG override: UGG3103
             // Why: A handle missing from some path, or ambiguous on one, has no known generation relation after the join.
-            if (states.Length != paths.Count || states.Any(state => state.Ambiguous))
+            if (states.Length != pathCount || states.Any(state => state.Ambiguous))
             {
                 return GenerationRelationKind.Unknown;
             }
