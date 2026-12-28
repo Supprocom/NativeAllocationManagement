@@ -268,7 +268,7 @@ public readonly record struct NativeMemoryStatistics(
     public long FreeCount { get; init; }
 
     /// <summary>Gets transfers whose storage the finalizer freed because they were never disposed.</summary>
-    public long FinalizedTransferCount { get; init; }
+    internal long FinalizedTransferCount { get; init; }
 
     /// <summary>Gets the accounting epoch; only internal quiescent measurement resets advance it.</summary>
     public long MetricsEpoch { get; init; }

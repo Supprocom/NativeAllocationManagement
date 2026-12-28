@@ -114,3 +114,15 @@ For budget statistics see [native backing budgets](memory-budgets.md). For prepa
 ## Process-wide counters
 
 `NativeMemoryDiagnostics.Snapshot()` returns the bytes outstanding, detached, retired and at peak for every NAM owner in the process, plus counters. Per-event counters (allocations, reallocations, frees and so on) cost time on hot paths, so they stay zero unless the process starts with the `Supprocom.NativeAllocationManagement.DetailedCounters` AppContext switch or the environment variable `NAM_DETAILED_COUNTERS=1` (`true` also works; any other value turns them off, even over the switch). `NativeMemoryDiagnostics.DetailedCountersEnabled` tells you which mode is active.
+
+### Find reads of returned memory
+
+Switch this on in your test project, and returned memory is filled with `0xDD`. An `int` that's read after its memory was returned is then `-572662307`.
+
+```xml
+<ItemGroup>
+  <RuntimeHostConfigurationOption Include="Supprocom.NativeAllocationManagement.FillReturnedMemory" Value="true" />
+</ItemGroup>
+```
+
+Types that contain managed references are set to `default` instead.

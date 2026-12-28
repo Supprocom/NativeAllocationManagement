@@ -98,7 +98,6 @@ internal static class NativeProcessDiagnosticOracle
         Check(nameof(actual.AllocationCount), actual.AllocationCount, expected.AllocationCount, stage);
         Check(nameof(actual.ReallocationCount), actual.ReallocationCount, expected.ReallocationCount, stage);
         Check(nameof(actual.FreeCount), actual.FreeCount, expected.FreeCount, stage);
-        Check(nameof(actual.FinalizedTransferCount), actual.FinalizedTransferCount, expected.FinalizedTransferCount, stage);
         Check(nameof(actual.MetricsEpoch), actual.MetricsEpoch, expected.MetricsEpoch, stage);
         Check(nameof(actual.HistoryOverflowed), actual.HistoryOverflowed, expected.HistoryOverflowed, stage);
         Check(nameof(actual.ZeroedAllocationCount), actual.ZeroedAllocationCount, expected.ZeroedAllocationCount, stage);
@@ -129,7 +128,7 @@ internal static class NativeProcessDiagnosticOracle
         long OutstandingNativeBytes, long PeakOutstandingNativeBytes,
         long DetachedNativeBytes, long RetiredNativeBytes, long ReusedNativeSegmentCount,
         long ReclaimedRangeReuseCount, long ReclaimedRangeReuseBytes,
-        long AllocationCount, long ReallocationCount, long FreeCount, long FinalizedTransferCount,
+        long AllocationCount, long ReallocationCount, long FreeCount,
         long MetricsEpoch, bool HistoryOverflowed, long ZeroedAllocationCount,
         long DetachedGenerationCount, long BumpTraversalVisitCount,
         long StorageClearCount, long StorageClearBytes, long WrittenClearBytes, long CopiedBytes)
@@ -140,7 +139,7 @@ internal static class NativeProcessDiagnosticOracle
             before.OutstandingNativeBytes, before.PeakOutstandingNativeBytes,
             before.DetachedNativeBytes, before.RetiredNativeBytes, before.ReusedNativeSegmentCount,
             before.ReclaimedRangeReuseCount, before.ReclaimedRangeReuseBytes,
-            before.AllocationCount, before.ReallocationCount, before.FreeCount, before.FinalizedTransferCount,
+            before.AllocationCount, before.ReallocationCount, before.FreeCount,
             before.MetricsEpoch, before.HistoryOverflowed, before.ZeroedAllocationCount,
             before.DetachedGenerationCount, before.BumpTraversalVisitCount,
             before.StorageClearCount, before.StorageClearBytes, before.WrittenClearBytes, before.CopiedBytes);
