@@ -3646,9 +3646,6 @@ internal sealed partial class NativeOwnerKernel
     private long _peakInitializedPayloadBytes;
     private long _arenaFastSlowPathCount;
     private readonly int _arenaFastThreadId;
-    // One word, so a reader sees either the initial block or another block of
-    // _arenaFastThreadId (same assumption as NativeOwnerThread._block).
-    private nuint _arenaFastBlock;
     private NativeGeneration? _arenaFastGeneration;
     private NativeBumpSegment? _arenaFastSegment;
     private nuint _arenaFastCursor;
@@ -4284,10 +4281,6 @@ internal sealed partial class NativeOwnerKernel
             kind == NativeOwnerKind.Arena
                 ? Environment.CurrentManagedThreadId
                 : 0;
-        _arenaFastBlock =
-            kind == NativeOwnerKind.Arena
-                ? NativeOwnerThread.CurrentBlock()
-                : 0;
         _lifecycle = doNotLeaseOnDeclaration ? NativeOwnerLifecycle.Unleased : NativeOwnerLifecycle.Active;
 
         if (doNotLeaseOnDeclaration)
@@ -4380,32 +4373,10 @@ internal sealed partial class NativeOwnerKernel
         }
     }
 
-    internal bool IsArenaFastThread
-    {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => _kind == NativeOwnerKind.Arena && IsArenaFastThreadCore();
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool IsArenaFastThreadCore()
-    {
-        nuint block = NativeOwnerThread.CurrentBlock();
-        return block == _arenaFastBlock || IsArenaFastThreadSlow(block);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool IsArenaFastThreadSlow(nuint block)
-    {
-        // UGG override: UGG3105
-        // Why: The answer of the check itself: the caller is not the arena's fast thread.
-        if (NativeThreadIdentity.Current != _arenaFastThreadId)
-        {
-            return false;
-        }
-
-        _arenaFastBlock = block;
-        return true;
-    }
+    internal bool IsArenaFastThread =>
+        _kind == NativeOwnerKind.Arena
+        && NativeThreadIdentity.Current
+            == _arenaFastThreadId;
 
     internal bool CanUseArenaFastLocalOperation =>
         IsArenaFastThread
@@ -4426,7 +4397,7 @@ internal sealed partial class NativeOwnerKernel
             // buffered hazard store visible here: either the closer sees the
             // hazard, or the owner's later load sees the flag. The owner's own
             // close needs none.
-            if (!IsArenaFastThreadCore())
+            if (NativeThreadIdentity.Current != _arenaFastThreadId)
             {
                 Interlocked.MemoryBarrierProcessWide();
             }
