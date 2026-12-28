@@ -122,6 +122,7 @@ public sealed class PublishedRegionComparisonTests
             File.Copy(Path.Combine(source, file), Path.Combine(inputs, file));
         File.Copy(Path.Combine(source, "Supprocom.NativeAllocationManagement.Performance", "AllocatorPerformanceRegression.cs"), Path.Combine(inputs, "AllocatorPerformanceRegression.cs"));
         File.Copy(Path.Combine(source, "Supprocom.NativeAllocationManagement.Performance", "PairedBenchmarkStatistics.cs"), Path.Combine(inputs, "PairedBenchmarkStatistics.cs"));
+        File.Copy(Path.Combine(source, "SharedContract", "StudentT.cs"), Path.Combine(inputs, "StudentT.cs"));
         string worker = Path.Combine(source, ".github", "ci", "published-region");
         File.Copy(Path.Combine(worker, "Program.cs"), Path.Combine(inputs, "Program.cs"));
         File.Copy(Path.Combine(worker, "PublishedRegionWorker.csproj.in"), Path.Combine(inputs, "PublishedRegionWorker.csproj"));
