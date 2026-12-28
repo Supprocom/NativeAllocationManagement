@@ -6,7 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>true</IsPackable>
     <PackageId>Supprocom.NativeAllocationManagement</PackageId>
-    <Version>0.2.3</Version>
+    <Version>0.2.4</Version>
     <Authors>Supprocom</Authors>
     <Company>Supprocom</Company>
     <Description>Explicit C# owners for growable native builders, reusable typed pools, cross-thread transferable leases, lexical regions, and heterogeneous native arenas.</Description>
@@ -14,7 +14,21 @@
     <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>native-memory;native-builder;memory-pool;native-transfer;cross-thread;native-region;native-arena;roslyn-analyzer;scoped-recycling</PackageTags>
-    <PackageReleaseNotes>Strengthen bundled ownership analysis and native cleanup while enabling a zero-warning Release analyzer gate.</PackageReleaseNotes>
+    <PackageReleaseNotes>Fixes memory safety and concurrency bugs in NativeConcurrentArena and NativeTransfer, and fixes analyzer false positives and gaps. No API changes.
+- Memory safety: NativeLeaseOperations.Access now checks a concurrent arena lease's own identity, so an ended scoped lease can no longer read or overwrite a newer lease's memory.
+- Memory safety: scoped allocations from worker threads on a NativeConcurrentArena no longer overlap the owning thread's lane and overwrite its memory.
+- Memory safety: closes a race in NativeConcurrentArena where storage could be freed while an active call was still running.
+- A second thread running an initializer on a NativeConcurrentArena is no longer refused with NativeAllocationInUseException.
+- A NativeTransfer.Move refused during an active callback now releases its native storage once the callback finishes instead of leaking it.
+- A switch expression that covers every value no longer causes NAM1003 for a lease.
+- A transfer moved into ConcurrentQueue.Enqueue, ConcurrentStack.Push or ConcurrentBag.Add no longer causes NAM1025.
+- Ending an owner's generation clears a scoped value left ambiguous by a branch, preventing false reports after reset or recycle.
+- NAM1001, NAM1012, NAM1013 and NAM1040 messages now name the offending value. Discarded region leases no longer cause NAM1012, reading a primitive or enum state value in a Write callback no longer causes a false report, and local functions are now checked.
+- A lease or transfer is now followed through a pattern's name, as in "if (lease is { } other)", and a lease through "using (lease)". Using the memory after either name was disposed is an error (NAM1004 or NAM1022).
+- The pattern-variable and local-function checks can newly fail your build. The error points at code that may use returned memory or lose memory.
+- The analyzer also runs in the builds that Visual Studio starts for Run Tests and Start Debugging. A project that sets OptimizeImplicitlyTriggeredBuild itself keeps its setting.
+Licensed under AGPL-3.0-only.
+Security support until December 2031</PackageReleaseNotes>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\artifacts\packages\</PackageOutputPath>
   </PropertyGroup>
 

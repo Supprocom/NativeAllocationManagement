@@ -1792,19 +1792,19 @@ public sealed class VoxelSharedContractTests
                 "Supprocom.NativeAllocationManagement.csproj"));
 
         Assert.Contains(
-            "<Version>0.2.3</Version>",
+            "<Version>0.2.4</Version>",
             project,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Strengthen bundled ownership analysis",
+            "Fixes memory safety and concurrency bugs in NativeConcurrentArena and NativeTransfer",
             project,
             StringComparison.Ordinal);
         Assert.Contains(
-            "native cleanup",
+            "Licensed under AGPL-3.0-only.",
             project,
             StringComparison.Ordinal);
         Assert.Contains(
-            "zero-warning Release analyzer gate",
+            "Security support until December 2031",
             project,
             StringComparison.Ordinal);
     }
