@@ -1640,7 +1640,7 @@ public sealed class VoxelSharedContractTests
                 "Supprocom.NativeAllocationManagement.csproj"));
 
         Assert.Contains(
-            "<Version>0.3.10</Version>",
+            "<Version>0.3.11</Version>",
             project,
             StringComparison.Ordinal);
     }
