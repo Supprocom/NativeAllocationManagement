@@ -9,25 +9,29 @@
     <Version>0.2.4</Version>
     <Authors>Supprocom</Authors>
     <Company>Supprocom</Company>
-    <Description>Explicit C# owners for growable native builders, reusable typed pools, cross-thread transferable leases, lexical regions, and heterogeneous native arenas.</Description>
-    <PackageDescription>Explicit C# owners for growable native builders, typed pools, transferable leases, lexical regions, and reusable arenas with bundled ownership analysis.</PackageDescription>
-    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
+    <Description>Commercial or AGPL-3.0. Explicit C# owners for growable native builders, reusable typed pools, cross-thread transferable leases, lexical regions, and heterogeneous native arenas.</Description>
+    <PackageDescription>Commercial or AGPL-3.0. Explicit C# owners for growable native builders, typed pools, transferable leases, lexical regions, and reusable arenas with bundled ownership analysis.</PackageDescription>
+    <PackageLicenseFile>PACKAGE-LICENSE.txt</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>native-memory;native-builder;memory-pool;native-transfer;cross-thread;native-region;native-arena;roslyn-analyzer;scoped-recycling</PackageTags>
-    <PackageReleaseNotes>Fixes memory safety and concurrency bugs in NativeConcurrentArena and NativeTransfer, and fixes analyzer false positives and gaps. No API changes.
-- Memory safety: NativeLeaseOperations.Access now checks a concurrent arena lease's own identity, so an ended scoped lease can no longer read or overwrite a newer lease's memory.
-- Memory safety: scoped allocations from worker threads on a NativeConcurrentArena no longer overlap the owning thread's lane and overwrite its memory.
-- Memory safety: closes a race in NativeConcurrentArena where storage could be freed while an active call was still running.
-- A second thread running an initializer on a NativeConcurrentArena is no longer refused with NativeAllocationInUseException.
-- A NativeTransfer.Move refused during an active callback now releases its native storage once the callback finishes instead of leaking it.
+    <PackageReleaseNotes>Security update. In a NativeConcurrentArena, memory could be read or overwritten by a lease it didn't belong to:
+- Scoped allocations of other threads no longer overlap memory of the thread that owns the arena.
+- An ended scoped lease can no longer read or overwrite a newer lease's memory through NativeLeaseOperations.Access.
+- Memory is no longer freed while a call still uses it.
+
+Also fixed:
+- A second thread can run an initializer on a NativeConcurrentArena at the same time, instead of getting NativeAllocationInUseException.
+- A NativeTransfer.Move that's refused during a callback no longer leaks the memory.
 - A switch expression that covers every value no longer causes NAM1003 for a lease.
 - A transfer moved into ConcurrentQueue.Enqueue, ConcurrentStack.Push or ConcurrentBag.Add no longer causes NAM1025.
-- Ending an owner's generation clears a scoped value left ambiguous by a branch, preventing false reports after reset or recycle.
-- NAM1001, NAM1012, NAM1013 and NAM1040 messages now name the offending value. Discarded region leases no longer cause NAM1012, reading a primitive or enum state value in a Write callback no longer causes a false report, and local functions are now checked.
-- A lease or transfer is now followed through a pattern's name, as in "if (lease is { } other)", and a lease through "using (lease)". Using the memory after either name was disposed is an error (NAM1004 or NAM1022).
-- The pattern-variable and local-function checks can newly fail your build. The error points at code that may use returned memory or lose memory.
+- A scoped value that's assigned in only one branch no longer causes false reports after its owner was reset or recycled.
+- A discarded region lease no longer causes NAM1012, and reading a primitive or enum state value in a Write callback no longer causes a false report.
+- The messages of NAM1001, NAM1012, NAM1013 and NAM1040 name the value they're about.
 - The analyzer also runs in the builds that Visual Studio starts for Run Tests and Start Debugging. A project that sets OptimizeImplicitlyTriggeredBuild itself keeps its setting.
-Licensed under AGPL-3.0-only.
+- Local functions are now checked too.
+- A lease or transfer is now followed through a pattern's name, as in "if (lease is { } other)", and a lease through "using (lease)". Using the memory after either name was disposed is an error (NAM1004 or NAM1022).
+- The last two changes can newly fail your build. The error points at code that may use returned memory or lose memory.
+This version comes with version 4.1 of the Supprocom Commercial License.
 Security support until December 2031</PackageReleaseNotes>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\artifacts\packages\</PackageOutputPath>
   </PropertyGroup>
@@ -36,8 +40,8 @@ Security support until December 2031</PackageReleaseNotes>
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
     <ProjectReference Include="..\Supprocom.NativeAllocationManagement.Analyzers\Supprocom.NativeAllocationManagement.Analyzers.csproj" ReferenceOutputAssembly="false" />
     <None Include="..\README.md" Pack="true" PackagePath="README.md" />
-    <None Include="..\LICENSE" Pack="true" PackagePath="LICENSE" />
-    <None Include="..\NOTICE" Pack="true" PackagePath="NOTICE" />
+    <None Include="..\LICENSE" Pack="true" PackagePath="" />
+    <None Include="..\NOTICE" Pack="true" PackagePath="" />
   </ItemGroup>
 
   <Target Name="BuildBundledAnalyzer" BeforeTargets="Build;_IntermediatePack">
@@ -52,5 +56,32 @@ Security support until December 2031</PackageReleaseNotes>
       <None Include="@(_BundledAnalyzerTargetPath)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
       <None Include="$(MSBuildProjectDirectory)\buildTransitive\Supprocom.NativeAllocationManagement.targets" Pack="true" PackagePath="buildTransitive/Supprocom.NativeAllocationManagement.targets" Visible="false" />
     </ItemGroup>
+  </Target>
+  <!-- The package license file is generated from the repository's COMMERCIAL-LICENSE and LICENSE files. -->
+  <PropertyGroup>
+    <SupprocomPackageLicensePath>$(BaseIntermediateOutputPath)PACKAGE-LICENSE.txt</SupprocomPackageLicensePath>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(SupprocomPackageLicensePath)" Pack="true" PackagePath="PACKAGE-LICENSE.txt" Visible="false" />
+  </ItemGroup>
+  <Target Name="WriteSupprocomPackageLicense" BeforeTargets="_GetPackageFiles;GenerateNuspec">
+    <PropertyGroup>
+      <_SupprocomCommercialText>$([MSBuild]::Escape($([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../COMMERCIAL-LICENSE').TrimEnd())))</_SupprocomCommercialText>
+      <_SupprocomAgplText>$([MSBuild]::Escape($([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../LICENSE').TrimEnd())))</_SupprocomAgplText>
+      <_SupprocomPackageLicenseText>Commercial or AGPL-3.0
+
+This package is available under your choice of two licenses:
+- the Supprocom Commercial License 4.1, for businesses with a subscription (https://supprocom.mkn8rn.com/)%3B or
+- the GNU Affero General Public License, version 3 (AGPL-3.0).
+
+Both texts follow. For each version, the COMMERCIAL-LICENSE file in the project's GitHub repository at the commit this package was built from prevails over this copy.
+
+==============================================================================
+$(_SupprocomCommercialText)
+
+==============================================================================
+$(_SupprocomAgplText)</_SupprocomPackageLicenseText>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(SupprocomPackageLicensePath)" Lines="$(_SupprocomPackageLicenseText)" Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
 </Project>

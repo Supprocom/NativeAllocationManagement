@@ -43,8 +43,13 @@ evidence.
 
 [voxel-guide]: https://github.com/Supprocom/NativeAllocationManagement/blob/main/.Demos/01-VoxelChunkPipeline/README.md
 
+## Commercial license
+
+You can already use and fork everything for free under the AGPL-3.0.
+The Supprocom Commercial License: use every Supprocom .NET library in closed-source products, while your subscription is ongoing.
+Tiers, prices and checkout: https://supprocom.mkn8rn.com/
+
 ## License
 
-This project uses the GNU Affero General Public License, version 3 only. See
-[LICENSE](LICENSE) for the complete terms. See [NOTICE](NOTICE) for the project
-notice and source offer.
+NativeAllocationManagement is available under your choice of the Supprocom Commercial License 4.1 (see the COMMERCIAL-LICENSE file) or the
+AGPL-3.0-only (see the LICENSE file).

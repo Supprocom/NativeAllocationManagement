@@ -1796,11 +1796,23 @@ public sealed class VoxelSharedContractTests
             project,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Fixes memory safety and concurrency bugs in NativeConcurrentArena and NativeTransfer",
+            "<PackageLicenseFile>PACKAGE-LICENSE.txt</PackageLicenseFile>",
             project,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Licensed under AGPL-3.0-only.",
+            "<Description>Commercial or AGPL-3.0. ",
+            project,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "<PackageDescription>Commercial or AGPL-3.0. ",
+            project,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Security update. In a NativeConcurrentArena, memory could be read or overwritten by a lease it didn't belong to:",
+            project,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "This version comes with version 4.1 of the Supprocom Commercial License.",
             project,
             StringComparison.Ordinal);
         Assert.Contains(
