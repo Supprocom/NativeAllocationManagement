@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="AllocatorPerformanceRegression.cs" />
+    <Compile Include="PairedBenchmarkStatistics.cs" />
     <Reference Include="Supprocom.NativeAllocationManagement">
       <HintPath>runtime/Supprocom.NativeAllocationManagement.dll</HintPath>
       <Private>true</Private>

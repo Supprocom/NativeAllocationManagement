@@ -121,6 +121,7 @@ public sealed class PublishedRegionComparisonTests
         foreach (string file in new[] { "Directory.Build.props", "BannedSymbols.txt", ".editorconfig" })
             File.Copy(Path.Combine(source, file), Path.Combine(inputs, file));
         File.Copy(Path.Combine(source, "Supprocom.NativeAllocationManagement.Performance", "AllocatorPerformanceRegression.cs"), Path.Combine(inputs, "AllocatorPerformanceRegression.cs"));
+        File.Copy(Path.Combine(source, "Supprocom.NativeAllocationManagement.Performance", "PairedBenchmarkStatistics.cs"), Path.Combine(inputs, "PairedBenchmarkStatistics.cs"));
         string worker = Path.Combine(source, ".github", "ci", "published-region");
         File.Copy(Path.Combine(worker, "Program.cs"), Path.Combine(inputs, "Program.cs"));
         File.Copy(Path.Combine(worker, "PublishedRegionWorker.csproj.in"), Path.Combine(inputs, "PublishedRegionWorker.csproj"));
