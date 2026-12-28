@@ -1312,8 +1312,21 @@ public sealed class PackageSmokeTests
             ?? throw new InvalidDataException("The package nuspec does not contain license metadata.");
         Assert.Equal("Supprocom", authors);
         Assert.DoesNotContain("Package Description", description, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal("expression", license);
-        Assert.Equal("AGPL-3.0-only", licenseElement.Value);
+        Assert.Contains("Commercial or AGPL-3.0. ", description, StringComparison.Ordinal);
+        Assert.Equal("file", license);
+        Assert.Equal("PACKAGE-LICENSE.txt", licenseElement.Value);
+        Assert.NotNull(archive.GetEntry("PACKAGE-LICENSE.txt"));
+        Assert.NotNull(archive.GetEntry("LICENSE"));
+        Assert.NotNull(archive.GetEntry("NOTICE"));
+        string releaseNotes = nuspec.Descendants().First(element => element.Name.LocalName == "releaseNotes").Value;
+        Assert.Contains(
+            "This version comes with version 4.1 of the Supprocom Commercial License.",
+            releaseNotes,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Security support until December 2031",
+            releaseNotes,
+            StringComparison.Ordinal);
         string runtimeHash = HashEntry(archive, "lib/net10.0/Supprocom.NativeAllocationManagement.dll");
         string analyzerHash = HashEntry(archive, "analyzers/dotnet/cs/Supprocom.NativeAllocationManagement.Analyzers.dll");
         return new PackageEvidence(packagePath, sourceDirectory, version, commit, artifactHash, runtimeHash, analyzerHash);

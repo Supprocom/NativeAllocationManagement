@@ -39,7 +39,7 @@ Install the package with a normal package reference. Version `0.1.2` adds a grow
 native builder that publishes one transferable lease.
 
 ```xml
-<PackageReference Include="Supprocom.NativeAllocationManagement" Version="0.1.2" />
+<PackageReference Include="Supprocom.NativeAllocationManagement" Version="0.1.3" />
 ```
 
 The package contains the runtime assembly, the ownership analyzer, and its
@@ -392,8 +392,16 @@ lifecycle without exposing addresses or payloads.
 identity. Use a memory return at a phase boundary and lease release when the owner
 should remain active for the next generation.
 
-This project is licensed under the GNU Affero General Public License, version 3 only.
-The complete terms and project-specific source offer are in [LICENSE.md](LICENSE.md).
-
 The longer examples and analyzer rules are in
 [docs/getting-started.md](docs/getting-started.md).
+
+## Commercial license
+
+You can already use and fork everything for free under the AGPL-3.0.
+The Supprocom Commercial License: use every Supprocom .NET library in closed-source products, while your subscription is ongoing.
+Tiers, prices and checkout: https://supprocom.mkn8rn.com/
+
+## License
+
+NativeAllocationManagement is available under your choice of the Supprocom Commercial License 4.1 (see the COMMERCIAL-LICENSE file) or the
+AGPL-3.0-only (see the LICENSE file).

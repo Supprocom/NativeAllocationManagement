@@ -1684,18 +1684,30 @@ public sealed class VoxelSharedContractTests
     public void ReleaseDocumentsUseTheDesignatedContactAndAbsoluteGuideLink()
     {
         string root = FindRepositoryRoot();
+        string notice = File.ReadAllText(
+            Path.Combine(root, "NOTICE"));
         string license = File.ReadAllText(
-            Path.Combine(root, "LICENSE.md"));
+            Path.Combine(root, "LICENSE"));
+        string commercialLicense = File.ReadAllText(
+            Path.Combine(root, "COMMERCIAL-LICENSE"));
         string readme = File.ReadAllText(
             Path.Combine(root, "README.md"));
 
         Assert.Contains(
             "Contact: supprocom@mkn8rn.com",
-            license,
+            notice,
             StringComparison.Ordinal);
         Assert.DoesNotContain(
             "Contact: mkn8rn@hotmail.com",
+            notice,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "GNU AFFERO GENERAL PUBLIC LICENSE",
             license,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "supprocom@mkn8rn.com",
+            commercialLicense,
             StringComparison.Ordinal);
         Assert.Contains(
             "[voxel-guide]: https://github.com/Supprocom/"
@@ -1718,7 +1730,7 @@ public sealed class VoxelSharedContractTests
         string guide = File.ReadAllText(
             Path.Combine(root, "docs", "getting-started.md"));
         Assert.Contains(
-            "Version=\"0.1.2\"",
+            "Version=\"0.1.3\"",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -1794,6 +1806,18 @@ public sealed class VoxelSharedContractTests
             project,
             StringComparison.Ordinal);
         Assert.Contains(
+            "<PackageLicenseFile>PACKAGE-LICENSE.txt</PackageLicenseFile>",
+            project,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "<Description>Commercial or AGPL-3.0. ",
+            project,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "<PackageDescription>Commercial or AGPL-3.0. ",
+            project,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "growable native builders",
             project,
             StringComparison.Ordinal);
@@ -1803,6 +1827,14 @@ public sealed class VoxelSharedContractTests
             StringComparison.Ordinal);
         Assert.Contains(
             "native-builder",
+            project,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "This version comes with version 4.1 of the Supprocom Commercial License.",
+            project,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Security support until December 2031",
             project,
             StringComparison.Ordinal);
     }
