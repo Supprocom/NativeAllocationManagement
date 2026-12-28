@@ -125,7 +125,9 @@ public sealed class PublishedRegionComparisonTests
         string studentT = await File.ReadAllTextAsync(Path.Combine(source, "SharedContract", "StudentT.cs")).ConfigureAwait(true);
         await File.WriteAllTextAsync(
             Path.Combine(inputs, "StudentT.cs"),
-            studentT.Replace("public static class StudentT", "internal static class StudentT", StringComparison.Ordinal)).ConfigureAwait(true);
+            studentT
+                .Replace("public static class StudentT", "internal static class StudentT", StringComparison.Ordinal)
+                .Replace("Math.Max(degreesOfFreedom, 0)", "degreesOfFreedom", StringComparison.Ordinal)).ConfigureAwait(true);
         string worker = Path.Combine(source, ".github", "ci", "published-region");
         File.Copy(Path.Combine(worker, "Program.cs"), Path.Combine(inputs, "Program.cs"));
         File.Copy(Path.Combine(worker, "PublishedRegionWorker.csproj.in"), Path.Combine(inputs, "PublishedRegionWorker.csproj"));
