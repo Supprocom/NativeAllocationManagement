@@ -122,10 +122,10 @@ public sealed class PublishedRegionComparisonTests
             File.Copy(Path.Combine(source, file), Path.Combine(inputs, file));
         File.Copy(Path.Combine(source, "Supprocom.NativeAllocationManagement.Performance", "AllocatorPerformanceRegression.cs"), Path.Combine(inputs, "AllocatorPerformanceRegression.cs"));
         File.Copy(Path.Combine(source, "Supprocom.NativeAllocationManagement.Performance", "PairedBenchmarkStatistics.cs"), Path.Combine(inputs, "PairedBenchmarkStatistics.cs"));
-        File.WriteAllText(
+        string studentT = await File.ReadAllTextAsync(Path.Combine(source, "SharedContract", "StudentT.cs")).ConfigureAwait(true);
+        await File.WriteAllTextAsync(
             Path.Combine(inputs, "StudentT.cs"),
-            File.ReadAllText(Path.Combine(source, "SharedContract", "StudentT.cs"))
-                .Replace("public static class StudentT", "internal static class StudentT", StringComparison.Ordinal));
+            studentT.Replace("public static class StudentT", "internal static class StudentT", StringComparison.Ordinal)).ConfigureAwait(true);
         string worker = Path.Combine(source, ".github", "ci", "published-region");
         File.Copy(Path.Combine(worker, "Program.cs"), Path.Combine(inputs, "Program.cs"));
         File.Copy(Path.Combine(worker, "PublishedRegionWorker.csproj.in"), Path.Combine(inputs, "PublishedRegionWorker.csproj"));
